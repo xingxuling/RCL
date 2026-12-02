@@ -61,15 +61,34 @@ function regularFile(file) {
   if (fs.lstatSync(file).isSymbolicLink() || !fs.statSync(file).isFile()) throw sessionError('RCL_SESSION_STORAGE_FILE_INVALID');
 }
 
+function writeSyncedFile(file, flags, write) {
+  const fd = fs.openSync(file, flags, 0o600);
+  let created;
+  try {
+    try {
+      if (flags === 'wx') created = fs.fstatSync(fd, { bigint: true });
+      write(fd);
+      fs.fsyncSync(fd);
+    } finally { fs.closeSync(fd); }
+  } catch (error) {
+    // Append failures retain the acknowledged prefix for explicit recovery.
+    if (created) {
+      try {
+        const current = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+        if (current?.isFile() && current.dev === created.dev && current.ino === created.ino) fs.rmSync(file, { force: true });
+      } catch (cleanupError) { error.cleanupError = cleanupError; }
+    }
+    throw error;
+  }
+}
+
 function immutableAsset(file, bytes) {
   if (fs.existsSync(file)) {
     regularFile(file);
     if (!fs.readFileSync(file).equals(bytes)) throw sessionError('RCL_SESSION_ASSET_MISMATCH', `Session asset differs: ${path.basename(file)}`);
     return;
   }
-  const fd = fs.openSync(file, 'wx', 0o600);
-  try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); }
-  finally { fs.closeSync(fd); }
+  writeSyncedFile(file, 'wx', fd => fs.writeFileSync(fd, bytes));
 }
 
 function syncDirectory(directory) {
@@ -83,16 +102,14 @@ function appendRecord(file, record, create = false) {
   const bytes = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8');
   const currentBytes = create ? 0 : fs.statSync(file).size;
   if (currentBytes + bytes.length > MAX_JOURNAL_BYTES) throw sessionError('RCL_SESSION_JOURNAL_LIMIT');
-  const fd = fs.openSync(file, create ? 'wx' : 'a', 0o600);
-  try {
+  writeSyncedFile(file, create ? 'wx' : 'a', fd => {
     let offset = 0;
     while (offset < bytes.length) {
       const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
       if (written <= 0) throw sessionError('RCL_SESSION_JOURNAL_WRITE_FAILED');
       offset += written;
     }
-    fs.fsyncSync(fd);
-  } finally { fs.closeSync(fd); }
+  });
   if (create) syncDirectory(path.dirname(file));
   return bytes;
 }
