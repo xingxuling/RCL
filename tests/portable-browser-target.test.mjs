@@ -11,7 +11,11 @@ import {compileRealityToBytecode} from '../src/bytecode.mjs';
 for (const createTarget of [createPortableBrowserTarget, createArtifactBrowserTarget]) test(`${createTarget.name} compiles and runs RCL, resets its page and preserves native rejection diagnostics`, async()=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-browser-test-'));let target;
   try{
-    target=await createTarget();const source='reality BrowserControl {\n facet value : Number = 7 * 7\n}\n';
+    const seed = path.join(directory, 'compiler.rbc');
+    fs.copyFileSync(new URL('../selfhost/compiler.rbc', import.meta.url), seed);
+    target=await createTarget({ compilerArtifactPath: seed });
+    fs.writeFileSync(seed, 'RCLB');
+    const source='reality BrowserControl {\n facet value : Number = 7 * 7\n}\n';
     const file=path.join(directory,'program.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,source);
     await assert.rejects(target.compile(file, file), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
     assert.equal(fs.readFileSync(file, 'utf8'), source);
@@ -20,6 +24,8 @@ for (const createTarget of [createPortableBrowserTarget, createArtifactBrowserTa
     assert.equal(fs.existsSync(artifact), false);
     fs.writeFileSync(file,source);
     const compiled=await target.compile(file,artifact);assert.ok(compiled.bytecode.equals(compileRealityToBytecode(source)));
+    assert.equal(compiled.browserCompileTrace.compilerArtifactHash, target.binding.compilerArtifact.sha256);
+    assert.equal(fs.readFileSync(seed, 'utf8'), 'RCLB');
     assert.equal(compiled.browserCompileTrace.executionOwner,'RCL_COMPILER_RBC_BROWSER_WEBASSEMBLY');assert.equal(compiled.browserCompileTrace.wasiCalls.path_rename,1);
     const root=compileReality(source).programRoot,result=await target.execute(artifact,root);assert.equal(result.result.state.value,49);
     assert.equal(result.browserTrace.executionOwner,'RCL_C_VM_BROWSER_WEBASSEMBLY');assert.equal(target.binding.nodeWasiExecutionUsed,false);
