@@ -26,7 +26,8 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
   if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw new Error('RCLC_FLOW_LINUX_X64_REQUIRED');
   const session=randomUUID(),peers=[],workerFile='src/compiler-dataflow-worker.mjs';let busy=false,closed=false,active,disposed;
   function create(role){
-    const worker=new Worker(new URL('./compiler-dataflow-worker.mjs',import.meta.url),{workerData:{role,session,host},execArgv:[]});let pending,sequence=0,readyResolve,readyReject,ended=false;
+    const worker=new Worker(new URL('./compiler-dataflow-worker.mjs',import.meta.url),{workerData:{role,session,host},execArgv:[]});
+    let pending, sequence = 0, readyResolve, readyReject, ended = false, expiredId, shutdown;
     const greeting = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
     const startupTimer = setTimeout(() => {
       const code = 'RCLC_FLOW_STARTUP_TIMEOUT';
@@ -59,6 +60,7 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
         readyResolve(reported);
         return;
       }
+      if (message?.id === expiredId && expiredId !== undefined) return;
       const item=pending;if(!item||item.id!==message?.id){worker.terminate();return;}
       pending=undefined;clearTimeout(item.timer);const t=message.trace;
       if(t?.role!==role||t.session!==session||t.threadId!==peer.threadId||t.hostPid!==process.pid||t.id!==item.id||t.flowId!==item.flowId||t.operation!==item.operation){
@@ -73,15 +75,37 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
       const id = ++sequence;
       const promise = new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
-          rejectPending(new Error('RCLC_FLOW_STAGE_TIMEOUT'));
-          worker.terminate();
-        }, 300000);
+          const code = 'RCLC_FLOW_STAGE_TIMEOUT';
+          const error = Object.assign(new Error(code), { code });
+          if (operation === 'shutdown') {
+            rejectPending(error);
+            return;
+          }
+          expiredId = id;
+          pending = undefined;
+          peer.shutdown().then(async trace => {
+            error.shutdownTrace = trace;
+            error.workerExit = await exit;
+            reject(error);
+          }, cleanupError => reject(Object.assign(error, { cleanupError })));
+        }, operation === 'shutdown' ? 10_000 : 300_000);
         pending = { id, flowId, operation, resolve, reject, timer };
       });
       try { worker.postMessage({ id, flowId, operation, ...body }); }
       catch (error) { rejectPending(error); }
       return promise;
-    };return peer;
+    };
+    peer.shutdown = () => shutdown ??= (async () => {
+      try {
+        const { trace } = await peer.request('shutdown', {}, randomUUID());
+        await exit;
+        return trace;
+      } catch (error) {
+        await worker.terminate();
+        throw error;
+      }
+    })();
+    return peer;
   }
   let compiler,execution;
   try{
@@ -90,7 +114,7 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     if(compiler.threadId===execution.threadId)throw new Error('RCLC_FLOW_DISTINCT_WORKERS_REQUIRED');
   }catch(error){
     await Promise.allSettled(peers.map(async peer=>{
-      try{await peer.ready;await peer.request('shutdown',{},randomUUID());await peer.exit;}
+      try{await peer.ready;await peer.shutdown();}
       catch{await peer.worker.terminate();}
     }));
     throw error;
@@ -166,10 +190,7 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     dispose(){
       if(disposed)return disposed;closed=true;disposed=(async()=>{
         await active?.catch(()=>{});
-        const ended=await Promise.allSettled(peers.map(async peer=>{
-          try{return (await peer.request('shutdown',{},randomUUID())).trace;}
-          catch(error){await peer.worker.terminate();throw error;}
-        }));
+        const ended=await Promise.allSettled(peers.map(peer=>peer.shutdown()));
         const exits=await Promise.all(peers.map(peer=>peer.exit));
         const failure=ended.find(result=>result.status==='rejected');
         if(failure)throw failure.reason;

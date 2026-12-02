@@ -251,6 +251,60 @@ test('dataflow VM checks the bound executable and retains rejected process evide
   }
 });
 
+test('dataflow timeout closes the native compiler even when its reply is lost', { skip: !linuxHost }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-flow-lost-reply-'));
+  const previousTmp = process.env.TMPDIR;
+  const on = Worker.prototype.on;
+  const schedule = setTimeout;
+  let target, compilerPid, compilerToken, dropped = false;
+  try {
+    process.env.TMPDIR = directory;
+    t.mock.method(Worker.prototype, 'on', function (event, listener) {
+      if (event !== 'message') return on.call(this, event, listener);
+      return on.call(this, event, message => {
+        if (message.ok && message.trace?.operation === 'compile' && !dropped) {
+          dropped = true;
+          return;
+        }
+        listener(message);
+      });
+    });
+    const source = path.join(directory, 'source.rcl');
+    fs.writeFileSync(source, 'reality FlowLostReply { facet value : Number = 34 }');
+    target = await createCompilerDataflowTarget({ host: 'linux' });
+    const compiler = target.binding.stages.find(stage => stage.role === 'compile');
+    compilerPid = compiler.compiler.pid;
+    compilerToken = compiler.compiler.token;
+    t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) =>
+      schedule(callback, delay === 300_000 ? 1000 : delay, ...args));
+    await assert.rejects(target.compile(DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH, source), error => {
+      assert.equal(error.code, 'RCLC_FLOW_STAGE_TIMEOUT');
+      assert.equal(dropped, true);
+      assert.deepEqual(error.shutdownTrace.compilerExit, { pid: compilerPid, code: 0, signal: null });
+      assert.deepEqual(error.workerExit, { role: 'compile', threadId: compiler.threadId, code: 0 });
+      return true;
+    });
+    assert.throws(() => process.kill(compilerPid, 0), { code: 'ESRCH' });
+    const ended = await target.dispose();
+    assert.deepEqual(ended.exits.map(exit => exit.code), [0, 0]);
+    assert.deepEqual(fs.readdirSync(directory), ['source.rcl']);
+  } finally {
+    t.mock.restoreAll();
+    await target?.dispose().catch(() => {});
+    if (compilerPid) {
+      try {
+        const args = fs.readFileSync(`/proc/${compilerPid}/cmdline`, 'utf8').split('\0');
+        if (args.includes(compilerToken)) process.kill(compilerPid, 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+      }
+    }
+    if (previousTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmp;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('dataflow startup times out an unresponsive worker and shuts down its ready peer', { skip: !linuxHost }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-flow-timeout-'));
   const previousTmp = process.env.TMPDIR;
