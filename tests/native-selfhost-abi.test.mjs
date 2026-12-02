@@ -100,6 +100,18 @@ test('native compiler publication retains prior bytes when a zero exit produces 
   }
 
   fs.writeFileSync(artifact, target);
+  for (const invalidReceipt of [
+    Buffer.concat([Buffer.from('{"status":"ok","label":"'), Buffer.from([0x80]), Buffer.from('"}')]),
+    Buffer.from('{"status":"ok","output":"wrong-file.rbc"}'),
+    Buffer.from('{"status":"ok"'),
+  ]) {
+    fs.writeFileSync(receipt, invalidReceipt);
+    assert.throws(() => runNativeCompiler(compiler, sourcePath, outputPath, options), { code: 'RCL_NATIVE_COMPILER_OUTPUT' });
+    assert.deepEqual(fs.readFileSync(outputPath), retained);
+    assert.equal(fs.statSync(outputPath).mode & 0o777, 0o640);
+  }
+
+  fs.writeFileSync(artifact, target);
   fs.writeFileSync(receipt, '');
   const result = runNativeCompiler(compiler, sourcePath, outputPath, options);
   assert.equal(result.status, 'ok');

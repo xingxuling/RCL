@@ -222,30 +222,43 @@ export function runNativeCompiler(compilerBytecodePath, sourcePath, outputPath, 
   const nativeOutput = directory ? path.join(directory, 'program.rbc') : outputPath;
   try {
     const result = spawnSync(compilerPath, [compilerBytecodePath, sourcePath, nativeOutput], {
-      encoding: 'utf8',
+      encoding: 'buffer',
       env,
       maxBuffer: options.maxBuffer ?? 16 * 1024 * 1024,
       timeout: options.timeout ?? 30_000,
     });
-    if (result.error) throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_PROCESS', message: result.error.message }, { result });
+    const processDetails = () => ({ ...result, stdout: result.stdout?.toString('utf8') ?? null, stderr: result.stderr?.toString('utf8') ?? null,
+      output: result.output?.map(chunk => chunk?.toString('utf8') ?? chunk) });
+    if (result.error) throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_PROCESS', message: result.error.message }, { result: processDetails() });
     if (result.status !== 0) {
-      const payload = parsePayload(result.stderr.trim(), {
+      const stderr = result.stderr.toString('utf8');
+      const payload = parsePayload(stderr.trim(), {
         code: 'RCL_NATIVE_COMPILER_PROCESS',
-        message: result.stderr.trim() || `Native compiler exited with ${result.status}`,
+        message: stderr.trim() || `Native compiler exited with ${result.status}`,
       });
-      throw new RCLNativeVMError(payload, { status: result.status, stdout: result.stdout, stderr: result.stderr });
+      throw new RCLNativeVMError(payload, { status: result.status, stdout: result.stdout.toString('utf8'), stderr });
     }
-    const payload = parsePayload(result.stdout.trim(), { status: 'ok' });
-    if (payload?.status === 'error') throw new RCLNativeVMError(payload, { result });
+    let payload;
+    try {
+      const stdout = decodeUtf8(result.stdout, 'RCL_NATIVE_COMPILER_OUTPUT').trim();
+      payload = stdout === '' ? { status: 'ok' } : JSON.parse(stdout);
+      if (payload?.status !== 'ok' && payload?.status !== 'error') throw new Error('Unknown compiler receipt status');
+      if (payload.status === 'ok' && payload.output !== undefined && payload.output !== nativeOutput) {
+        throw new Error('Compiler receipt output does not match its requested artifact');
+      }
+    } catch (error) {
+      throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_OUTPUT', message: `Invalid native compiler receipt: ${error.message}` }, { result: processDetails() });
+    }
+    if (payload.status === 'error') throw new RCLNativeVMError(payload, { result: processDetails() });
     if (!fs.lstatSync(nativeOutput, { throwIfNoEntry: false })?.isFile()) {
-      throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_OUTPUT', message: `Native compiler did not create a regular output file for ${outputPath}` }, { result });
+      throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_OUTPUT', message: `Native compiler did not create a regular output file for ${outputPath}` }, { result: processDetails() });
     }
     const bytecode = fs.readFileSync(nativeOutput);
     try {
       if (payload?.bytes !== undefined && payload.bytes !== bytecode.length) throw new Error('Compiler receipt byte count does not match its artifact');
       validateNativeCompilerArtifact(bytecode);
     } catch (error) {
-      throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_OUTPUT', message: `Invalid native compiler artifact: ${error.message}` }, { result });
+      throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_OUTPUT', message: `Invalid native compiler artifact: ${error.message}` }, { result: processDetails() });
     }
     if (directory) {
       ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths);
