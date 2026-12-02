@@ -5,9 +5,10 @@ import {spawnSync} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {publishBytecode} from './native-bytecode-output.mjs';
-import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
+import {ensureNativeCompilerOutputIsSeparate, validateNativeCompilerArtifact} from './native-vm.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
+import {decodeUtf8} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 const descriptor=file=>({path:file,sha256:sha(fs.readFileSync(path.join(ROOT,file)))});
 /** Observable RCL-authored compiler -> RBC -> native VM pipeline, without fallback. */
@@ -34,15 +35,34 @@ export function createPortableCompilerTarget({host='windows'}={}){
     const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-compiler-pipeline-'));
     try{return run(directory);}finally{fs.rmSync(directory,{recursive:true,force:true});}
   }
+  function rejectReceipt(record, code, cause) {
+    record.rejection = code;
+    return Object.assign(new Error(code, { cause }), { code, pipelineFailure: structuredClone(record) });
+  }
   function invoke(kind,executable,args,fields){
     const binary=path.join(ROOT,executable.path);
     if(sha(fs.readFileSync(binary))!==executable.sha256)throw new Error('RCL_COMPILER_PIPELINE_BINARY_BINDING');
     const started=performance.now();
-    const child=spawnSync(binary,args,{encoding:'utf8',windowsHide:true,maxBuffer:64*1024*1024,timeout:60000,
+    const child=spawnSync(binary,args,{windowsHide:true,maxBuffer:64*1024*1024,timeout:60000,
       env:{...process.env,RCLC_OUTPUT_STATE:'compiler.output',RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}});
     const ended=performance.now();
-    const record={index:ledger.length,session,kind,nonce:randomUUID(),...fields,process:{pid:child.pid,started,ended,exitObserved:child.status!==null||child.signal!==null,status:child.status,signal:child.signal,stdoutHash:sha(child.stdout??''),stderrHash:sha(child.stderr??'')},stdout:child.stdout??'',stderr:child.stderr??''};ledger.push(record);
-    if(child.error||child.status!==0)throw Object.assign(new Error(record.stderr||record.stdout||child.error?.message),{pipelineFailure:structuredClone(record)});return record;
+    const stdoutBytes = child.stdout ?? Buffer.alloc(0), stderrBytes = child.stderr ?? Buffer.alloc(0);
+    const succeeded = !child.error && child.status === 0 && child.signal === null;
+    let stdout, receiptError;
+    try {
+      stdout = succeeded ? decodeUtf8(stdoutBytes, 'RCL_COMPILER_PIPELINE_STDOUT_UTF8_INVALID') : stdoutBytes.toString('utf8');
+    } catch (error) {
+      receiptError = error;
+      stdout = stdoutBytes.toString('utf8');
+    }
+    const record = { index: ledger.length, session, kind, nonce: randomUUID(), ...fields,
+      process: { pid: child.pid, started, ended, exitObserved: child.status !== null || child.signal !== null,
+        status: child.status, signal: child.signal, stdoutHash: sha(stdoutBytes), stderrHash: sha(stderrBytes) },
+      stdout, stderr: stderrBytes.toString('utf8') };
+    ledger.push(record);
+    if (receiptError) throw rejectReceipt(record, receiptError.code, receiptError);
+    if (!succeeded) throw Object.assign(new Error(record.stderr || record.stdout || child.error?.message), { pipelineFailure: structuredClone(record) });
+    return record;
   }
   return{environment:'compiler-runtime',binding,
     compile(source,output){return withWorkspace(directory=>{
@@ -57,7 +77,10 @@ export function createPortableCompilerTarget({host='windows'}={}){
       if(metrics.status!=='ok'||metrics.outputState!=='compiler.output'||metrics.output!==stagedOutput||metrics.bytes!==bytecode.length||
          !Number.isSafeInteger(metrics.executedInstructions)||!Number.isSafeInteger(metrics.instructionBudget)||
          metrics.executedInstructions<=0||metrics.executedInstructions>metrics.instructionBudget)throw new Error('RCL_COMPILER_PIPELINE_METRICS');
-      record.metrics=metrics;record.artifactHash=sha(bytecode);record.byteLength=bytecode.length;
+      record.metrics = metrics;
+      try { validateNativeCompilerArtifact(bytecode); }
+      catch (cause) { throw rejectReceipt(record, 'RCL_COMPILER_PIPELINE_OUTPUT_INVALID', cause); }
+      record.artifactHash=sha(bytecode);record.byteLength=bytecode.length;
       ensureNativeCompilerOutputIsSeparate(output, inputs);
       publishBytecode(output,bytecode);
       return{bytecode,ms:record.process.ended-record.process.started,compilerCompileTrace:structuredClone(record)};

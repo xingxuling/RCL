@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import childProcess, { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
-import { createPortableNativeTarget } from '../src/index.mjs';
+import { createPortableCompilerTarget, createPortableNativeTarget } from '../src/index.mjs';
 import { compileReality } from '../src/compiler.mjs';
 import { compileRealityToBytecode } from '../src/bytecode.mjs';
 
@@ -29,6 +29,79 @@ test('portable WASI API compiles with the RCL compiler and rejects another progr
 });
 
 const linuxHost = process.platform === 'linux' && process.arch === 'x64';
+test('portable compiler pipeline rejects malformed native stdout and RBC before publication', { skip: !linuxHost }, async t => {
+  const target = createPortableCompilerTarget({ host: 'linux' });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-pipeline-receipts-'));
+  const source = 'reality PipelineReceipt { facet value : Text = "�" }';
+  const input = path.join(directory, 'source.rcl');
+  const artifact = path.join(directory, 'input.rbc');
+  const output = path.join(directory, 'out.rbc');
+  const bytecode = compileRealityToBytecode(source);
+  const root = compileReality(source).programRoot;
+  const previous = Buffer.from('previous output');
+  fs.writeFileSync(input, source);
+  fs.writeFileSync(artifact, bytecode);
+  fs.writeFileSync(output, previous);
+  const spawn = childProcess.spawnSync;
+  let fault, rawHash, injected;
+  t.mock.method(childProcess, 'spawnSync', (executable, args, options) => {
+    const result = spawn(executable, args, options);
+    if (result.status !== 0) return result;
+    const compiler = path.basename(executable) === 'rclc';
+    const vm = path.basename(executable) === 'rclvm';
+    if (fault === 'artifact' && compiler) {
+      const malformed = fs.readFileSync(args[2]);
+      malformed[0] = 0;
+      fs.writeFileSync(args[2], malformed);
+      injected = true;
+    } else if ((fault === 'compile' && compiler) || (fault === 'execute' && vm)) {
+      const raw = Buffer.from(result.stdout);
+      const replacement = Buffer.from('�');
+      const offset = compiler ? raw.lastIndexOf(0x7d) : raw.indexOf(replacement);
+      assert.notEqual(offset, -1);
+      const invalid = Buffer.from([0x80]);
+      const changed = compiler
+        ? Buffer.concat([raw.subarray(0, offset), Buffer.from(',"note":"'), invalid, Buffer.from('"'), raw.subarray(offset)])
+        : Buffer.concat([raw.subarray(0, offset), invalid, raw.subarray(offset + replacement.length)]);
+      rawHash = createHash('sha256').update(changed).digest('hex');
+      result.stdout = typeof result.stdout === 'string' ? changed.toString('utf8') : changed;
+      injected = true;
+    }
+    return result;
+  });
+  syncBuiltinESMExports();
+  try {
+    const compile = () => target.compile(input, output);
+    for (const [mode, operation, code] of [
+      ['compile', compile, 'RCL_COMPILER_PIPELINE_STDOUT_UTF8_INVALID'],
+      ['execute', () => target.execute(artifact, root), 'RCL_COMPILER_PIPELINE_STDOUT_UTF8_INVALID'],
+      ['artifact', compile, 'RCL_COMPILER_PIPELINE_OUTPUT_INVALID'],
+    ]) {
+      await t.test(`rejects ${mode} and retains the previous output`, () => {
+        fault = mode;
+        injected = false;
+        assert.throws(operation, error => {
+          assert.equal(error.code, code);
+          assert.deepEqual(error.pipelineFailure, target.pipelineLedger().at(-1));
+          assert.equal(error.pipelineFailure.rejection, code);
+          if (mode !== 'artifact') assert.equal(error.pipelineFailure.process.stdoutHash, rawHash);
+          return true;
+        });
+        assert.equal(injected, true);
+        assert.deepEqual(fs.readFileSync(output), previous);
+      });
+    }
+    fault = undefined;
+    assert.deepEqual(compile().bytecode, bytecode);
+    assert.equal(target.execute(artifact, root).result.state.value, '�');
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    target.dispose();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 for (const [environment, enabled] of [['linux', linuxHost], ['wasm-vm', linuxHost || process.platform === 'win32'], ['windows', process.platform === 'win32']]) {
   test(`portable ${environment} execution keeps the submitted bytecode when the public file changes`, { skip: !enabled }, t => {
     const target = createPortableNativeTarget(environment);
