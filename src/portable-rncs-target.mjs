@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
@@ -34,10 +35,22 @@ function verifyVendor(){
 }
 
 /** Actual frozen RNCS candidate runtime; production RFE writes remain outside this adapter. */
-export async function createPortableRncsTarget(){
-  const provenance=verifyVendor(),native=createPortableNativeTarget('windows');let phase=await createPhaseContextTarget('automation-runtime');
-  let state={body:null,status:'empty'},generation=0,generationRoot='0'.repeat(64),token=randomUUID(),instance=0,busy=false,disposed=false;
+export async function createPortableRncsTarget({host='windows'}={}){
+  if(host!=='windows'&&host!=='linux')throw new Error('RCL_RNCS_HOST_UNSUPPORTED');
+  if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw new Error('RCL_RNCS_LINUX_X64_REQUIRED');
+  const provenance=verifyVendor(),native=createPortableNativeTarget(host,{requireSourceBinding:true});
+  const compileOwner=host==='linux'?'RCL_COMPILER_RBC_LINUX_NATIVE':'RCL_COMPILER_RBC_WINDOWS_NATIVE';
+  let phase=await createPhaseContextTarget('automation-runtime',{host});
+  let state={body:null,status:'empty'},generation=0,generationRoot='0'.repeat(64),token=randomUUID(),instance=0,active,disposed;
   const initialPhaseBinding=structuredClone(phase.binding),initialController=phase.snapshotController();
+  function ready(){
+    if(disposed)throw new Error('RCL_RNCS_TARGET_CLOSED');
+    if(active)throw new Error('RCL_RNCS_BACKPRESSURE');
+  }
+  async function exclusive(run){
+    ready();active=run();
+    try{return await active;}finally{active=undefined;}
+  }
   function flow(payload,artifactHash,sourceRoot){
     const branchId='branch:'+artifactHash,branch=rncs.createBranch({branch_id:branchId,operations:[
       {op:'set',path:'body',value:payload,capability_id:'rcl.execute',operation_id:'execute-bound-rcl'},
@@ -50,18 +63,19 @@ export async function createPortableRncsTarget(){
     return{workspace,simulation,comparison,plan,branchId};
   }
   async function executeOne(file,sourceRoot,options={}){
-    if(disposed)throw new Error('RCL_RNCS_TARGET_CLOSED');if(busy)throw new Error('RCL_RNCS_BACKPRESSURE');
     if(!/^[0-9a-f]{64}$/u.test(sourceRoot??''))throw new Error('RCL_RNCS_SOURCE_ROOT_REQUIRED');
-    const started=performance.now(),bytes=fs.readFileSync(file),artifactHash=sha(bytes),nonce=randomUUID();busy=true;
+    const started=performance.now(),bytes=fs.readFileSync(file),artifactHash=sha(bytes),nonce=randomUUID();
+    const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-rncs-input-')),artifact=path.join(directory,'candidate.rbc');
     try{
-      verifyVendor();const preview=native.execute(file,sourceRoot),payload={sourceRoot,artifactHash,stateRoot:preview.result.stateRoot,
+      fs.writeFileSync(artifact,bytes);
+      verifyVendor();const preview=native.execute(artifact,sourceRoot),payload={sourceRoot,artifactHash,stateRoot:preview.result.stateRoot,
         result:packRncsValue({state:preview.result.state,history:preview.result.history??[],projections:preview.result.projections??[]})};
       const{workspace,simulation,comparison,plan,branchId}=flow(payload,artifactHash,sourceRoot),ledgerStart=phase.controllerLedger().length;
       let execution,providerCalls=0,rollbacks=0;
       const result=await rncs.executePlan(workspace.base_state,plan,{failAtStep:options.failAtStep??null,providers:{'rcl.execute':{
         async execute({step}){
-          providerCalls++;execution=await phase.execute(file,sourceRoot);
-          if(sha(fs.readFileSync(file))!==artifactHash||execution.result.stateRoot!==step.operation.value.stateRoot
+          providerCalls++;execution=await phase.execute(artifact,sourceRoot);
+          if(sha(fs.readFileSync(artifact))!==artifactHash||execution.result.stateRoot!==step.operation.value.stateRoot
               ||rncs.rootHash(packRncsValue({state:execution.result.state,history:execution.result.history??[],projections:execution.result.projections??[]}))!==rncs.rootHash(step.operation.value.result))return{ok:false,code:'RCL_RNCS_PROVIDER_BINDING'};
           return{ok:true,evidence:[{kind:'rcl-native-execution',sourceRoot,artifactHash,stateRoot:execution.result.stateRoot}],
             receipt:{sourceRoot,artifactHash,stateRoot:execution.result.stateRoot,controllerRoot:execution.controllerTrace.snapshot.stateRoot}};
@@ -88,9 +102,9 @@ export async function createPortableRncsTarget(){
       return{result:execution.result,ms:performance.now()-started,rncsTrace:{nonce,contextToken:token,instance,executionOwner:'RNCS_RBF_CANDIDATE_RUNTIME',
         hostNativeRclExecution:true,productionRfeCommit:false,sourceRoot,artifactHash,stateRoot:execution.result.stateRoot,providerCalls,rollbacks,
         workspace,simulation,comparison,plan,executionReceipt:result.receipt,proposal,authorityRequest:request,authorityDecision:decision,
-        mergedState:state,mergedStateRoot:merged.state_root,beforeGeneration,beforeGenerationRoot,generation,generationRoot,
+        mergedState:structuredClone(state),mergedStateRoot:merged.state_root,beforeGeneration,beforeGenerationRoot,generation,generationRoot,
         controllerTrace:execution.controllerTrace,ledgerRange:{start:ledgerStart,end:phase.controllerLedger().length}}};
-    }finally{busy=false;}
+    }finally{fs.rmSync(directory,{recursive:true,force:true});}
   }
   const target={environment:'rncs-runtime',binding:{...native.binding,context:'rncs-runtime',runtimeOwner:'RNCS_RBF_CANDIDATE_RUNTIME',
     execution:'Frozen canonical RNCS RBF simulates a branch, calls the RCL native provider, verifies execution, binds source-owned admission and merges a local candidate',
@@ -98,13 +112,14 @@ export async function createPortableRncsTarget(){
     controller:initialPhaseBinding.controller,initialController,initialContextToken:token,hostNativeRclExecution:true,
     productionRfeCommit:false,humanAuthorityClaimed:false,externalEffectsClaimed:false,securitySandboxClaimed:false},
     async compile(source,out){
-      if(disposed)throw new Error('RCL_RNCS_TARGET_CLOSED');if(busy)throw new Error('RCL_RNCS_BACKPRESSURE');
-      const result=native.compile(source,out);return{...result,rncsCompileTrace:{compilationOwner:'RCL_COMPILER_RBC_WINDOWS_NATIVE',sourceHash:sha(fs.readFileSync(source)),
+      ready();const result=native.compile(source,out);return{...result,rncsCompileTrace:{compilationOwner:compileOwner,sourceHash:sha(fs.readFileSync(source)),
         artifactHash:sha(result.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};
-    },execute:executeOne,
-    async verifyReset(file,sourceRoot){
+    },execute:(file,sourceRoot,options)=>exclusive(()=>executeOne(file,sourceRoot,options)),
+    verifyReset:(file,sourceRoot)=>exclusive(async()=>{
       const first=await executeOne(file,sourceRoot),next=await executeOne(file,sourceRoot),beforeToken=token,beforePid=phase.binding.controller.processId;
-      const ledgerBefore=phase.controllerLedger();await phase.dispose();phase=await createPhaseContextTarget('automation-runtime');
+      const ledgerBefore=phase.controllerLedger(),replacement=await createPhaseContextTarget('automation-runtime',{host});
+      try{await phase.dispose();}catch(error){await replacement.dispose();throw error;}
+      phase=replacement;
       state={body:null,status:'empty'};generation=0;generationRoot='0'.repeat(64);instance=0;token=randomUUID();
       const reset=await executeOne(file,sourceRoot);
       if(first.result.stateRoot!==reset.result.stateRoot||next.rncsTrace.generation!==first.rncsTrace.generation+1||reset.rncsTrace.generation!==1
@@ -112,9 +127,9 @@ export async function createPortableRncsTarget(){
       return{status:'PASS',contextResetObserved:true,processResetObserved:true,contextTokenBefore:beforeToken,contextTokenAfter:token,
         processPidBefore:beforePid,processPidAfter:phase.binding.controller.processId,first:first.rncsTrace,next:next.rncsTrace,reset:reset.rncsTrace,
         controllerLedgerBefore:ledgerBefore,controllerLedgerAfter:phase.controllerLedger(),artifactHash:sha(fs.readFileSync(file)),sourceRoot,stateRoot:reset.result.stateRoot};
-    },
+    }),
     controllerLedger(){return phase.controllerLedger();},
-    async verifyContextGuard(file,sourceRoot){
+    verifyContextGuard:(file,sourceRoot)=>exclusive(async()=>{
       const healthy=await executeOne(file,sourceRoot),trace=healthy.rncsTrace,before=rncs.rootHash(state),beforeGeneration=generation;
       let unapprovedRejected=false,staleRejected=false,rollbackObserved=false,authorityDenied=false;
       try{rncs.applyMergeProposal(trace.workspace.base_state,trace.proposal,{current_generation_root:trace.beforeGenerationRoot});}
@@ -128,7 +143,13 @@ export async function createPortableRncsTarget(){
       if(!unapprovedRejected||!staleRejected||!rollbackObserved||!authorityDenied||rncs.rootHash(state)!==before)throw new Error('RCL_RNCS_GUARD_CONTROL_FAILED');
       return{status:'PASS',unapprovedRejected,staleRejected,rollbackObserved,authorityDenied,failed,phaseGuard:guard,
         beforeStateRoot:before,afterStateRoot:rncs.rootHash(state),generationBefore:beforeGeneration,generationAfter:generation,sourceRoot,stateRoot:healthy.result.stateRoot};
-    },async dispose(){disposed=true;await phase.dispose();native.dispose();},
+    }),
+    dispose(){
+      return disposed??=(async()=>{
+        await active?.catch(()=>{});
+        try{await phase.dispose();}finally{native.dispose();}
+      })();
+    },
   };
   return target;
 }
