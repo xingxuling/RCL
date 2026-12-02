@@ -1,14 +1,14 @@
 reality RCLSourceSelfHostStage0 {
-  facet source.lexer_sha : Text = "c513ba3662f729ca6bba13f765b86cb515c3107ac67992d3f64eb71e16667941"
-  facet source.parser_sha : Text = "8bc4758a4fa06dc98ee1d88196c8785e0384248c7122e832bca60a80b365b34a"
+  facet source.lexer_sha : Text = "16aa754d539c8d4aa8eb71828640f24feb88b18d2c24c8a2599127402cf30b1a"
+  facet source.parser_sha : Text = "c7394b4fcc238af631932fc21ce90fb5cccdbebf3282cdfd39862ef952212a9c"
   facet source.compiler_sha : Text = "4beeb668104e6901bbde8e256950293233cab74bbb4970cf3ba250c011a10a6d"
-  facet source.runtime_sha : Text = "c1ebe8f0bd23e479d6faa92d6930b48a69761519f516c80b766dbf1cd18347d6"
-  facet source.bytecode_sha : Text = "d681b46f983d66ea3e26e87721b40e889b84671da24c7b1260ef8f6d3913b7d1"
+  facet source.runtime_sha : Text = "01ffb15459e1694b03caa5fd0d0e56c6b5697a20056740f0482742c31685fc31"
+  facet source.bytecode_sha : Text = "82d5eac43b27ed0ce8469e57b06155c7f30e709a17183a9771ab2e5c2fe5bb32"
   facet source.bootstrap_sha : Text = "b0fa390362597c7fdc90e987f3271bac24ea71327886fe21ea2982a57ef92877"
-  facet source.native_vm_sha : Text = "a1fdc40a560b2b108928253468e04b8dd441adc2c89fb9830bf0cea23d4e7cc2"
+  facet source.native_vm_sha : Text = "01408f04598b2ce8c018bf1dcc983b76609ae51ea742a18149a4880040c03c19"
   facet source.v094_file_emission_sha : Text = "ef5198d23beeb143b18535043f279227cf7ab26fbb66ad8d2b0026d381463fdb"
 
-  facet source.semantic_state_root_sha : Text = "2d6127483e5981692273948efd6dd6a847916db760d9fba3b150c63a50465be3"
+  facet source.semantic_state_root_sha : Text = "b5bb9b3259f9feb7ab02d3bb9982b76d1991fc05611608dc5c7d082cfb0d1bad"
 
   facet source.semantic_state_root_v2_sha : Text = "d66855f74a8e6403c420b0771f0065da96cc3159919405818114216f937446dd"
 
@@ -18,15 +18,15 @@ reality RCLSourceSelfHostStage0 {
 
   facet source.reference_canonical_sha : Text = "ed7fb873f75419295639ed43d9b698d2a2c3a9a5e75ef57c1cdfcd9908bef6b6"
 
-  facet source.session_contract_sha : Text = "44f3af97c857daed51e8de37f2db700982c4e8145ea51c1dc0eb50512713843d"
+  facet source.session_contract_sha : Text = "b12c126d3f65b45ebb8971d2a8fc900a746b14531ae0e79a47a0f7f599d9b0af"
 
-  facet source.native_session_sha : Text = "e19b10513b9b7cca106003b99be8ccf24cfcf5eedfe3ae2db0963fc94f79becc"
+  facet source.native_session_sha : Text = "4ba8e583e2f6f3901cbc1c6f87df8a27c6dc60ef1af0fc9de142c996387ade90"
 
-  facet source.durable_session_sha : Text = "255da9e88b3893e4b1a66b5b5f1727c1495ff23214b5b9a99c1a31f6fadc6787"
+  facet source.durable_session_sha : Text = "5f652712b5439dbf378adf8114f44898edaa1bdb1d55c207c87ab64afe55547f"
 
-  facet source.session_compiler_sha : Text = "2306bb4a4fc90fc5c14a96c55d96c507018302aa6dd70535e1e10b3d96ed6c1b"
+  facet source.session_compiler_sha : Text = "ef275894b006ccefc1bfbb68ba45535b72d35889dfa53ce42dec2075334ec155"
 
-  facet source.session_cli_sha : Text = "e8929773d8e2f3337d4db6af8a4907ab4695c4f62e60aa4536e62b6ba4b74a8a"
+  facet source.session_cli_sha : Text = "6511c1e66ed768f7b051dae7a6b3f41f747c80695a579e57074201eafc4a29da"
 
   facet source.core_module_count : Number = 18
   facet source.bootstrap_stage_count : Number = 9
