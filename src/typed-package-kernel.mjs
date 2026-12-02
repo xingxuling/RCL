@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { publishFile } from './atomic-file-output.mjs';
 import { realityRoot } from './canonical.mjs';
 import { tryCompileReality } from './compiler.mjs';
 import { compileTypedModuleGraph } from './type-module-kernel.mjs';
@@ -229,10 +230,10 @@ export function compileTypedPackage(packageDir, options = {}) {
       typeModuleRoot: typeModuleReport.irRoot,
     };
     if (options.writeLock !== false) {
-      const { full } = resolveInside(root, lockPath, 'lockPath');
+      const { safe, full } = resolveInside(root, lockPath, 'lockPath');
       fs.mkdirSync(path.dirname(full), { recursive: true });
-      fs.writeFileSync(full, `${JSON.stringify(lock, null, 2)}\n`);
-      payload.lockPath = normalizeRelativePath(lockPath, 'lockPath');
+      publishFile(full, `${JSON.stringify(lock, null, 2)}\n`);
+      payload.lockPath = safe;
     }
     return payload;
   } catch (error) {

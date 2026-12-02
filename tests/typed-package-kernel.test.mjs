@@ -70,6 +70,40 @@ test('P3 typed package verify detects source drift after lock generation', () =>
   assert.ok(drift.diagnostics.some(item => item.code === 'RCL_TYPED_PACKAGE_LOCK_MISMATCH'));
 });
 
+test('a partial package lock write preserves the previous lock and permits retry', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-package-lock-write-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writePackage(dir);
+  const lockPath = path.join(dir, 'rcl.package.lock.json');
+  assert.equal(compileTypedPackage(dir).ok, true);
+  if (process.platform !== 'win32') fs.chmodSync(lockPath, 0o640);
+  const lock = fs.readFileSync(lockPath);
+  const packageFiles = fs.readdirSync(dir).sort();
+  const freshPath = 'new.lock.json';
+
+  const writeFile = fs.writeFileSync;
+  const write = t.mock.method(fs, 'writeFileSync', (file, data) => {
+    writeFile(file, Buffer.from(data).subarray(0, 4));
+    throw Object.assign(new Error('injected partial package lock write'), { code: 'ENOSPC' });
+  });
+  try {
+    for (const options of [{}, { lockPath: freshPath }]) {
+      const failure = compileTypedPackage(dir, options);
+      assert.equal(failure.ok, false);
+      assert.equal(failure.diagnostics[0].code, 'ENOSPC');
+    }
+  } finally {
+    write.mock.restore();
+  }
+  assert.deepEqual(fs.readFileSync(lockPath), lock);
+  assert.deepEqual(fs.readdirSync(dir).sort(), packageFiles);
+  assert.equal(verifyTypedPackageLock(dir).ok, true);
+  assert.equal(compileTypedPackage(dir).ok, true);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(lockPath).mode & 0o777, 0o640);
+  assert.equal(compileTypedPackage(dir, { lockPath: freshPath }).ok, true);
+  assert.deepEqual(fs.readFileSync(path.join(dir, freshPath)), lock);
+});
+
 test('typed package build rejects malformed source bytes and keeps the existing lock', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-package-utf8-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
