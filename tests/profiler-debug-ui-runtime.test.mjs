@@ -16,6 +16,7 @@ import {
   RCL_REPLAY_BUNDLE_VERIFICATION_FORMAT,
   RCL_DEBUG_UI_PROTOCOL_FORMAT,
   runExecutionTrace,
+  replayTrace,
   runDebugSession,
   buildProfilerReportFromTrace,
   buildReplayInputBundle,
@@ -52,6 +53,27 @@ test('P4.2 Profiler Runtime builds deterministic trace metrics and flamegraph da
   assert.ok(profile.metrics.byResource.some(item => item.id.includes('typed-gc')));
   assert.equal(profile.flamegraph.root.kind, 'program');
   assert.ok(profile.hotPath.length > 0);
+});
+
+test('profiler applies the default cost to extension event names inherited by ordinary objects', () => {
+  const built = runExecutionTrace();
+  assert.equal(built.ok, true);
+  const kinds = ['__proto__', 'constructor', 'toString', 'facet.evaluation'];
+  const trace = { ...built.trace,
+    events: kinds.map((kind, index) => ({ seq: index + 1, kind })),
+    eventCount: kinds.length,
+    eventKindCounts: Object.fromEntries(kinds.map(kind => [kind, 1])),
+  };
+  const roots = replayTrace(trace);
+  trace.traceRoot = roots.recomputedTraceRoot;
+  trace.summaryRoot = roots.recomputedSummaryRoot;
+  const expected = { ['__proto__']: 4, constructor: 4, toString: 4, 'facet.evaluation': 8 };
+  const profiler = buildProfilerReportFromTrace(trace);
+  assert.deepEqual(Object.fromEntries(profiler.metrics.byKind.map(metric => [metric.id, metric.costUnits])), expected);
+  assert.equal(profiler.totalCostUnits, 20);
+  assert.equal(profiler.flamegraph.root.value, 20);
+  const protocol = buildDebugUiProtocol({ trace, profiler });
+  assert.equal(protocol.messages.find(message => message.event === 'profileSummary').body.totalCostUnits, 20);
 });
 
 test('P4.2 Profiler Runtime keeps profiler and flamegraph roots stable over cloned traces', () => {

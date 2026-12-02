@@ -84,7 +84,7 @@ function eventFingerprint(event) {
 }
 
 function eventCostUnits(event) {
-  const base = EVENT_KIND_COSTS[event.kind] ?? 4;
+  const base = Object.hasOwn(EVENT_KIND_COSTS, event.kind) ? EVENT_KIND_COSTS[event.kind] : 4;
   const operandCost = event.rbc?.operands ? Object.keys(event.rbc.operands).length : 0;
   const typedCost = event.canonicalType ? 2 : 0;
   const providerCost = event.providerId || event.capability ? 8 : 0;
