@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import childProcess from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {syncBuiltinESMExports} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {createPortableRealtimeTarget} from '../src/portable-realtime-target.mjs';
@@ -11,6 +12,73 @@ import {createRealtimeCompilerTarget} from '../src/realtime-compiler-target.mjs'
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
+
+test('portable real-time VM binds the executable before dispatch and after exit', { skip: !linuxHost && process.platform !== 'win32' }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-realtime-test-'));
+  const source = 'reality TimedBinding { facet value : Number = 5 }';
+  const artifact = path.join(directory, 'program.rbc');
+  const root = compileReality(source).programRoot;
+  let target;
+  try {
+    fs.writeFileSync(artifact, compileRealityToBytecode(source));
+    target = await createPortableRealtimeTarget({ host: linuxHost ? 'linux' : 'windows' });
+    const binding = target.binding.binary;
+    const digest = binding.sha256;
+    const binary = path.resolve(import.meta.dirname, '..', binding.path);
+    const changed = Buffer.from('changed VM executable');
+    const readFileSync = fs.readFileSync;
+    const spawn = childProcess.spawn;
+    for (const phase of ['before dispatch', 'after exit']) {
+      await t.test(phase, async subtest => {
+        let dispatched = false;
+        let exited = false;
+        const completed = target.snapshotController().state['job.completed'];
+        subtest.mock.method(fs, 'readFileSync', function (file, ...options) {
+          if (file === binary) {
+            if (phase === 'before dispatch') return changed;
+            if (exited) throw Object.assign(new Error('VM executable disappeared'), { code: 'ENOENT' });
+          }
+          return readFileSync.call(this, file, ...options);
+        });
+        subtest.mock.method(childProcess, 'spawn', function (command, args, options) {
+          const child = spawn.call(this, command, args, options);
+          if (command === binary) {
+            dispatched = true;
+            child.once('close', () => { exited = true; });
+          }
+          return child;
+        });
+        if (phase === 'before dispatch') binding.sha256 = createHash('sha256').update(changed).digest('hex');
+        syncBuiltinESMExports();
+        try {
+          await assert.rejects(target.execute(artifact, root), error => {
+            assert.equal(error.code, 'RCL_REALTIME_NATIVE_BINARY_BINDING');
+            const trace = error.realtimeFailure.nativeTrace;
+            if (phase === 'before dispatch') {
+              assert.equal(trace, undefined);
+              assert.equal(dispatched, false);
+            } else {
+              assert.equal(trace.exitObserved, true);
+              assert.equal(trace.code, 0);
+              assert.equal(error.cause.code, 'ENOENT');
+            }
+            return true;
+          });
+          assert.equal(target.snapshotController().state['job.active'], false);
+          assert.equal(target.snapshotController().state['job.completed'], completed);
+        } finally {
+          binding.sha256 = digest;
+          subtest.mock.restoreAll();
+          syncBuiltinESMExports();
+        }
+        assert.equal((await target.execute(artifact, root)).result.state.value, 5);
+      });
+    }
+  } finally {
+    try { await target?.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  }
+});
 
 for (const [name, createTarget] of [['portable', createPortableRealtimeTarget], ['complete compiler', createRealtimeCompilerTarget]]) {
   test(`${name} real-time VM rejects a malformed byte where a valid replacement character is expected`, { skip: !linuxHost && process.platform !== 'win32' }, async t => {

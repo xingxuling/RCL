@@ -30,6 +30,7 @@ export async function createPortableRealtimeTarget({host='windows'}={}){
   let compiled=cache.get(key);if(!compiled){compiled=compileRealitySessionNative(source,{compilerPath});cache.set(key,compiled);}
   const controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode,daemonPath});
   const initial=controller.snapshot(),binary=path.join(ROOT,native.binding.binary.path);
+  const binaryDigest = native.binding.binary.sha256;
   if(!initial.native.sourceBound||(host==='linux'&&!initial.native.stateRootsIndependentlyVerified)){await controller.close();native.dispose();throw error('RCL_REALTIME_CONTROLLER_UNBOUND');}
   let busy=false,disposed=false,sequence=0,currentStop=null,activeCancel=null;const ledger=[];
   const invoke = command => recordNativeControllerInvocation(controller, ledger, command);
@@ -43,7 +44,16 @@ export async function createPortableRealtimeTarget({host='windows'}={}){
     while(performance.now()<release){if(signal?.aborted)throw error('RCL_REALTIME_CANCELLED');await sleep(Math.min(10,Math.max(1,release-performance.now())));timerCount++;}
     if(signal?.aborted)throw error('RCL_REALTIME_CANCELLED');return timerCount;
   }
+  function verifyBinary() {
+    let actual;
+    try { actual = sha(fs.readFileSync(binary)); }
+    catch (cause) { throw Object.assign(error('RCL_REALTIME_NATIVE_BINARY_BINDING'), { cause }); }
+    if (actual !== binaryDigest) throw error('RCL_REALTIME_NATIVE_BINARY_BINDING');
+  }
   async function childExecution(file,sourceRoot,deadline,signal){
+    verifyBinary();
+    if (signal.aborted) throw error('RCL_REALTIME_CANCELLED');
+    if (deadline <= performance.now()) throw error('RCL_REALTIME_DEADLINE_EXPIRED');
     const started=performance.now(),child=spawn(binary,[file],{windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}});
     const stdoutChunks = [];
     let stderr='',stdoutLength=0,reason=null,stopRequestedAt=null,stopSignalSent=false,exitObserved=false;
@@ -86,6 +96,8 @@ export async function createPortableRealtimeTarget({host='windows'}={}){
       caught.nativeTrace=trace;throw caught;
     }
     if(exit.code!==0||payload.status!=='ok'){const caught=error(payload.code??/\b(RCL_[A-Z_]+)\b/u.exec(stderr)?.[1]??'RCL_REALTIME_NATIVE_REJECTED',payload.message??stderr);caught.nativeTrace=trace;throw caught;}
+    try { verifyBinary(); }
+    catch (caught) { throw Object.assign(caught, { nativeTrace: trace }); }
     const result=verifyNativeSemanticStateRoot(payload,{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});
     if(result.sourceRoot!==sourceRoot){const caught=error('RCL_REALTIME_SOURCE_ROOT_MISMATCH');caught.nativeTrace=trace;throw caught;}
     return{result,nativeTrace:trace};
@@ -115,11 +127,8 @@ export async function createPortableRealtimeTarget({host='windows'}={}){
         entry=await invoke({rule:'admit',inputs:{'event.root':sourceRoot,'event.now':admittedAt,'event.release':release,'event.deadline':deadline,'event.cancelled':signal.aborted}});
         if(entry.status!=='realized')throw error('RCL_REALTIME_NOT_RELEASED_OR_EXPIRED');admitted=true;
         if(sha(fs.readFileSync(file))!==artifactHash)throw error('RCL_REALTIME_INPUT_BINDING');
-        const executed = await withCompilerRequestFiles(os.tmpdir(), [[artifactHash + '.rbc', bytes]], snapshot => {
-          if (signal.aborted) throw error('RCL_REALTIME_CANCELLED');
-          if (performance.now() > deadline) throw error('RCL_REALTIME_DEADLINE_EXPIRED');
-          return childExecution(snapshot, sourceRoot, deadline, signal);
-        });
+        const executed = await withCompilerRequestFiles(os.tmpdir(), [[artifactHash + '.rbc', bytes]],
+          snapshot => childExecution(snapshot, sourceRoot, deadline, signal));
         nativeTrace = executed.nativeTrace;
         const publishedAt=performance.now(),completion=await invoke({rule:'publish',inputs:{'event.now':publishedAt,'event.success':true,'event.cancelled':signal.aborted}});
         if(completion.status!=='realized')throw error('RCL_REALTIME_PUBLICATION_NOT_ADMITTED');
