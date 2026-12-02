@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   compileTypedPackage,
   verifyTypedPackageLock,
@@ -183,4 +183,18 @@ test('P3 typed package demo and CLI expose build and verify reports', () => {
   const cliDemo = JSON.parse(demoOut);
   assert.equal(cliDemo.ok, true);
   assert.equal(cliDemo.verifyOk, true);
+
+  fs.appendFileSync(path.join(dir, 'types/core.rcltype'), '\nexport alias Extra = Text\n');
+  const drift = spawnSync(process.execPath, ['src/cli.mjs', 'type-package-verify', dir], { cwd, encoding: 'utf8' });
+  assert.equal(drift.status, 1);
+  const stale = JSON.parse(drift.stdout);
+  assert.equal(stale.ok, false);
+  assert.equal(stale.diagnostics[0].code, 'RCL_TYPED_PACKAGE_LOCK_MISMATCH');
+
+  fs.appendFileSync(path.join(dir, 'types/core.rcltype'), Buffer.from([0x23, 0x20, 0x80, 0x0a]));
+  const failure = spawnSync(process.execPath, ['src/cli.mjs', 'type-package-build', dir], { cwd, encoding: 'utf8' });
+  assert.equal(failure.status, 1);
+  const invalid = JSON.parse(failure.stdout);
+  assert.equal(invalid.ok, false);
+  assert.equal(invalid.diagnostics[0].code, 'RCL_SOURCE_UTF8_INVALID');
 });

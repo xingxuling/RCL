@@ -676,7 +676,9 @@ try {
   } else if (command === 'package-release-verify') {
     console.log(JSON.stringify(verifyReleaseBundle(file), null, 2));
   } else if (command === 'type-package-build') {
-    console.log(JSON.stringify(compileTypedPackage(file, { lockPath: output }), null, 2));
+    const report = compileTypedPackage(file, { lockPath: output });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-bytecode-build') {
     console.log(JSON.stringify(compileTypedBytecodeFromFiles(file, output, { outputDir: third }), null, 2));
   } else if (command === 'typed-access-build') {
@@ -688,7 +690,9 @@ try {
   } else if (command === 'typed-gc-build') {
     console.log(JSON.stringify(compileTypedGcSnapshotFromFiles(file, output, { outputDir: third }), null, 2));
   } else if (command === 'type-package-verify') {
-    console.log(JSON.stringify(verifyTypedPackageLock(file, { lockPath: output }), null, 2));
+    const report = verifyTypedPackageLock(file, { lockPath: output });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'compile-typed') {
     const source = readUtf8File(file);
     const result = tryCompileReality(source, { typeModuleDir: output });
@@ -703,8 +707,11 @@ try {
     } : { ok: false, diagnostics: result.diagnostics };
     if (third) fs.writeFileSync(third, `${JSON.stringify(payload, null, 2)}\n`);
     console.log(JSON.stringify(payload, null, 2));
+    process.exitCode = payload.ok ? 0 : 1;
   } else if (command === 'type-module-check') {
-    console.log(JSON.stringify(writeTypeModuleReport(file, output), null, 2));
+    const report = writeTypeModuleReport(file, output);
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'resource-isolation-demo') {
     console.log(JSON.stringify(await runResourceIsolationDemo(), null, 2));
   } else if (command === 'resource-lifecycle-demo') {

@@ -141,4 +141,13 @@ test('P3 Type Module CLI exposes demo and directory check reports source-located
   assert.equal(report.sourceCount, 2);
   assert.equal(fs.existsSync(reportPath), true);
   assert.equal(JSON.parse(fs.readFileSync(reportPath, 'utf8')).ir.moduleCount, 2);
+
+  const invalidModule = path.join(path.dirname(reportPath), 'broken.rcltype');
+  fs.writeFileSync(invalidModule, 'module broken\nimport absent\n');
+  const failure = spawnSync(process.execPath, ['src/cli.mjs', 'type-module-check', invalidModule, reportPath], { cwd, encoding: 'utf8' });
+  assert.equal(failure.status, 1);
+  const diagnostic = JSON.parse(failure.stdout);
+  assert.equal(diagnostic.ok, false);
+  assert.equal(diagnostic.diagnostics[0].code, 'RCL_MODULE_MISSING');
+  assert.deepEqual(JSON.parse(fs.readFileSync(reportPath, 'utf8')), diagnostic);
 });
