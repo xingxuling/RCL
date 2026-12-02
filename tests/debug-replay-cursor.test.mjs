@@ -60,6 +60,31 @@ test('admission checks external root pins before creating output files', () => {
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('file-based steps honor explicit trace paths and the supplied root pins', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-debug-file-evidence-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const sessionPath = path.join(directory, 'debug-session.json');
+  const tracePath = path.join(directory, 'selected-trace.json');
+  const output = path.join(directory, 'out');
+  fs.writeFileSync(sessionPath, JSON.stringify(session));
+  assert.equal(debug.stepDebugSessionFromFiles(sessionPath).traceEvidenceVerified, false);
+  assert.throws(() => debug.stepDebugSessionFromFiles(sessionPath, 'next', output, { tracePath }), { code: 'ENOENT', path: tracePath });
+  fs.writeFileSync(tracePath, 'null');
+  assert.throws(() => debug.stepDebugSessionFromFiles(sessionPath, 'next', output, { tracePath }), { code: 'RCL_DEBUG_TRACE_INVALID' });
+  fs.writeFileSync(tracePath, JSON.stringify(trace));
+  assert.throws(() => debug.stepDebugSessionFromFiles(sessionPath, 'next', output, { tracePath, expectedSessionRoot: '0'.repeat(64) }),
+    { code: 'RCL_DEBUG_EXPECTED_SESSION_ROOT_MISMATCH' });
+  assert.throws(() => debug.stepDebugSessionFromFiles(sessionPath, 'next', output, { tracePath, expectedTraceRoot: '0'.repeat(64) }),
+    { code: 'RCL_DEBUG_EXPECTED_TRACE_ROOT_MISMATCH' });
+  assert.equal(fs.existsSync(output), false);
+
+  const report = debug.stepDebugSessionFromFiles(sessionPath, 'next', output, {
+    tracePath, expectedSessionRoot: session.sessionRoot, expectedTraceRoot: trace.traceRoot,
+  });
+  assert.equal(report.traceEvidenceVerified, true);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(output, 'debug-step-next.json'), 'utf8')).stepRoot, report.stepRoot);
+});
+
 test('unsupported trace versions and stale informational counts cannot seed a cursor', () => {
   const version = clone(trace); version.version = 'unsupported';
   assert.throws(() => replayTrace(version), { code: 'RCL_DEBUG_TRACE_INVALID' });

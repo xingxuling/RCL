@@ -360,7 +360,8 @@ function resolveFrameForCommand(session, command = 'next') {
 
 export function stepDebugSession(sessionOrPath, options = {}) {
   const session = typeof sessionOrPath === 'string' ? readUtf8JsonFile(sessionOrPath) : sessionOrPath;
-  const trace = options.trace ?? (options.tracePath ? readUtf8JsonFile(options.tracePath) : null);
+  const trace = options.trace ?? (options.tracePath != null ? readUtf8JsonFile(options.tracePath) : null);
+  if (options.tracePath != null) requireDebugEvidence(trace !== null, 'RCL_DEBUG_TRACE_INVALID');
   admitDebugSession(session, trace, options);
   return stepAdmittedDebugSession(session, trace, options);
 }
@@ -377,7 +378,7 @@ function admitDebugSession(session, trace, options = {}) {
   const { sessionRoot } = session;
   if (options.expectedSessionRoot !== undefined) requireDebugEvidence(options.expectedSessionRoot === sessionRoot, 'RCL_DEBUG_EXPECTED_SESSION_ROOT_MISMATCH');
   if (options.expectedTraceRoot !== undefined) requireDebugEvidence(options.expectedTraceRoot === session.traceRoot, 'RCL_DEBUG_EXPECTED_TRACE_ROOT_MISMATCH');
-  if (trace) {
+  if (trace != null) {
     admitDebugTrace(trace);
     const rebuilt = buildAdmittedDebugSession(trace, session.config);
     requireDebugEvidence(rebuilt.sessionRoot === sessionRoot, 'RCL_DEBUG_SESSION_TRACE_MISMATCH');
@@ -533,10 +534,13 @@ export function writeDebugSessionReports(sourcePath, typePath, outputDir, option
 }
 
 export function stepDebugSessionFromFiles(sessionPath, command = 'next', outputDir = null, options = {}) {
-  const session = readUtf8JsonFile(sessionPath);
-  const inferredTracePath = options.tracePath ?? path.join(path.dirname(sessionPath), 'trace.json');
-  const tracePath = fs.existsSync(inferredTracePath) ? inferredTracePath : null;
-  return stepDebugSession(session, { command, outputDir, tracePath });
+  const defaultTracePath = path.join(path.dirname(sessionPath), 'trace.json');
+  const tracePath = options.tracePath ?? (fs.existsSync(defaultTracePath) ? defaultTracePath : null);
+  return stepDebugSession(sessionPath, {
+    command, outputDir, tracePath,
+    expectedSessionRoot: options.expectedSessionRoot,
+    expectedTraceRoot: options.expectedTraceRoot,
+  });
 }
 
 export function runDebugSessionDemo(options = {}) {
