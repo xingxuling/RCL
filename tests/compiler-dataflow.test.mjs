@@ -593,6 +593,48 @@ test('dataflow startup times out an unresponsive worker and shuts down its ready
   }
 });
 
+for (const fault of ['worker', 'constructor']) test(`a dataflow ${fault} startup failure does not wait for a silent peer deadline`, { skip: !linuxHost }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-flow-peer-startup-'));
+  const previousTmp = process.env.TMPDIR;
+  const schedule = setTimeout;
+  const originalWorker = Worker;
+  const workers = [];
+  const exited = new Set();
+  let startupDeadlineReached = false;
+  try {
+    process.env.TMPDIR = directory;
+    workerThreads.Worker = class StartupWorker extends originalWorker {
+      constructor(_file, options) {
+        const { role } = options.workerData;
+        if (role === 'execute' && fault === 'constructor') {
+          throw Object.assign(new Error('injected execute constructor failure'), { code: 'RCLC_TEST_EXECUTE_STARTUP' });
+        }
+        const source = role === 'compile' ? 'require("node:worker_threads").parentPort.on("message", () => {});'
+          : 'throw Object.assign(new Error("injected execute startup failure"), { code: "RCLC_TEST_EXECUTE_STARTUP" });';
+        super(source, { ...options, eval: true });
+        workers.push(this);
+        this.once('exit', () => exited.add(role));
+      }
+    };
+    syncBuiltinESMExports();
+    t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => delay !== 135_000
+      ? schedule(callback, delay, ...args)
+      : schedule(() => { startupDeadlineReached = true; callback(...args); }, 1500));
+    await assert.rejects(createCompilerDataflowTarget({ host: 'linux' }), { code: 'RCLC_TEST_EXECUTE_STARTUP' });
+    assert.equal(startupDeadlineReached, false);
+    assert.deepEqual(exited, new Set(fault === 'worker' ? ['compile', 'execute'] : ['compile']));
+    assert.deepEqual(fs.readdirSync(directory), []);
+  } finally {
+    t.mock.restoreAll();
+    workerThreads.Worker = originalWorker;
+    syncBuiltinESMExports();
+    await Promise.allSettled(workers.map(worker => worker.terminate()));
+    if (previousTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmp;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('dataflow closes both workers when a greeting omits the compiler binding', { skip: !linuxHost }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-flow-invalid-greeting-'));
   const previousTmp = process.env.TMPDIR;

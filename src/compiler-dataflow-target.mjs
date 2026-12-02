@@ -176,11 +176,11 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     if(compiler.threadId===execution.threadId)throw new Error('RCLC_FLOW_DISTINCT_WORKERS_REQUIRED');
   }catch(error){
     await Promise.allSettled(peers.map(async peer=>{
-      try { await peer.ready; }
-      catch {
-        if (!peer.greeted) { await peer.worker.terminate(); await peer.exit; return; }
-      }
-      await peer.shutdown();
+      // A peer can still be waiting for its first reply, including when the second constructor throws.
+      void peer.ready.catch(() => {});
+      if (peer.greeted) { await peer.shutdown(); return; }
+      await peer.worker.terminate();
+      await peer.exit;
     }));
     throw error;
   }
