@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { tryCompileReality } from './compiler.mjs';
 import { compileRealityToBytecode, decodeBytecode, OPCODES } from './bytecode.mjs';
-import { runNativeBytecode } from './native-vm.mjs';
+import { nativeExecutionDiagnostic, runNativeBytecode } from './native-vm.mjs';
 import { readTypedModuleSourcesFromDir } from './type-module-kernel.mjs';
 import { readUtf8File } from './utf8-file.mjs';
 
@@ -217,6 +217,8 @@ export function compileTypedReferenceAbi(source = DEFAULT_TYPED_REFERENCE_SOURCE
   const bytecode = compileRealityToBytecode(compiled.program);
   const decoded = decodeBytecode(bytecode);
   const native = runNativeBytecode(bytecode, options.nativeRuntime ?? {});
+  const diagnostic = nativeExecutionDiagnostic(native);
+  if (diagnostic) return { ok: false, diagnostics: [diagnostic], program: null, report: null };
   const report = buildTypedReferenceAbiReport({
     program: compiled.program,
     typeModuleReport: compiled.typeModuleReport,
@@ -252,7 +254,7 @@ export function runTypedReferenceAbiDemo(options = {}) {
 export function compileTypedReferenceAbiFromFiles(sourcePath, typePath, options = {}) {
   const source = readUtf8File(sourcePath);
   const typeModuleSources = readTypedModuleSourcesFromDir(typePath);
-  const result = compileTypedReferenceAbi(source, { typeModuleSources });
+  const result = compileTypedReferenceAbi(source, { typeModuleSources, nativeRuntime: options.nativeRuntime });
   if (!result.ok) return { ok: false, diagnostics: result.diagnostics };
   const outputDir = options.outputDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-reference-abi-'));
   fs.mkdirSync(outputDir, { recursive: true });

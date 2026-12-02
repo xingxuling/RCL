@@ -47,8 +47,20 @@ function parsePayload(text, fallback) {
   catch { return fallback; }
 }
 
+function isNativeExecutionError(payload) {
+  return payload?.code === 'RCL_NATIVE_OUTPUT' || payload?.status === 'error';
+}
+
+export function nativeExecutionDiagnostic(payload) {
+  if (!isNativeExecutionError(payload)) return null;
+  return {
+    code: payload.code ?? 'RCL_NATIVE_FAILURE',
+    message: payload.message ?? 'Native VM execution failed',
+  };
+}
+
 function verifyNativePayload(payload, options) {
-  if (payload?.code === 'RCL_NATIVE_OUTPUT' || payload?.status === 'error') return payload;
+  if (isNativeExecutionError(payload)) return payload;
   try {
     return verifyNativeSemanticStateRoot(payload, {
       requireNativeRoot: options.requireNativeStateRoot === true,
@@ -138,7 +150,7 @@ export function runNativeBytecode(bytecodeOrPath, options = {}) {
     }
     const payload = parsePayload(result.stdout, { status: 'error', code: 'RCL_NATIVE_OUTPUT', message: 'Native VM returned invalid JSON', raw: result.stdout });
     const verified = verifyNativePayload(payload, options);
-    if (verified?.status === 'error' || verified?.code === 'RCL_NATIVE_OUTPUT') return verified;
+    if (isNativeExecutionError(verified)) return verified;
     return bindNativeExecutionAttestation(verified, materialization);
   } finally {
     if (temporaryDir) fs.rmSync(temporaryDir, { recursive: true, force: true });

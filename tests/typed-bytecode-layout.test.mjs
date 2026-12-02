@@ -107,6 +107,46 @@ test('typed artifact builders reject invalid source bytes before writing outputs
   }
 });
 
+test('native typed artifact builders reject VM error payloads before publishing', { skip: process.platform === 'win32' }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-vm-output-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writeTypedFiles(dir);
+  const sourcePath = path.join(dir, 'src/app.rcl');
+  const typePath = path.join(dir, 'types/core.rcltype');
+  const newOutput = path.join(dir, 'new');
+  const oldOutput = path.join(dir, 'old');
+  const oldBytecode = path.join(oldOutput, 'app.rbc');
+  fs.mkdirSync(oldOutput);
+  fs.writeFileSync(oldBytecode, 'previous bytecode');
+  const vmPath = path.join(dir, 'test-vm');
+  const builders = [compileTypedAccessPatternFromFiles, compileTypedHeapLayoutFromFiles, compileTypedReferenceAbiFromFiles, compileTypedGcSnapshotFromFiles];
+  const bytecode = compileTypedRealityToBytecodeLayout(source, { typeModuleSources }).bytecode;
+
+  for (const [stdout, code] of [
+    ['not-json', 'RCL_NATIVE_OUTPUT'],
+    ['{"code":"RCL_NATIVE_OUTPUT"}', 'RCL_NATIVE_OUTPUT'],
+    ['{"status":"error","code":"RCL_TEST_VM_FAILED","message":"test VM failed"}', 'RCL_TEST_VM_FAILED'],
+  ]) {
+    fs.writeFileSync(vmPath, `#!/bin/sh\nprintf '%s' '${stdout}'\n`, { mode: 0o700 });
+    const nativeRuntime = { vmPath };
+    assert.equal(runNativeBytecode(bytecode, nativeRuntime).code, code);
+    const demo = runTypedBytecodeLayoutDemo({ source, typeModuleSources, nativeRuntime });
+    assert.equal(demo.ok, false);
+    assert.equal(demo.diagnostics[0].code, code);
+    assert.equal(demo.nativeState, undefined);
+    for (const build of builders) {
+      for (const outputDir of [newOutput, oldOutput]) {
+        const result = build(sourcePath, typePath, { nativeRuntime, outputDir });
+        assert.equal(result.ok, false, build.name);
+        assert.equal(result.diagnostics[0].code, code);
+      }
+    }
+    assert.equal(fs.existsSync(newOutput), false);
+    assert.deepEqual(fs.readdirSync(oldOutput), ['app.rbc']);
+    assert.equal(fs.readFileSync(oldBytecode, 'utf8'), 'previous bytecode');
+  }
+});
+
 test('P3 typed bytecode demo and CLI expose native typed layout evidence', () => {
   const demo = runTypedBytecodeLayoutDemo();
   assert.equal(demo.ok, true);

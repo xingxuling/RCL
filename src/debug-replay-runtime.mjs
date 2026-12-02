@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { tryCompileReality } from './compiler.mjs';
 import { compileRealityToBytecode, decodeBytecode, OPCODES } from './bytecode.mjs';
-import { runNativeBytecode } from './native-vm.mjs';
+import { nativeExecutionDiagnostic, runNativeBytecode } from './native-vm.mjs';
 import { realityRoot } from './canonical.mjs';
 import { readTypedModuleSourcesFromDir } from './type-module-kernel.mjs';
 import { readUtf8File, readUtf8JsonFile } from './utf8-file.mjs';
@@ -483,9 +483,8 @@ export class RCLExecutionTraceRuntime {
 
     const { sourceMapRuntime, compiled } = mapResult;
     const native = runNativeBytecode(compiled.bytecode, this.nativeRuntime);
-    if (native.status === 'error') {
-      return { ok: false, diagnostics: [{ code: native.code ?? 'RCL_NATIVE_FAILURE', message: native.message ?? 'Native VM execution failed' }] };
-    }
+    const diagnostic = nativeExecutionDiagnostic(native);
+    if (diagnostic) return { ok: false, diagnostics: [diagnostic] };
     const typedGc = buildTypedGcSnapshotReport({ program: compiled.program, typeModuleReport: compiled.typeModuleReport, decoded: compiled.decoded, native });
 
     const programRoot = compiled.program.programRoot;
