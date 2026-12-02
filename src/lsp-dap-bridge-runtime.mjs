@@ -5,7 +5,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { buildFacetOccurrences } from './lsp-facet-occurrences.mjs';
 import { compileReality } from './compiler.mjs';
-import { lexReality } from './lexer.mjs';
+import { getTokenSourceRange, lexReality } from './lexer.mjs';
 import {
   DEFAULT_DEBUG_REPLAY_SOURCE,
   DEFAULT_DEBUG_REPLAY_TYPE_MODULES,
@@ -135,18 +135,26 @@ function readTypeSources(typePath) {
   return { [path.basename(typePath)]: fs.readFileSync(typePath, 'utf8') };
 }
 
-function diagnosticToLsp(diagnostic, index = 0, uri = 'rcl://memory/debug-replay.rcl') {
-  const line = Math.max(0, Number(diagnostic?.line ?? 1) - 1);
-  const character = Math.max(0, Number(diagnostic?.column ?? 1) - 1);
+function syntaxDiagnosticRange(source, location) {
+  try {
+    const token = lexReality(source, { sourceRanges: true }).find(({ line, column }) =>
+      line === location.line && column === location.column);
+    return getTokenSourceRange(token);
+  } catch (error) {
+    if (error.code !== 'RCL_SYNTAX_ERROR') throw error;
+    return error.sourceRange;
+  }
+}
+
+function diagnosticToLsp(diagnostic, index, uri, source) {
+  const location = diagnostic?.code === 'RCL_SYNTAX_ERROR' ? diagnostic.details : diagnostic;
+  const syntaxRange = location && diagnostic.code === 'RCL_SYNTAX_ERROR' ? syntaxDiagnosticRange(source, location) : null;
   return {
     source: 'rcl',
     code: diagnostic?.code ?? `RCL_DIAGNOSTIC_${index}`,
     message: diagnostic?.message ?? String(diagnostic ?? 'RCL diagnostic'),
     severity: 1,
-    range: {
-      start: { line, character },
-      end: { line, character: character + 1 },
-    },
+    range: syntaxRange ? { start: syntaxRange.start, end: syntaxRange.end } : lspRange(location),
     data: {
       uri,
       nodeKind: diagnostic?.nodeKind ?? null,
@@ -402,7 +410,7 @@ export function buildLspIndex(sourceOrOptions = {}, options = {}) {
       definitionIndex: {},
       semanticNodeDefinitions: {},
       facetOccurrences: [],
-      diagnostics: (runtimeResult.diagnostics ?? []).map((diag, index) => diagnosticToLsp(diag, index, uri)),
+      diagnostics: (runtimeResult.diagnostics ?? []).map((diag, index) => diagnosticToLsp(diag, index, uri, source)),
       boundary: 'LSP Index v0.41 diagnostic-only mode is emitted when compilation/source-map construction fails.',
     };
     index.indexRoot = sha256(index);

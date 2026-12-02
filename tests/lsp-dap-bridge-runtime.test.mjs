@@ -86,6 +86,28 @@ test('P4.3 LSP Index emits diagnostic-only reports for invalid source', () => {
   assert.ok(diagnosticReport.result.some(item => item.code === 'RCL_TYPE_REFERENCE_MISSING'));
 });
 
+test('LSP syntax diagnostics use the raw source range, including UTF-16 and EOF', () => {
+  const prefix = 'reality Bad {\r\n  facet label : Text = "🦊" ';
+  const start = { line: 1, character: prefix.split('\n').at(-1).length };
+  const cases = [
+    ['bogus\r\n}', { line: 1, character: start.character + 'bogus'.length }],
+    ['"wrong🦊\r\n token" }', { line: 2, character: ' token"'.length }],
+    ['', start],
+    ['@ }', { line: 1, character: start.character + 1 }],
+    ['🦊 }', { line: 1, character: start.character + 2 }],
+    ['"unfinished\r\n🦊', { line: 2, character: '🦊'.length }],
+    ['1e999 }', { line: 1, character: start.character + '1e999'.length }],
+  ];
+  for (const [suffix, end] of cases) {
+    const { ok, lspIndex } = buildLspIndex({ source: prefix + suffix, typeModuleSources: {} });
+    assert.equal(ok, false, suffix);
+    const { result } = queryLspIndex(lspIndex, { kind: 'diagnostics' });
+    assert.equal(result.length, 1, suffix);
+    assert.equal(result[0].code, 'RCL_SYNTAX_ERROR', suffix);
+    assert.deepEqual(result[0].range, { start, end }, suffix);
+  }
+});
+
 test('P4.3 DAP Bridge exposes trace-backed initialize, breakpoints, stack, scopes, variables and step plan', () => {
   const sessionResult = runDebugSession({ source: DEFAULT_DEBUG_REPLAY_SOURCE, typeModuleSources: DEFAULT_DEBUG_REPLAY_TYPE_MODULES, debugConfig: DEBUG_CONFIG }, { debugConfig: DEBUG_CONFIG });
   assert.equal(sessionResult.ok, true);
