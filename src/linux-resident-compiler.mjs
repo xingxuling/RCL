@@ -1,43 +1,17 @@
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
-import { promisify } from 'node:util';
 import { decodeBytecode } from './bytecode.mjs';
+import { buildLinuxResidentCompiler } from './linux-resident-compiler-build.mjs';
 import { publishBytecode } from './native-bytecode-output.mjs';
 import { RCLNativeVMError, runNativeBytecode } from './native-vm.mjs';
 import { RCL_SEMANTIC_STATE_ROOT_V2 } from './semantic-state-root.mjs';
 
-const root = path.resolve(import.meta.dirname, '..');
-const executeFile = promisify(execFile);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const errorWithCode = (code, message = code) => Object.assign(new Error(message), { code });
-const buildInputs = [
-  'native/rclvm.c', 'native/rclvm.h', 'native/rclc.c', 'native/semantic_state_v2.h',
-  'native/identifier_profile.h', 'native/number_format_ryu.h', 'native/sequence-compiler/compiler-daemon.c',
-];
-
-async function buildCompiler(directory) {
-  const stage = path.join(directory, 'build');
-  const sources = buildInputs.map(file => {
-    const bytes = fs.readFileSync(path.join(root, file));
-    const snapshot = path.join(stage, file);
-    fs.mkdirSync(path.dirname(snapshot), { recursive: true });
-    fs.writeFileSync(snapshot, bytes);
-    return { path: file, sha256: sha256(bytes) };
-  });
-  const args = [
-    '-O2', '-std=c11', '-DRCLVM_EMBEDDED_ONLY', '-I', 'native', 'native/rclvm.c',
-    'native/sequence-compiler/compiler-daemon.c', '-o', 'rclcd', '-lcrypto', '-lm',
-  ];
-  try { await executeFile('cc', args, { cwd: stage, timeout: 120_000 }); }
-  catch (error) { throw errorWithCode('RCLC_LINUX_RESIDENT_BUILD', error.stderr || error.message); }
-  const executable = path.join(stage, 'rclcd');
-  const bytes = fs.readFileSync(executable);
-  return { executable, binary: { sha256: sha256(bytes), bytes: bytes.length }, sources, args };
-}
 
 /** Build a Linux native compiler from captured source files and keep one C ABI instance resident. */
 export async function createLinuxResidentCompiler() {
@@ -45,7 +19,7 @@ export async function createLinuxResidentCompiler() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-linux-resident-'));
   const cleanup = () => fs.rmSync(directory, { recursive: true, force: true });
   try {
-    const build = await buildCompiler(directory);
+    const build = await buildLinuxResidentCompiler(directory);
     return await openCompiler(directory, build, cleanup);
   } catch (error) {
     cleanup();
