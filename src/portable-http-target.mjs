@@ -83,8 +83,12 @@ function connectWorker(directory, child, port, token) {
       context: 'server', transport: 'HTTP_LOOPBACK_127_0_0_1', workerPid: child.pid, hostedDeploymentClaimed: false },
     compile(source, output) {
       const started = performance.now();
-      const text = fs.readFileSync(source, 'utf8');
-      const sourceHash = sha256(text);
+      const bytes = fs.readFileSync(source);
+      const text = bytes.toString('utf8');
+      if (!Buffer.from(text, 'utf8').equals(bytes)) {
+        throw Object.assign(new Error('RCL_HTTP_SOURCE_UTF8_INVALID'), { code: 'RCL_HTTP_SOURCE_UTF8_INVALID' });
+      }
+      const sourceHash = sha256(bytes);
       const body = request('/compile', { source: text, sourceHash });
       const bytecode = Buffer.from(body.bytecode, 'base64');
       if (sha256(bytecode) !== body.artifactHash || body.sourceHash !== sourceHash) throw new Error('RCL_HTTP_COMPILE_REPLY_BINDING');

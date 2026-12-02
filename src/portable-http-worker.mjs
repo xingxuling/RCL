@@ -29,6 +29,7 @@ try {
   throw error;
 }
 const sha=value=>createHash('sha256').update(value).digest('hex');
+const utf8=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
 const send=(response,status,body)=>{response.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});response.end(JSON.stringify(body));};
 const server=http.createServer(async(request,response)=>{
   if(request.headers.authorization!=='Bearer '+token)return send(response,403,{ok:false,code:'RCL_HTTP_AUTHORITY_DENIED'});
@@ -36,11 +37,14 @@ const server=http.createServer(async(request,response)=>{
   if(request.method!=='POST'||!['/compile','/execute','/shutdown'].includes(request.url))return send(response,404,{ok:false,code:'RCL_HTTP_ROUTE_UNKNOWN'});
   try{
     const chunks=[];let length=0;for await(const chunk of request){length+=chunk.length;if(length>2*1024*1024)throw new Error('RCL_HTTP_INPUT_LIMIT');chunks.push(chunk);}
-    const body=JSON.parse(Buffer.concat(chunks).toString('utf8')||'{}');
+    const body=JSON.parse(utf8.decode(Buffer.concat(chunks))||'{}');
     if(request.url==='/shutdown'){send(response,200,{ok:true});server.close(()=>process.exit(0));return;}
     if(request.url==='/compile'){
-      if(typeof body.source!=='string'||sha(body.source)!==body.sourceHash)throw new Error('RCL_HTTP_SOURCE_BINDING');
-      const file=path.join(root,body.sourceHash+'.rcl'),output=path.join(root,body.sourceHash+'.rbc');fs.writeFileSync(file,body.source);
+      if(typeof body.source!=='string')throw new Error('RCL_HTTP_SOURCE_BINDING');
+      const bytes=Buffer.from(body.source,'utf8');
+      if(bytes.toString('utf8')!==body.source)throw Object.assign(new Error('RCL_HTTP_SOURCE_UTF8_INVALID'),{code:'RCL_HTTP_SOURCE_UTF8_INVALID'});
+      if(sha(bytes)!==body.sourceHash)throw new Error('RCL_HTTP_SOURCE_BINDING');
+      const file=path.join(root,body.sourceHash+'.rcl'),output=path.join(root,body.sourceHash+'.rbc');fs.writeFileSync(file,bytes);
       const compiled=target.compile(file,output);return send(response,200,{ok:true,pid:process.pid,sourceHash:body.sourceHash,
         artifactHash:sha(compiled.bytecode),bytecode:compiled.bytecode.toString('base64'),compileMs:compiled.ms});
     }

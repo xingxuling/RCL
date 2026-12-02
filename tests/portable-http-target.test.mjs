@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {createExecutionContextTarget, createPortableHttpTarget} from '../src/index.mjs';
 import {compileReality} from '../src/compiler.mjs';
+import {compileRealityToBytecode} from '../src/bytecode.mjs';
 
 const linuxHost = process.platform === 'linux' && process.arch === 'x64';
 const options = linuxHost ? { host: 'linux' } : undefined;
@@ -37,6 +38,24 @@ test('HTTP compiler and VM errors remain errors without returning fabricated suc
     fs.writeFileSync(file,'not a reality');assert.throws(()=>target.compile(file,artifact),/compil|COMPILE|reality/iu);
     fs.writeFileSync(artifact,Buffer.from('RCLB'));assert.throws(()=>target.execute(artifact),/BYTECODE|bytecode|header|truncat/iu);
   }finally{target.dispose();fs.rmSync(directory,{recursive:true,force:true});}
+});
+
+test('HTTP compilation preserves BOM and Unicode source and rejects invalid UTF-8 before replacing output', { skip: !supported }, () => {
+  const target = createPortableHttpTarget(options);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-utf8-'));
+  const file = path.join(directory, 'program.rcl');
+  const output = path.join(directory, 'program.rbc');
+  const source = '\ufeffreality UnicodeSource { facet text : Text = "汉字 🌱" }\r\n# comment ';
+  try {
+    fs.writeFileSync(file, source);
+    const result = target.compile(file, output);
+    assert.deepEqual(result.bytecode, compileRealityToBytecode(source));
+    assert.equal(target.execute(output, compileReality(source).programRoot).result.state.text, '汉字 🌱');
+
+    fs.appendFileSync(file, Buffer.from([0x80]));
+    assert.throws(() => target.compile(file, output), { code: 'RCL_HTTP_SOURCE_UTF8_INVALID' });
+    assert.deepEqual(fs.readFileSync(output), result.bytecode);
+  } finally { target.dispose(); fs.rmSync(directory, {recursive:true,force:true}); }
 });
 
 test('HTTP worker reports Linux startup failure and removes its private staging directory', { skip: !linuxHost }, () => {
