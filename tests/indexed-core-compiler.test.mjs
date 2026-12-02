@@ -4,13 +4,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
-import {runNativeCompiler} from '../src/native-vm.mjs';
+import {DEFAULT_NATIVE_COMPILER_PATH,runNativeCompiler} from '../src/native-vm.mjs';
 const original='selfhost/variants/utf16-columns/compiler.rbc',candidate='selfhost/variants/indexed-core/compiler.rbc',source='selfhost/variants/indexed-core/compiler.rcl';
+const compilerPath=process.platform==='win32'?'native/sequence-runtime/portable/windows/rclc.exe':DEFAULT_NATIVE_COMPILER_PATH;
 const sha=b=>createHash('sha256').update(b).digest('hex');
 test('indexed complete compiler preserves fixed points, old compiler emission, core/UI/provider bytes and diagnostics',()=>{
   const directory=fs.mkdtempSync(path.resolve('output/indexed-core-compat-')),receipts=[];let job=0;
   function compile(compiler,text,label){const file=path.join(directory,(job++)+'.rcl'),out=file+'.rbc';fs.writeFileSync(file,text);
-    try{const r=runNativeCompiler(compiler,file,out,{compilerPath:'native/sequence-runtime/portable/windows/rclc.exe',timeout:180000});receipts.push({label,compilerHash:sha(fs.readFileSync(compiler)),sourceHash:sha(text),artifactHash:sha(r.bytecode),steps:r.executedInstructions});return r;}
+    try{const r=runNativeCompiler(compiler,file,out,{compilerPath,timeout:180000});receipts.push({label,compilerHash:sha(fs.readFileSync(compiler)),sourceHash:sha(text),artifactHash:sha(r.bytecode),steps:r.executedInstructions});return r;}
     catch(e){assert.equal(fs.existsSync(out),false);receipts.push({label,sourceHash:sha(text),rejected:true,code:e.code,message:e.message});throw e;}
   }
   const text=fs.readFileSync(source,'utf8'),c0=fs.readFileSync(candidate);assert.deepEqual(c0,compileRealityToBytecode(text));
