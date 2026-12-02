@@ -6,6 +6,7 @@ import { readUtf8JsonFile } from './utf8-file.mjs';
 import {
   DEFAULT_DEBUG_REPLAY_SOURCE,
   DEFAULT_DEBUG_REPLAY_TYPE_MODULES,
+  matchesDebugSourceLocation,
   runExecutionTrace,
   replayTrace,
 } from './debug-replay-runtime.mjs';
@@ -47,14 +48,6 @@ function admitDebugTrace(trace) {
 function readJson(pathname, fallback = {}) {
   if (!pathname) return fallback;
   return readUtf8JsonFile(pathname);
-}
-
-function locationEquals(source, breakpointLocation) {
-  if (!source || !breakpointLocation) return false;
-  if (breakpointLocation.file && source.file && path.basename(breakpointLocation.file) !== path.basename(source.file)) return false;
-  if (breakpointLocation.line != null && Number(breakpointLocation.line) !== Number(source.line)) return false;
-  if (breakpointLocation.column != null && Number(breakpointLocation.column) !== Number(source.column)) return false;
-  return true;
 }
 
 function inferBreakpointKind(breakpoint = {}) {
@@ -119,7 +112,7 @@ export function normalizeDebugConfig(config = {}) {
 export function matchBreakpointShape(breakpoint, event) {
   if (breakpoint.kind === 'facet') return event.facet === breakpoint.facet;
   if (breakpoint.kind === 'semantic-node' || breakpoint.kind === 'semantic') return event.semanticNodeId === breakpoint.semanticNodeId;
-  if (breakpoint.kind === 'source-location' || breakpoint.kind === 'location') return locationEquals(event.source, breakpoint.location ?? breakpoint);
+  if (breakpoint.kind === 'source-location' || breakpoint.kind === 'location') return matchesDebugSourceLocation(event.source, breakpoint.location ?? breakpoint);
   if (breakpoint.kind === 'rbc-instruction') return Number(event.rbc?.instructionIndex) === Number(breakpoint.instructionIndex);
   if (breakpoint.kind === 'event-kind') return (event.kind ?? event.eventKind) === breakpoint.eventKind;
   return false;
@@ -182,7 +175,7 @@ function resolveWatchExpression(watch, event, variableIndex, frameEvents) {
     return { id: watch.id, kind: watch.kind, expression: watch.eventKind, count, latest: frameEvents.filter(item => item.kind === watch.eventKind).slice(-1)[0] ?? null };
   }
   if (watch.kind === 'source-location' || watch.kind === 'location') {
-    const events = frameEvents.filter(item => locationEquals(item.source, watch.location ?? watch));
+    const events = frameEvents.filter(item => matchesDebugSourceLocation(item.source, watch.location ?? watch));
     return { id: watch.id, kind: watch.kind, expression: watch.location ?? watch, count: events.length, latest: events.slice(-1)[0] ?? null };
   }
   return { id: watch.id, kind: watch.kind, available: false, unsupported: true };

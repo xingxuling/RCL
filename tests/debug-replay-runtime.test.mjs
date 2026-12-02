@@ -65,8 +65,11 @@ test('P4 Source Map Runtime can be queried by state path, facet, semantic node, 
   const instruction = querySourceMapRuntime(sourceMapRuntime, { instructionIndex: firstStore.instructionIndex });
   assert.equal(instruction.ok, true);
   assert.equal(instruction.result.facet, 'app.session');
-  const location = querySourceMapRuntime(sourceMapRuntime, { location: sourceMapRuntime.facets['app.session'].source });
+  const source = sourceMapRuntime.facets['app.session'].source;
+  const location = querySourceMapRuntime(sourceMapRuntime, { location: source });
   assert.equal(location.ok, true);
+  assert.equal(querySourceMapRuntime(sourceMapRuntime, { location: { ...source, file: 'other/app.rcl' } }).ok, false);
+  assert.equal(querySourceMapRuntime(sourceMapRuntime, { location: { ...source, file: 'app.rcl' } }).ok, true);
 });
 
 test('P4 Execution Trace Runtime records typed execution, field access, refs and GC roots', () => {

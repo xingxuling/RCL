@@ -90,11 +90,18 @@ function expressionNodeId(kind, facetPath, index, payload = {}) {
   return `${kind}:${facetPath}:${index}:${sha256(payload).slice(0, 12)}`;
 }
 
-function locationEquals(source, watchLocation) {
-  if (!source || !watchLocation) return false;
-  if (watchLocation.file && source.file && path.basename(watchLocation.file) !== path.basename(source.file)) return false;
-  if (Number(watchLocation.line) !== Number(source.line)) return false;
-  if (watchLocation.column != null && Number(watchLocation.column) !== Number(source.column)) return false;
+export function matchesDebugSourceLocation(source, requested) {
+  if (!source || !requested) return false;
+  if (requested.file) {
+    if (typeof requested.file !== 'string' || typeof source.file !== 'string' || !source.file) return false;
+    const actualPath = source.file.replaceAll('\\', '/');
+    const requestedPath = requested.file.replaceAll('\\', '/');
+    if (requestedPath.includes('/')) {
+      if (path.posix.normalize(requestedPath) !== path.posix.normalize(actualPath)) return false;
+    } else if (requestedPath !== path.posix.basename(actualPath)) return false;
+  }
+  if (requested.line != null && Number(requested.line) !== Number(source.line)) return false;
+  if (requested.column != null && Number(requested.column) !== Number(source.column)) return false;
   return true;
 }
 
@@ -258,7 +265,8 @@ export function querySourceMapRuntime(sourceMapRuntime, query = {}) {
     result: sourceMapRuntime.instructions?.[Number(query.instructionIndex)] ?? null,
   };
   if (query.location) {
-    const hits = Object.values(sourceMapRuntime.facets ?? {}).filter(facet => locationEquals(facet.source, query.location));
+    const hits = query.location.line == null ? [] : Object.values(sourceMapRuntime.facets ?? {})
+      .filter(facet => matchesDebugSourceLocation(facet.source, query.location));
     return { ok: hits.length > 0, queryKind: 'location', query, result: hits };
   }
   return { ok: false, queryKind: 'unknown', query, result: null };
@@ -420,7 +428,10 @@ function computeTraceRoots(traceLike) {
 function watchpointMatches(watchpoint, event) {
   if (!watchpoint || !event) return false;
   if (watchpoint.kind === 'facet') return event.facet === watchpoint.facet;
-  if (watchpoint.kind === 'source-location' || watchpoint.kind === 'location') return locationEquals(event.source, watchpoint.location ?? watchpoint);
+  if (watchpoint.kind === 'source-location' || watchpoint.kind === 'location') {
+    const location = watchpoint.location ?? watchpoint;
+    return location.line != null && matchesDebugSourceLocation(event.source, location);
+  }
   if (watchpoint.kind === 'semantic-node' || watchpoint.kind === 'semantic') return event.semanticNodeId === watchpoint.semanticNodeId;
   return false;
 }

@@ -55,6 +55,30 @@ test('P4.1 Debug Session Runtime builds breakpointed frames and variable windows
   assert.equal(session.cursorVariableWindow.watches.find(item => item.id === 'watch-session').available, true);
 });
 
+test('debug source selectors distinguish qualified paths and preserve filename-only matching', () => {
+  const source = 'reality SourceLocations {\n facet value : Number = 1\n}';
+  const sourceFile = path.join(PACKAGE_ROOT, 'first', 'app.rcl');
+  const sameFile = `${path.dirname(sourceFile)}/./app.rcl`;
+  const otherFile = path.join(PACKAGE_ROOT, 'second', 'app.rcl');
+  const selectors = [
+    ['exact', sameFile], ['basename', 'app.rcl'], ['different', otherFile],
+  ].map(([id, file]) => ({ id, kind: 'source-location', location: { file, line: 2 } }));
+  const debugConfig = { breakpoints: selectors, watchExpressions: selectors, stepDefaults: { startFrameIndex: 10000 } };
+  const recorded = runDebugSession({ source, sourceFile, typeModuleSources: {}, debugConfig });
+  const unnamed = runDebugSession({ source, typeModuleSources: {}, debugConfig });
+  for (const result of [recorded, unnamed]) {
+    assert.equal(result.ok, true);
+    const expected = result === recorded ? ['basename', 'exact'] : [];
+    const breakpointIds = new Set(result.session.frames.flatMap(frame => frame.breakHits.map(hit => hit.id)));
+    const traceWatchIds = new Set(result.trace.events
+      .filter(event => event.kind === 'watchpoint.hit').map(event => event.watchpointId));
+    const watchExpressionIds = result.session.cursorVariableWindow.watches.filter(watch => watch.count > 0).map(watch => watch.id);
+    assert.deepEqual([...breakpointIds].sort(), expected);
+    assert.deepEqual([...traceWatchIds].sort(), expected.map(id => `trace-${id}`));
+    assert.deepEqual(watchExpressionIds.sort(), expected);
+  }
+});
+
 test('P4.1 Debug Session Runtime supports semantic-node, event-kind and conditional breakpoints', () => {
   const result = runDebugSession({ source: DEFAULT_DEBUG_REPLAY_SOURCE, typeModuleSources: DEFAULT_DEBUG_REPLAY_TYPE_MODULES, debugConfig: DEBUG_CONFIG });
   assert.equal(result.ok, true);
