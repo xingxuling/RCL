@@ -240,30 +240,14 @@ export function buildSourceMapRuntime(input, options = {}) {
 
 export function querySourceMapRuntime(sourceMapRuntime, query = {}) {
   if (!sourceMapRuntime?.format) throw new TypeError('sourceMapRuntime is required');
-  if (query.statePath) return {
-    ok: Boolean(sourceMapRuntime.stateIndex?.[query.statePath]),
-    queryKind: 'statePath',
-    query,
-    result: sourceMapRuntime.stateIndex?.[query.statePath] ?? null,
+  const lookup = (queryKind, index, key) => {
+    const result = index && Object.hasOwn(index, key) ? index[key] ?? null : null;
+    return { ok: Boolean(result), queryKind, query, result };
   };
-  if (query.facet) return {
-    ok: Boolean(sourceMapRuntime.facets?.[query.facet]),
-    queryKind: 'facet',
-    query,
-    result: sourceMapRuntime.facets?.[query.facet] ?? null,
-  };
-  if (query.semanticNodeId) return {
-    ok: Boolean(sourceMapRuntime.semanticIndex?.[query.semanticNodeId]),
-    queryKind: 'semanticNodeId',
-    query,
-    result: sourceMapRuntime.semanticIndex?.[query.semanticNodeId] ?? null,
-  };
-  if (query.instructionIndex != null) return {
-    ok: Boolean(sourceMapRuntime.instructions?.[Number(query.instructionIndex)]),
-    queryKind: 'instructionIndex',
-    query,
-    result: sourceMapRuntime.instructions?.[Number(query.instructionIndex)] ?? null,
-  };
+  if (query.statePath) return lookup('statePath', sourceMapRuntime.stateIndex, query.statePath);
+  if (query.facet) return lookup('facet', sourceMapRuntime.facets, query.facet);
+  if (query.semanticNodeId) return lookup('semanticNodeId', sourceMapRuntime.semanticIndex, query.semanticNodeId);
+  if (query.instructionIndex != null) return lookup('instructionIndex', sourceMapRuntime.instructions, Number(query.instructionIndex));
   if (query.location) {
     const hits = query.location.line == null ? [] : Object.values(sourceMapRuntime.facets ?? {})
       .filter(facet => matchesDebugSourceLocation(facet.source, query.location));

@@ -72,6 +72,27 @@ test('P4 Source Map Runtime can be queried by state path, facet, semantic node, 
   assert.equal(querySourceMapRuntime(sourceMapRuntime, { location: { ...source, file: 'app.rcl' } }).ok, true);
 });
 
+test('source-map queries return only entries declared in the recorded indexes', () => {
+  const source = 'reality SourceIndex { facet __proto__ : Number = 1 facet constructor : Number = 2 }';
+  const built = buildSourceMapRuntime({ source, typeModuleSources: {} });
+  assert.equal(built.ok, true);
+  for (const index of [built.sourceMapRuntime, JSON.parse(JSON.stringify(built.sourceMapRuntime))]) {
+    for (const key of ['toString', 'hasOwnProperty']) {
+      for (const kind of ['statePath', 'facet', 'semanticNodeId']) {
+        assert.deepEqual(querySourceMapRuntime(index, { [kind]: key }), {
+          ok: false, queryKind: kind, query: { [kind]: key }, result: null,
+        });
+      }
+    }
+    for (const name of ['__proto__', 'constructor']) {
+      assert.equal(querySourceMapRuntime(index, { facet: name }).result?.path, name);
+      assert.equal(querySourceMapRuntime(index, { statePath: name }).result?.statePath, name);
+      assert.equal(querySourceMapRuntime(index, { semanticNodeId: `facet:${name}` }).result?.facet, name);
+      assert.equal(querySourceMapRuntime(index, { semanticNodeId: name }).ok, false);
+    }
+  }
+});
+
 test('P4 Execution Trace Runtime records typed execution, field access, refs and GC roots', () => {
   const result = runExecutionTrace({
     source: DEFAULT_DEBUG_REPLAY_SOURCE,
