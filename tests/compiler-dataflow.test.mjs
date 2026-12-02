@@ -13,6 +13,7 @@ const linuxHost=process.platform==='linux'&&process.arch==='x64';
 test('actual compiler and VM workers transfer complete generations and linked programs with bounded recovery and graceful exits',{skip:process.platform!=='win32'&&!linuxHost},async t=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-flow-compiler-test-'));let target,exited;
   let changeNextState = false;
+  let changeNextTrace;
   const on = Worker.prototype.on;
   t.mock.method(Worker.prototype, 'on', function (event, listener) {
     if (event !== 'message') return on.call(this, event, listener);
@@ -20,6 +21,11 @@ test('actual compiler and VM workers transfer complete generations and linked pr
       if (changeNextState && message.ok && message.trace?.operation === 'execute') {
         changeNextState = false;
         message.result.state.value = 12;
+      }
+      if (changeNextTrace && message.ok && message.trace?.operation === 'execute') {
+        const edit = changeNextTrace;
+        changeNextTrace = undefined;
+        edit(message.trace);
       }
       listener(message);
     });
@@ -103,7 +109,28 @@ test('actual compiler and VM workers transfer complete generations and linked pr
     assert.equal(stderrHash, sha(Buffer.from(stderr, 'utf8')));
     const published = path.join(directory, 'c1.rbc');
     changeNextState = true;
-    await assert.rejects(() => target.compileAndExecute(seed, file, compileReality(text).programRoot, published), { code: 'RCL_NATIVE_STATE_ROOT_MISMATCH' });
+    await assert.rejects(() => target.compileAndExecute(seed, file, compileReality(text).programRoot, published), error => {
+      assert.equal(error.code, 'RCL_NATIVE_STATE_ROOT_MISMATCH');
+      assert.equal(error.stageTrace.nativeExecutionTrace.status, 0);
+      assert.equal(error.compilerStageTrace.outputHash, error.edge.artifactHash);
+      assert.deepEqual(error.stageTrace.fromCompile, error.edge);
+      return true;
+    });
+    const expectedSourceRoot = compileReality(text).programRoot;
+    for (const [edit, mismatch] of [
+      [trace => { trace.fromCompile.id++; }, error => error.stageTrace.fromCompile.id !== error.edge.id],
+      [trace => { trace.sourceRoot = '0'.repeat(64); }, error => error.stageTrace.sourceRoot !== expectedSourceRoot],
+    ]) {
+      changeNextTrace = edit;
+      await assert.rejects(target.compileAndExecute(seed, file, expectedSourceRoot, published), error => {
+        assert.equal(error.code, 'RCLC_FLOW_EXECUTE_BINDING');
+        assert.equal(error.stageTrace.nativeExecutionTrace.status, 0);
+        assert.equal(error.compilerStageTrace.outputHash, error.edge.artifactHash);
+        assert.equal(mismatch(error), true);
+        return true;
+      });
+      assert.equal(changeNextTrace, undefined);
+    }
     assert.deepEqual(fs.readFileSync(published), first.bytecode);
     checkRequestCleanup();
     assert.notEqual(linked.compiled.stageTrace.threadId,linked.executed.stageTrace.threadId);assert.equal(linked.compiled.stageTrace.flowId,linked.executed.stageTrace.flowId);assert.deepEqual(linked.executed.stageTrace.fromCompile,linked.edge);assert.equal(linked.edge.artifactHash,sha(linked.compiled.bytecode));

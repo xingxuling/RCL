@@ -3,6 +3,7 @@ import path from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
+import {isDeepStrictEqual} from 'node:util';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
@@ -79,9 +80,18 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     const started = performance.now();
     const inputHash = sha(bytes);
     const reply = await execution.request('execute', { bytes, inputHash, sourceRoot, fromCompile }, flowId);
-    if (reply.trace.inputHash !== inputHash || reply.result.sourceRoot !== sourceRoot) throw new Error('RCLC_FLOW_EXECUTE_BINDING');
-    const result = verifyNativeSemanticStateRoot(reply.result, { requireNativeRoot: true, expectedAlgorithm: RCL_SEMANTIC_STATE_ROOT_V2 });
-    return { result, stageTrace: reply.trace, ms: performance.now() - started };
+    const trace = reply.trace;
+    try {
+      if (trace.inputHash !== inputHash || trace.sourceRoot !== sourceRoot || reply.result?.sourceRoot !== sourceRoot
+        || !isDeepStrictEqual(trace.fromCompile, fromCompile)) {
+        const code = 'RCLC_FLOW_EXECUTE_BINDING';
+        throw Object.assign(new Error(code), { code });
+      }
+      const result = verifyNativeSemanticStateRoot(reply.result, { requireNativeRoot: true, expectedAlgorithm: RCL_SEMANTIC_STATE_ROOT_V2 });
+      return { result, stageTrace: trace, ms: performance.now() - started };
+    } catch (error) {
+      throw Object.assign(error, { stageTrace: trace });
+    }
   }
   return{environment:'dataflow-runtime',binding,
     compile:(compilerFile,sourceFile,outputFile)=>flow(async id=>{
@@ -102,7 +112,9 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
       const destination = bindFilePath(outputFile);
       if (destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
       const compiled=await compileStage(...files,id),edge={flowId:id,threadId:compiler.threadId,id:compiled.stageTrace.id,artifactHash:sha(compiled.bytecode)};
-      const executed = await executeStage(compiled.bytecode, sourceRoot, id, edge);
+      let executed;
+      try { executed = await executeStage(compiled.bytecode, sourceRoot, id, edge); }
+      catch (error) { throw Object.assign(error, { compilerStageTrace: compiled.stageTrace, edge }); }
       if (destination) {
         publishFlowOutput(destination, inputs, compiled.bytecode, {
           stageTrace: compiled.stageTrace, executionStageTrace: executed.stageTrace, edge,
