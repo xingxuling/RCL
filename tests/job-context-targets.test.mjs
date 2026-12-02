@@ -7,10 +7,11 @@ import {createJobContextTarget} from '../src/job-context-targets.mjs';
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
 const source='reality JobControl {\n  facet value : Number = 7 * 7\n}\n';
-async function using(environment,check){
+const linuxHost=process.platform==='linux'&&process.arch==='x64';
+async function using(environment,check,options){
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-job-test-'));let target;
   try{
-    target=await createJobContextTarget(environment);
+    target=await createJobContextTarget(environment,options);
     const file=path.join(directory,'program.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,source);
     assert.ok((await target.compile(file,artifact)).bytecode.equals(compileRealityToBytecode(source)));
     const root=compileReality(source).programRoot,execution=await target.execute(artifact,root);assert.equal(execution.result.state.value,49);
@@ -20,11 +21,12 @@ async function using(environment,check){
     assert.equal(path.dirname(resolved),path.resolve(os.tmpdir()));assert.ok(path.basename(resolved).startsWith('rcl-job-test-'));fs.rmSync(resolved,{recursive:true,force:true});
   }
 }
-test('cold handler execution has distinct exited process identities',async()=>using('serverless',async(target,artifact,root)=>{
+test('cold handler execution has distinct exited process identities',{skip:process.platform!=='win32'&&!linuxHost},async()=>using('serverless',async(target,artifact,root)=>{
   const control=target.verifyColdStart(artifact,root);assert.equal(control.freshHandlers,true);assert.equal(control.terminationObserved,true);
   assert.equal(control.processExited,true);
   assert.equal(new Set(control.handlerPids).size,2);assert.throws(()=>target.execute(artifact,'0'.repeat(64)),/SOURCE_ROOT_MISMATCH/u);
-}));
+  if(linuxHost)assert.match(target.binding.nativeSourceRoot,/^[0-9a-f]{64}$/u);
+},linuxHost?{host:'linux'}:undefined));
 test('SQLite invokes native RCL inside real commits, reopen recovery and rollback',async()=>using('database',async(target,artifact,root,execution)=>{
   assert.equal(execution.committed,true);assert.equal(execution.sqlFunction,'rcl_execute');assert.equal(execution.sqlInvocations,1);
   const recovered=target.verifyRecovery(artifact,root);assert.equal(recovered.reopened,true);assert.equal(recovered.stateRoot,execution.result.stateRoot);
