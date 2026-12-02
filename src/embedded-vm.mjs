@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defaultNativeExecutablePath } from './native-vm-materialization.mjs';
+import { readNativeUtf8Lines } from './native-utf8-lines.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const DEFAULT_NATIVE_DAEMON_PATH = defaultNativeExecutablePath(ROOT, 'rclvmd');
@@ -15,16 +15,17 @@ export class EmbeddedNativeVm {
   #failure;
 
   constructor(bytecodeOrPath, options = {}) {
+    const inMemory = Buffer.isBuffer(bytecodeOrPath) || bytecodeOrPath instanceof Uint8Array;
+    if (!inMemory && typeof bytecodeOrPath !== 'string') throw new TypeError('EmbeddedNativeVm expects bytecode or a file path');
     this.daemonPath = options.daemonPath ?? DEFAULT_NATIVE_DAEMON_PATH;
     if (!fs.existsSync(this.daemonPath)) throw new Error(`RCL daemon missing at ${this.daemonPath}`);
     this.tempDir = null;
     this.pending = [];
     try {
-      if (Buffer.isBuffer(bytecodeOrPath) || bytecodeOrPath instanceof Uint8Array) {
-        this.tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-embedded-'));
-        this.bytecodePath = path.join(this.tempDir, 'program.rbc');
-        fs.writeFileSync(this.bytecodePath, bytecodeOrPath);
-      } else this.bytecodePath = bytecodeOrPath;
+      this.tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-embedded-'));
+      this.bytecodePath = path.join(this.tempDir, 'program.rbc');
+      if (inMemory) fs.writeFileSync(this.bytecodePath, bytecodeOrPath);
+      else fs.copyFileSync(bytecodeOrPath, this.bytecodePath);
       this.process = spawn(this.daemonPath, [this.bytecodePath], {
         stdio: ['pipe', 'pipe', 'pipe'],
         env: { ...process.env, ...options.env },
@@ -36,11 +37,19 @@ export class EmbeddedNativeVm {
     this.stderr = '';
     this.process.stderr.setEncoding('utf8');
     this.process.stderr.on('data', chunk => { this.stderr = (this.stderr + chunk).slice(-4096); });
-    this.lines = readline.createInterface({ input: this.process.stdout });
-    this.lines.on('line', line => {
-      const waiter = this.pending.shift();
-      if (!waiter) return;
-      try { waiter.resolve(JSON.parse(line)); } catch (error) { waiter.reject(error); }
+    this.lines = readNativeUtf8Lines(this.process.stdout, {
+      maxLineBytes: 16 * 1024 * 1024,
+      limitCode: 'RCL_EMBEDDED_VM_OUTPUT_LIMIT',
+      invalidCode: 'RCL_EMBEDDED_VM_OUTPUT_INVALID',
+      onLine: line => {
+        if (!this.pending.length) throw Object.assign(new Error('Unexpected embedded VM reply'), { code: 'RCL_EMBEDDED_VM_UNEXPECTED_REPLY' });
+        const payload = JSON.parse(line);
+        this.pending.shift().resolve(payload);
+      },
+      onError: error => {
+        this.#fail(error.code ? error : Object.assign(error, { code: 'RCL_EMBEDDED_VM_OUTPUT_INVALID' }));
+        this.process.kill();
+      },
     });
     this.#exit = new Promise(resolve => this.process.once('close', (code, signal) => {
       this.#fail(new Error(`RCL daemon exited with ${code ?? signal}: ${this.stderr}`));
@@ -48,13 +57,17 @@ export class EmbeddedNativeVm {
     }));
     this.process.on('error', error => this.#fail(error));
     this.process.stdin.on('error', error => { this.#fail(error); this.process.kill(); });
-    this.ready = this.#next().catch(async error => { await this.close(); throw error; });
+    this.ready = this.#next().then(reply => {
+      if (reply?.status !== 'ready') throw Object.assign(new Error('Embedded VM did not become ready'), { code: 'RCL_EMBEDDED_VM_NOT_READY' });
+      return reply;
+    }).catch(async error => { await this.close(); throw error; });
     // The caller may close an instance without ever awaiting readiness.
     this.ready.catch(() => {});
   }
 
   #fail(error) {
     this.#failure ??= error;
+    this.lines.close();
     for (const waiter of this.pending.splice(0)) waiter.reject(this.#failure);
   }
   #removeTempDir() {

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -45,4 +47,54 @@ test('embedded VM reports an unspawnable daemon and removes its temporary progra
     assert.equal(fs.existsSync(vm.tempDir), false);
     await vm.close();
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('embedded VM captures a bytecode path before launching the daemon', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-embedded-capture-'));
+  const file = path.join(directory, 'program.rbc');
+  const changed = compileRealityToBytecode('reality EmbeddedLifecycle { facet answer : Number = 99 }');
+  let vm;
+  const spawn = childProcess.spawn;
+  try {
+    fs.writeFileSync(file, bytecode);
+    t.mock.method(childProcess, 'spawn', function (command, args, options) {
+      if (command === daemonPath) fs.writeFileSync(file, changed);
+      return spawn.call(this, command, args, options);
+    });
+    syncBuiltinESMExports();
+    vm = new EmbeddedNativeVm(file);
+    await vm.ready;
+    assert.equal((await vm.run()).result.state.answer, 42);
+    assert.deepEqual(fs.readFileSync(file), changed);
+    await vm.close();
+    assert.equal(fs.existsSync(vm.tempDir), false);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await vm?.close(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  }
+});
+
+test('embedded VM rejects invalid UTF-8 without accepting the native result', async t => {
+  const vm = new EmbeddedNativeVm(compileRealityToBytecode('reality Label { facet value : Text = "�" }'));
+  const character = Buffer.from('�');
+  try {
+    await vm.ready;
+    assert.equal((await vm.run()).result.state.value, '�');
+    let changed = false;
+    const push = vm.process.stdout.push;
+    t.mock.method(vm.process.stdout, 'push', function (chunk, encoding) {
+      const index = Buffer.isBuffer(chunk) ? chunk.indexOf(character) : -1;
+      if (!changed && index >= 0) {
+        chunk = Buffer.concat([chunk.subarray(0, index), Buffer.from([0x80]), chunk.subarray(index + character.length)]);
+        changed = true;
+      }
+      return push.call(this, chunk, encoding);
+    });
+    await assert.rejects(() => vm.run(), { code: 'RCL_EMBEDDED_VM_OUTPUT_INVALID' });
+    assert.equal(changed, true);
+    await vm.close();
+    assert.equal(fs.existsSync(vm.tempDir), false);
+  } finally { await vm.close(); }
 });
