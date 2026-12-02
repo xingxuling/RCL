@@ -3,11 +3,51 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import childProcess from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
 import {createPortableGameTarget} from '../src/portable-game-target.mjs';
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
 import {gamePhysicsOracle} from '../scripts/k400-game-traces.mjs';
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
+
+test('each game frame uses the submitted bytecode if the original changes during dispatch', { skip: !linuxHost && process.platform !== 'win32' }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-game-test-'));
+  const artifact = path.join(directory, 'program.rbc');
+  const source = 'reality GameSnapshot { facet value : Number = 49 }';
+  const changed = compileRealityToBytecode(source.replace('49', '9'));
+  const dispatched = [];
+  let target;
+  try {
+    fs.writeFileSync(artifact, compileRealityToBytecode(source));
+    target = await createPortableGameTarget({ host: linuxHost ? 'linux' : 'windows' });
+    const spawn = childProcess.spawnSync;
+    t.mock.method(childProcess, 'spawnSync', function (command, args, options) {
+      if (/^rclvm(?:\.exe)?$/iu.test(path.basename(command)) && args.length === 1) {
+        dispatched.push(args[0]);
+        if (dispatched.length === 2) fs.writeFileSync(artifact, changed);
+      }
+      return spawn.call(this, command, args, options);
+    });
+    syncBuiltinESMExports();
+
+    const executed = await target.execute(artifact, compileReality(source).programRoot);
+    assert.equal(executed.result.state.value, 49);
+    assert.deepEqual(executed.gameTrace.frames.map(frame => frame.hookStateRoot), Array(3).fill(executed.result.stateRoot));
+    assert.equal(target.controllerLedger().length, 4);
+    assert.equal(dispatched.length, 3);
+    assert.equal(new Set(dispatched).size, 1);
+    assert.notEqual(dispatched[0], artifact);
+    assert.equal(fs.existsSync(path.dirname(dispatched[0])), false);
+    assert.deepEqual(fs.readFileSync(artifact), changed);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await target?.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  }
+});
+
 test('actual native hook drives native RCL jump, motion, landing, authority rollback and process reset',{
   skip:!linuxHost&&process.platform!=='win32',
 },async()=>{

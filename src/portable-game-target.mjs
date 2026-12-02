@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
@@ -7,6 +8,7 @@ import {compileReality} from './compiler.mjs';
 import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
+import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 import {renderRcl2DGameFrame,normalizeRcl2DGameSpec} from './game-2d-compiler.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),SOURCE='examples/runtime-hosts/game-frame.rcl';
@@ -74,19 +76,21 @@ export async function createPortableGameTarget({host='windows'}={}){
     async compile(file,out){ready();const compilation=native.compile(file,out);return{...compilation,gameCompileTrace:{owner:compileOwner,sourceHash:sha(fs.readFileSync(file)),artifactHash:sha(compilation.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
     async execute(file,sourceRoot){
       ready();if(!/^[0-9a-f]{64}$/u.test(sourceRoot??''))throw failure('RCL_GAME_SOURCE_ROOT_REQUIRED');
-      const started=performance.now(),artifactHash=sha(fs.readFileSync(file)),ledgerStart=ledger.length,nonce=randomUUID(),frames=[];
+      const started=performance.now(),bytes=fs.readFileSync(file),artifactHash=sha(bytes),ledgerStart=ledger.length,nonce=randomUUID(),frames=[];
       busy=true;
       try{
         if(!controller.snapshot().state['game.enabled'])throw failure('RCL_GAME_PAUSED');
+        return await withCompilerRequestFiles(os.tmpdir(), [[artifactHash + '.rbc', bytes]], runFrames);
+      }finally{busy=false;}
+
+      async function runFrames(artifact) {
         let result;
-        // A failed hook cannot load or mutate a scene. Its native root is checked first.
-        const first=executeHook(file,sourceRoot);
-        if(first.result.sourceRoot!==sourceRoot)throw failure('RCL_GAME_SOURCE_ROOT_MISMATCH');
+        // Verify the first hook before loading the scene.
+        const first = executeHook(artifact, sourceRoot);
         const load=await invoke({rule:'loadPlugin',inputs:{'event.source_root':sourceRoot}});if(load.status!=='realized')throw failure('RCL_GAME_PLUGIN_NOT_LOADED');
         for(const[index,input]of GAME_FRAME_INPUTS.entries()){
-          if(sha(fs.readFileSync(file))!==artifactHash)throw failure('RCL_GAME_ARTIFACT_DRIFT');
-          const hook=index===0?first:executeHook(file,sourceRoot);result=hook.result;
-          if(result.sourceRoot!==sourceRoot)throw failure('RCL_GAME_SOURCE_ROOT_MISMATCH');
+          const hook = index === 0 ? first : executeHook(artifact, sourceRoot);
+          result = hook.result;
           const metric=projectGameMetric(result.state),before=controller.snapshot();
           const command={rule:'advanceFrame',inputs:{'event.source_root':sourceRoot,'event.result_root':result.stateRoot,'event.metric':metric,'event.frame':index+1,'event.horizontal':input.horizontal,'event.jump':input.jump}};
           const commit=await invoke(command);if(commit.status!=='realized')throw failure('RCL_GAME_FRAME_NOT_ADMITTED');
@@ -94,7 +98,7 @@ export async function createPortableGameTarget({host='windows'}={}){
           frames.push({index,hookMs:hook.ms,hookTrace:hook.trace,hookSourceRoot:result.sourceRoot,hookStateRoot:result.stateRoot,metric,before,commit,snapshot,scene,sceneHash:sha(JSON.stringify(scene))});
         }
         return{result,ms:performance.now()-started,gameTrace:{nonce,sourceRoot,artifactHash,load,frames,snapshot:controller.snapshot(),ledgerRange:{start:ledgerStart,end:ledger.length}}};
-      }finally{busy=false;}
+      }
     },
     async pause(){ready();return invoke({rule:'pause'});},async resume(){ready();return invoke({rule:'resume'});},
     controllerLedger(){return structuredClone(ledger);},snapshotController(){return controller.snapshot();},
