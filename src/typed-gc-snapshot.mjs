@@ -6,6 +6,7 @@ import { tryCompileReality } from './compiler.mjs';
 import { compileRealityToBytecode, decodeBytecode, OPCODES } from './bytecode.mjs';
 import { runNativeBytecode } from './native-vm.mjs';
 import { readTypedModuleSourcesFromDir } from './type-module-kernel.mjs';
+import { readUtf8File } from './utf8-file.mjs';
 
 export const RCL_TYPED_GC_SNAPSHOT_VERSION = '0.37.0-alpha.1';
 export const RCL_TYPED_GC_SNAPSHOT_FORMAT = 'rcl.typed-gc-snapshot.v0.37';
@@ -50,11 +51,6 @@ function sortJson(value) {
   if (Array.isArray(value)) return value.map(sortJson);
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, sortJson(item)]));
-}
-
-function readTypeSources(typePath) {
-  if (fs.statSync(typePath).isDirectory()) return readTypedModuleSourcesFromDir(typePath);
-  return { [path.basename(typePath)]: fs.readFileSync(typePath, 'utf8') };
 }
 
 function isTypedObject(value) {
@@ -409,8 +405,8 @@ export function runTypedGcSnapshotDemo(options = {}) {
 }
 
 export function compileTypedGcSnapshotFromFiles(sourcePath, typePath, options = {}) {
-  const source = fs.readFileSync(sourcePath, 'utf8');
-  const typeModuleSources = readTypeSources(typePath);
+  const source = readUtf8File(sourcePath);
+  const typeModuleSources = readTypedModuleSourcesFromDir(typePath);
   const result = compileTypedGcSnapshot(source, { typeModuleSources });
   if (!result.ok) return { ok: false, diagnostics: result.diagnostics };
   const outputDir = options.outputDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-gc-snapshot-'));

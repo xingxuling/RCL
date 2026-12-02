@@ -9,6 +9,10 @@ import {
   compileTypedRealityToBytecodeLayout,
   runTypedBytecodeLayoutDemo,
   compileTypedBytecodeFromFiles,
+  compileTypedAccessPatternFromFiles,
+  compileTypedHeapLayoutFromFiles,
+  compileTypedReferenceAbiFromFiles,
+  compileTypedGcSnapshotFromFiles,
   runNativeBytecode,
 } from '../src/index.mjs';
 
@@ -76,6 +80,31 @@ test('P3 typed bytecode file build writes RBC and layout report', () => {
   const layout = JSON.parse(fs.readFileSync(result.layoutPath, 'utf8'));
   assert.equal(layout.typedInstructionCount, 2);
   assert.equal(result.layoutRoot, layout.layoutRoot);
+});
+
+test('typed artifact builders reject invalid source bytes before writing outputs', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-artifact-utf8-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writeTypedFiles(dir);
+  const sourcePath = path.join(dir, 'src/app.rcl');
+  const typePath = path.join(dir, 'types/core.rcltype');
+  const outputDir = path.join(dir, 'out');
+  const builders = [
+    compileTypedBytecodeFromFiles,
+    compileTypedAccessPatternFromFiles,
+    compileTypedHeapLayoutFromFiles,
+    compileTypedReferenceAbiFromFiles,
+    compileTypedGcSnapshotFromFiles,
+  ];
+  for (const invalidPath of [sourcePath, typePath]) {
+    const original = fs.readFileSync(invalidPath);
+    fs.appendFileSync(invalidPath, Buffer.from([0x0a, 0x23, 0x20, 0x80, 0x0a]));
+    for (const build of builders) {
+      assert.throws(() => build(sourcePath, typePath, { outputDir }), { code: 'RCL_SOURCE_UTF8_INVALID' }, build.name);
+      assert.equal(fs.existsSync(outputDir), false);
+    }
+    fs.writeFileSync(invalidPath, original);
+  }
 });
 
 test('P3 typed bytecode demo and CLI expose native typed layout evidence', () => {

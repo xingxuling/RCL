@@ -6,6 +6,7 @@ import { tryCompileReality } from './compiler.mjs';
 import { compileRealityToBytecode, decodeBytecode, OPCODES } from './bytecode.mjs';
 import { runNativeBytecode } from './native-vm.mjs';
 import { readTypedModuleSourcesFromDir } from './type-module-kernel.mjs';
+import { readUtf8File } from './utf8-file.mjs';
 
 export const RCL_TYPED_HEAP_LAYOUT_VERSION = '0.35.0-alpha.1';
 export const RCL_TYPED_HEAP_LAYOUT_FORMAT = 'rcl.typed-heap-layout.v0.35';
@@ -35,11 +36,6 @@ export const DEFAULT_TYPED_HEAP_SOURCE = `reality TypedHeapLayoutDemo {
 
 function sha256Json(value) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
-function readTypeSources(typePath) {
-  if (fs.statSync(typePath).isDirectory()) return readTypedModuleSourcesFromDir(typePath);
-  return { [path.basename(typePath)]: fs.readFileSync(typePath, 'utf8') };
 }
 
 function isTypedObject(value) {
@@ -250,8 +246,8 @@ export function runTypedHeapLayoutDemo(options = {}) {
 }
 
 export function compileTypedHeapLayoutFromFiles(sourcePath, typePath, options = {}) {
-  const source = fs.readFileSync(sourcePath, 'utf8');
-  const typeModuleSources = readTypeSources(typePath);
+  const source = readUtf8File(sourcePath);
+  const typeModuleSources = readTypedModuleSourcesFromDir(typePath);
   const result = compileTypedHeapLayout(source, { typeModuleSources });
   if (!result.ok) return { ok: false, diagnostics: result.diagnostics };
   const outputDir = options.outputDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-heap-layout-'));
