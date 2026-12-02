@@ -102,6 +102,8 @@ export async function createPortableGameTarget({host='windows'}={}){
     resume: () => runControl(() => invoke({ rule: 'resume' })),
     controllerLedger(){return structuredClone(ledger);},snapshotController(){return controller.snapshot();},
     controlCommand: command => runControl(() => invoke(command)),
+    previewCommand: command => runControl(() => recordNativeControllerInvocation(controller, ledger,
+      { ...command, mode: 'foresee' }, { recordProjections: false })),
     async verifyRuntimeControl(file,sourceRoot){
       const controlStart=ledger.length,first=await this.execute(file,sourceRoot),beforePaused=controller.snapshot();await this.pause();
       let pausedRejected=false;try{await this.execute(file,sourceRoot);}catch(caught){if(caught.code!=='RCL_GAME_PAUSED')throw caught;pausedRejected=true;}
