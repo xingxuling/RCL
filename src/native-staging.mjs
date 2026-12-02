@@ -15,8 +15,11 @@ export function createNativeStaging(directory, cleanupCode) {
       return file;
     },
     output(name) {
-      outputName = name;
       const file = path.join(directory, name);
+      if (fs.lstatSync(file, { throwIfNoEntry: false })) {
+        throw Object.assign(new Error(`Native staging output already exists: ${file}`), { code: 'EEXIST', path: file });
+      }
+      outputName = name;
       files.push(file);
       return file;
     },

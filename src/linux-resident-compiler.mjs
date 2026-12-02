@@ -8,6 +8,7 @@ import { buildLinuxResidentCompiler } from './linux-resident-compiler-build.mjs'
 import { publishBytecode } from './native-bytecode-output.mjs';
 import { ensureNativeCompilerOutputIsSeparate, RCLNativeVMError, runNativeBytecode, validateNativeCompilerArtifact } from './native-vm.mjs';
 import { readNativeUtf8Lines } from './native-utf8-lines.mjs';
+import { createNativeStaging } from './native-staging.mjs';
 import { RCL_SEMANTIC_STATE_ROOT_V2 } from './semantic-state-root.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -114,25 +115,40 @@ async function openCompiler(directory, build, cleanup) {
     const compiler = fs.readFileSync(compilerPath);
     const source = fs.readFileSync(sourcePath);
     if (!Buffer.from(source.toString('utf8'), 'utf8').equals(source)) throw errorWithCode('RCLC_RESIDENT_SOURCE_UTF8');
-    fs.writeFileSync(path.join(directory, 'compiler.rbc'), compiler);
-    fs.writeFileSync(path.join(directory, 'source.rcl'), source);
-    const { wire, payload: metrics } = await command(frame);
-    const compilerTrace = {
-      frame, replyLine: wire, metrics, compilerHash: sha256(compiler), sourceHash: sha256(source),
-      nativePid: child.pid, request: metrics.request, instance: metrics.instance,
-    };
-    if (metrics.status === 'error') {
-      throw Object.assign(errorWithCode(metrics.code, metrics.message), { compilerTrace });
+    const staging = createNativeStaging(directory, 'RCLC_RESIDENT_NATIVE_STAGING_CLEANUP');
+    let bytecode, compilerTrace, failure;
+    try {
+      staging.write('compiler.rbc', compiler);
+      staging.write('source.rcl', source);
+      staging.output('output.rbc');
+      const { wire, payload: metrics } = await command(frame);
+      compilerTrace = {
+        frame, replyLine: wire, metrics, compilerHash: sha256(compiler), sourceHash: sha256(source),
+        nativePid: child.pid, request: metrics.request, instance: metrics.instance,
+      };
+      if (metrics.status === 'error') {
+        throw Object.assign(errorWithCode(metrics.code, metrics.message), { compilerTrace });
+      }
+      if (metrics.status !== 'ok' || metrics.output !== output || !Number.isSafeInteger(metrics.executedInstructions)
+          || metrics.executedInstructions <= 0 || metrics.executedInstructions > metrics.instructionBudget
+          || metrics.instructionBudget !== 300_000_000 || !Number.isSafeInteger(metrics.instance) || metrics.instance < 1) {
+        throw errorWithCode('RCLC_RESIDENT_METRICS_BINDING');
+      }
+      try { bytecode = fs.readFileSync(output); }
+      catch (error) {
+        if (error.code === 'ENOENT') throw errorWithCode('RCLC_RESIDENT_OUTPUT_MISSING');
+        throw error;
+      }
+      if (bytecode.length !== metrics.bytes) throw errorWithCode('RCLC_RESIDENT_OUTPUT_LENGTH');
+      try { validateNativeCompilerArtifact(bytecode); }
+      catch (error) { throw errorWithCode('RCLC_RESIDENT_OUTPUT_INVALID', error.message); }
+    } catch (error) {
+      failure = error;
+      throw error;
+    } finally {
+      if (terminalError) await exited;
+      staging.cleanup(failure);
     }
-    if (metrics.status !== 'ok' || metrics.output !== output || !Number.isSafeInteger(metrics.executedInstructions)
-        || metrics.executedInstructions <= 0 || metrics.executedInstructions > metrics.instructionBudget
-        || metrics.instructionBudget !== 300_000_000 || !Number.isSafeInteger(metrics.instance) || metrics.instance < 1) {
-      throw errorWithCode('RCLC_RESIDENT_METRICS_BINDING');
-    }
-    const bytecode = fs.readFileSync(output);
-    if (bytecode.length !== metrics.bytes) throw errorWithCode('RCLC_RESIDENT_OUTPUT_LENGTH');
-    try { validateNativeCompilerArtifact(bytecode); }
-    catch (error) { throw errorWithCode('RCLC_RESIDENT_OUTPUT_INVALID', error.message); }
     if (outputPath !== undefined) {
       ensureNativeCompilerOutputIsSeparate(outputPath, inputs);
       publishBytecode(outputPath, bytecode);

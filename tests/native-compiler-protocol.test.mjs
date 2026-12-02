@@ -82,3 +82,67 @@ for (const kind of ['resident', 'timed']) {
     }
   });
 }
+
+test('Linux resident compiler cannot use prior bytecode for a receipt with no new output', { skip: process.platform !== 'linux' }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-resident-fresh-output-'));
+  const input = path.join(directory, 'source.rcl'), output = path.join(directory, 'compiled.rbc');
+  const before = 'reality FreshOutput { facet value : Number = 49 }';
+  const after = before.replace('49', '17');
+  fs.writeFileSync(input, before);
+  let previousReceipt, missingOutput = false, scopeObserved = false, work;
+  let target;
+  const spawn = childProcess.spawn;
+  t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    const child = spawn(command, args, options);
+    if (path.basename(command) !== 'rclcd') return child;
+    work = args[0];
+    const write = child.stdin.write;
+    child.stdin.write = function (input, ...args) {
+      if (missingOutput && typeof input === 'string' && input.startsWith('COMPILE\t')) {
+        input = 'COMPILE\t../escape.rbc\tsource.rcl\toutput.rbc\n';
+      }
+      return write.call(this, input, ...args);
+    };
+    const push = child.stdout.push;
+    child.stdout.push = function (chunk, encoding) {
+      if (!missingOutput || !Buffer.isBuffer(chunk)) return push.call(this, chunk, encoding);
+      let receipt;
+      try { receipt = JSON.parse(chunk.toString('utf8')); }
+      catch { return push.call(this, chunk, encoding); }
+      if (receipt.code !== 'RCLC_PROTOCOL_SCOPE') return push.call(this, chunk, encoding);
+      scopeObserved = true;
+      const reported = { ...previousReceipt, request: receipt.request };
+      return push.call(this, Buffer.from(JSON.stringify(reported) + '\n'), encoding);
+    };
+    return child;
+  });
+  syncBuiltinESMExports();
+  try {
+    target = await createLinuxResidentCompiler();
+    const compile = () => target.compile(DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH, input, output);
+    const first = await compile();
+    previousReceipt = first.compilerTrace.metrics;
+    fs.writeFileSync(input, after);
+    const occupied = path.join(work, 'output.rbc');
+    fs.writeFileSync(occupied, 'existing staged output');
+    await assert.rejects(compile, { code: 'EEXIST', path: occupied });
+    assert.equal(fs.readFileSync(occupied, 'utf8'), 'existing staged output');
+    fs.rmSync(occupied);
+    missingOutput = true;
+    await assert.rejects(compile, { code: 'RCLC_RESIDENT_OUTPUT_MISSING' });
+    assert.equal(scopeObserved, true);
+    assert.deepEqual(fs.readFileSync(output), first.bytecode);
+    assert.equal(fs.existsSync(path.join(work, 'output.rbc')), false);
+
+    missingOutput = false;
+    const recovered = await compile();
+    assert.equal(recovered.compilerTrace.request, 3);
+    assert.deepEqual(recovered.bytecode, compileRealityToBytecode(after));
+    assert.deepEqual(fs.readdirSync(work).filter(name => /\.(?:rbc|rcl)$/u.test(name)), []);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await target?.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  }
+});
