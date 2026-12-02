@@ -9,6 +9,7 @@ import {validateNativeCompilerArtifact} from './native-vm.mjs';
 import {readNativeUtf8Lines} from './native-utf8-lines.mjs';
 import {decodeUtf8} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex'),failure=(code,message=code)=>Object.assign(new Error(message),{code});
+const timedCompilerProtocol = 'RCL_COMPILER_ABI_FILES_V1';
 
 async function loadCompiler(host){
   if(host==='linux'){
@@ -35,7 +36,7 @@ export async function createTimedSequenceCompiler({host='windows'}={}){
   if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw failure('RCLC_TIMED_LINUX_X64_REQUIRED');
   const build=await loadCompiler(host),binary=build.executable;
   const binaryDigest = build.artifact.sha256;
-  const binding={owner:'RCL_TIMED_NATIVE_COMPILER_C_ABI',protocol:'RCL_COMPILER_ABI_FILES_V1',binary:build.artifact,sourceBindings:build.sourceBindings,processMode:'FRESH_NATIVE_COMPILER_PER_JOB',referenceCompilationUsed:false,securitySandboxClaimed:false};
+  const binding={owner:'RCL_TIMED_NATIVE_COMPILER_C_ABI',protocol:timedCompilerProtocol,binary:build.artifact,sourceBindings:build.sourceBindings,processMode:'FRESH_NATIVE_COMPILER_PER_JOB',referenceCompilationUsed:false,securitySandboxClaimed:false};
   const jobs=new Set();let disposed;
   function requireActiveJob(deadline, signal) {
     if (signal?.aborted) throw failure('RCL_REALTIME_CANCELLED');
@@ -92,12 +93,14 @@ export async function createTimedSequenceCompiler({host='windows'}={}){
       try {
         readyReply = await next();
         const ready = JSON.parse(readyReply);
-        if (ready?.status !== 'ready' || ready.protocol !== binding.protocol || ready.pid !== child.pid || ready.token !== token) {
+        if (ready?.status !== 'ready' || ready.protocol !== timedCompilerProtocol || ready.pid !== child.pid || ready.token !== token) {
           throw failure('RCLC_TIMED_READY_BINDING');
         }
         if (reason) throw failure(reason);
+        const dispatchAt = performance.now();
+        if (dispatchAt >= deadline) throw failure('RCL_REALTIME_DEADLINE_EXPIRED');
         const reply = next();
-        frameSentAt = performance.now();
+        frameSentAt = dispatchAt;
         child.stdin.write(frame + '\n');
         replyLine = await reply;
         const metrics = JSON.parse(replyLine);

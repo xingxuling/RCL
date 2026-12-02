@@ -265,6 +265,68 @@ test('timed compiler rechecks the captured executable before and after each nati
   assert.deepEqual((await compile()).bytecode, expected);
 });
 
+test('timed compiler binds readiness and rechecks the deadline before sending work', {
+  skip: process.platform !== 'linux' || process.arch !== 'x64',
+}, async t => {
+  const target = await createTimedSequenceCompiler({ host: 'linux' });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-timed-ready-test-'));
+  const input = path.join(directory, 'source.rcl');
+  const source = 'reality TimedReady { facet value : Number = 5 }';
+  fs.writeFileSync(input, source);
+  const spawn = childProcess.spawn;
+  const waitWord = new Int32Array(new SharedArrayBuffer(4));
+  let delayedDeadline, receivedLate, sentFrames = 0;
+  t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    const child = spawn(command, args, options);
+    if (command !== target.executablePath) return child;
+    const push = child.stdout.push;
+    child.stdout.push = function (chunk, encoding) {
+      if (delayedDeadline && Buffer.isBuffer(chunk) && chunk.toString('utf8').startsWith('{"status":"ready"')) {
+        Atomics.wait(waitWord, 0, 0, Math.max(0, delayedDeadline - performance.now()) + 30);
+        receivedLate = performance.now() > delayedDeadline;
+      }
+      return push.call(this, chunk, encoding);
+    };
+    const write = child.stdin.write;
+    child.stdin.write = function (frame, ...args) {
+      if (typeof frame === 'string' && frame.startsWith('COMPILE\t')) sentFrames += 1;
+      return write.call(this, frame, ...args);
+    };
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(async () => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await target.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  });
+  const seed = DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH;
+  await t.test('ready arrives after the deadline before the timer can run', async () => {
+    delayedDeadline = performance.now() + 1000;
+    await assert.rejects(target.compile(seed, input, { deadline: delayedDeadline }), error => {
+      assert.equal(error.code, 'RCL_REALTIME_DEADLINE_EXPIRED');
+      assert.equal(receivedLate, true);
+      assert.equal(error.nativeTrace.frameSentAt, null);
+      assert.equal(error.nativeTrace.exitObserved, true);
+      assert.equal(error.nativeTrace.stopSignalSent, true);
+      assert.equal(fs.existsSync(error.nativeTrace.args[0]), false);
+      return true;
+    });
+    assert.equal(sentFrames, 0);
+  });
+  await t.test('the public protocol descriptor cannot change the wire protocol', async () => {
+    delayedDeadline = undefined;
+    const protocol = target.binding.protocol;
+    target.binding.protocol = 'changed caller descriptor';
+    try {
+      const result = await target.compile(seed, input, { deadline: performance.now() + 10_000 });
+      assert.equal(JSON.parse(result.nativeTrace.readyReply).protocol, protocol);
+      assert.deepEqual(result.bytecode, compileRealityToBytecode(source));
+    } finally { target.binding.protocol = protocol; }
+  });
+});
+
 test('timed compiler rejects malformed success metrics and preserves the received evidence', {
   skip: process.platform !== 'linux' || process.arch !== 'x64',
 }, async t => {
