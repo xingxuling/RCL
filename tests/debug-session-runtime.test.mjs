@@ -126,6 +126,10 @@ test('P4.1 debug-session-run and debug-step CLI write verifiable JSON reports', 
   assert.equal(fs.existsSync(path.join(out, 'debug-session.json')), true);
   assert.equal(fs.existsSync(path.join(out, 'debug-step-next.json')), true);
   assert.ok(payload.breakpointHitCount > 0);
+  const trace = JSON.parse(fs.readFileSync(path.join(out, 'trace.json'), 'utf8'));
+  const hits = trace.events.filter(event => event.kind === 'watchpoint.hit');
+  assert.ok(hits.length > 0);
+  assert.equal(new Set(hits.map(event => `${event.watchpointId}:${event.triggeredBySeq}`)).size, hits.length);
   const stepOut = tmpdir('debug-step');
   const step = spawnSync(process.execPath, [path.join(PACKAGE_ROOT, 'src', 'cli.mjs'), 'debug-step', path.join(out, 'debug-session.json'), 'continue', stepOut], { encoding: 'utf8' });
   assert.equal(step.status, 0, step.stderr);
@@ -148,13 +152,19 @@ test('P4.1 debug-session-demo returns compact debugger evidence', () => {
 });
 
 test('P4.1 Debug Session Runtime normalizes config and keeps deterministic session roots', () => {
-  const normalized = normalizeDebugConfig({ breakpoints: [{ facet: 'app.session' }], watches: [{ facet: 'app.session' }] });
+  const normalized = normalizeDebugConfig({
+    breakpoints: [{ facet: 'app.session' }],
+    watches: [{ facet: 'app.session' }],
+    traceWatchpoints: [{ id: 'explicit', facet: 'app.session' }],
+  });
   assert.equal(normalized.breakpoints[0].kind, 'facet');
   assert.equal(normalized.watchExpressions[0].kind, 'facet');
+  assert.deepEqual(normalizeDebugConfig(normalized), normalized);
   const traceResult = runExecutionTrace({ source: DEFAULT_DEBUG_REPLAY_SOURCE, typeModuleSources: DEFAULT_DEBUG_REPLAY_TYPE_MODULES, watchpoints: normalized.traceWatchpoints });
   assert.equal(traceResult.ok, true);
   const a = buildDebugSessionFromTrace(traceResult.trace, normalized);
   const b = buildDebugSessionFromTrace(JSON.parse(JSON.stringify(traceResult.trace)), JSON.parse(JSON.stringify(normalized)));
+  assert.deepEqual(a.config.traceWatchpoints.map(watchpoint => watchpoint.id), ['explicit', 'trace-bp:1']);
   assert.equal(a.sessionRoot, b.sessionRoot);
   assert.equal(a.breakpointHitCount, b.breakpointHitCount);
 });

@@ -94,6 +94,8 @@ export function normalizeDebugConfig(config = {}) {
       semanticNodeId: item.semanticNodeId,
       location: item.location ?? item,
     }));
+  const existingWatchpoints = new Set(traceWatchpoints.map(stableJson));
+  const newWatchpoints = convertedBreakpoints.filter(item => !existingWatchpoints.has(stableJson(item)));
   return {
     format: config.format ?? RCL_DEBUG_CONFIG_FORMAT,
     version: config.version ?? RCL_STEP_DEBUG_VERSION,
@@ -101,7 +103,7 @@ export function normalizeDebugConfig(config = {}) {
     maxFrames: config.maxFrames ?? null,
     breakpoints,
     watchExpressions,
-    traceWatchpoints: [...traceWatchpoints, ...convertedBreakpoints],
+    traceWatchpoints: [...traceWatchpoints, ...newWatchpoints],
     stepDefaults: {
       startFrameIndex: config.stepDefaults?.startFrameIndex ?? 0,
       continueTarget: config.stepDefaults?.continueTarget ?? 'next-pause',
