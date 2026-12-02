@@ -614,15 +614,25 @@ try {
   } else if (command === 'type-package-demo') {
     console.log(JSON.stringify(runTypedPackageDemo(), null, 2));
   } else if (command === 'typed-bytecode-demo') {
-    console.log(JSON.stringify(runTypedBytecodeLayoutDemo(), null, 2));
+    const report = runTypedBytecodeLayoutDemo();
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-access-demo') {
-    console.log(JSON.stringify(runTypedAccessPatternDemo(), null, 2));
+    const report = runTypedAccessPatternDemo();
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-heap-demo') {
-    console.log(JSON.stringify(runTypedHeapLayoutDemo(), null, 2));
+    const report = runTypedHeapLayoutDemo();
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-reference-demo') {
-    console.log(JSON.stringify(runTypedReferenceAbiDemo(), null, 2));
+    const report = runTypedReferenceAbiDemo();
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-gc-demo') {
-    console.log(JSON.stringify(runTypedGcSnapshotDemo(), null, 2));
+    const report = runTypedGcSnapshotDemo();
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'debug-map-demo') {
     console.log(JSON.stringify(runDebugMapDemo(), null, 2));
   } else if (command === 'trace-run') {
@@ -696,13 +706,21 @@ try {
   } else if (command === 'typed-bytecode-build') {
     console.log(JSON.stringify(compileTypedBytecodeFromFiles(file, output, { outputDir: third }), null, 2));
   } else if (command === 'typed-access-build') {
-    console.log(JSON.stringify(compileTypedAccessPatternFromFiles(file, output, { outputDir: third }), null, 2));
+    const report = compileTypedAccessPatternFromFiles(file, output, { outputDir: third });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-heap-build') {
-    console.log(JSON.stringify(compileTypedHeapLayoutFromFiles(file, output, { outputDir: third }), null, 2));
+    const report = compileTypedHeapLayoutFromFiles(file, output, { outputDir: third });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-reference-build') {
-    console.log(JSON.stringify(compileTypedReferenceAbiFromFiles(file, output, { outputDir: third }), null, 2));
+    const report = compileTypedReferenceAbiFromFiles(file, output, { outputDir: third });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-gc-build') {
-    console.log(JSON.stringify(compileTypedGcSnapshotFromFiles(file, output, { outputDir: third }), null, 2));
+    const report = compileTypedGcSnapshotFromFiles(file, output, { outputDir: third });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'type-package-verify') {
     const report = verifyTypedPackageLock(file, { lockPath: output });
     console.log(JSON.stringify(report, null, 2));

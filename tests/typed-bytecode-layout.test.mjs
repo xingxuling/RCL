@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   OPCODES,
   compileTypedRealityToBytecodeLayout,
@@ -144,6 +144,26 @@ test('native typed artifact builders reject VM error payloads before publishing'
     assert.equal(fs.existsSync(newOutput), false);
     assert.deepEqual(fs.readdirSync(oldOutput), ['app.rbc']);
     assert.equal(fs.readFileSync(oldBytecode, 'utf8'), 'previous bytecode');
+  }
+});
+
+test('native typed build commands return failure for source diagnostics', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-build-status-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writeTypedFiles(dir);
+  const sourcePath = path.join(dir, 'src/app.rcl');
+  const typePath = path.join(dir, 'types/core.rcltype');
+  const output = path.join(dir, 'out');
+  fs.writeFileSync(sourcePath, 'reality Broken { facet value : core.Missing = 1 }');
+  for (const command of ['typed-access-build', 'typed-heap-build', 'typed-reference-build', 'typed-gc-build']) {
+    const failure = spawnSync(process.execPath, ['src/cli.mjs', command, sourcePath, typePath, output], {
+      cwd: new URL('..', import.meta.url), encoding: 'utf8',
+    });
+    assert.equal(failure.status, 1, `${command}: ${failure.stderr}`);
+    const report = JSON.parse(failure.stdout);
+    assert.equal(report.ok, false);
+    assert.equal(report.diagnostics[0].code, 'RCL_TYPE_REFERENCE_MISSING');
+    assert.equal(fs.existsSync(output), false);
   }
 });
 
