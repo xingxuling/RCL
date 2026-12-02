@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compileRealityToBytecode, decodeBytecode } from '../src/bytecode.mjs';
+import { BUILTINS, compileRealityToBytecode, decodeBytecode } from '../src/bytecode.mjs';
 import { compileReality } from '../src/compiler.mjs';
 import { runNativeCompiler } from '../src/native-vm.mjs';
 
@@ -14,6 +14,38 @@ const read = relative => fs.readFileSync(path.join(ROOT, relative), 'utf8');
 const compilerSource = `${read('selfhost/compiler-core.rcl')}\n${read('selfhost/compiler-main.rcl')}`;
 const MINIMUM_NATIVE_INSTRUCTION_HEADROOM = 180_000_000;
 const NATIVE_COMPILER_PROCESS_TIMEOUT_MS = 180_000;
+
+class Sequence {
+  #items;
+
+  constructor(items = []) {
+    this.#items = items;
+    this.length = items.length;
+  }
+
+  append(value) {
+    // Each value sees a fixed prefix. Branching from a prefix copies it once.
+    const items = this.length === this.#items.length ? this.#items : this.toArray();
+    items.push(value);
+    return new Sequence(items);
+  }
+
+  get(index) {
+    return index < this.length ? this.#items[index] : undefined;
+  }
+
+  concat(other) {
+    return new Sequence(this.toArray().concat(other.toArray()));
+  }
+
+  toArray() {
+    return this.#items.slice(0, this.length);
+  }
+
+  toString() {
+    return this.toArray().toString();
+  }
+}
 
 function bytesU16(value) {
   const buffer = Buffer.alloc(2);
@@ -60,9 +92,9 @@ function callBuiltin(id, args) {
       return at < 0 ? source : source.slice(at + marker.length);
     }
     case 11: return Number(args[0]);
-    case 12: return [];
-    case 13: return [...args[0], args[1]];
-    case 14: return args[0][args[1]];
+    case 12: return new Sequence();
+    case 13: return args[0].append(args[1]);
+    case 14: return args[0].get(args[1]);
     case 15: return String(args[0]).charAt(args[1]);
     case 16: return String(args[0]).slice(args[1], args[1] + args[2]);
     case 17: return /^\s$/u.test(String(args[0]));
@@ -70,6 +102,8 @@ function callBuiltin(id, args) {
     case 19: return /^[_\p{L}]$/u.test(String(args[0]));
     case 20: return /^[_\p{L}\p{N}]$/u.test(String(args[0]));
     case 21: return { offset: args[0], line: args[1], column: args[2], length: args[3] };
+    case BUILTINS.SPAN_LINE: return args[0].line;
+    case BUILTINS.SPAN_COLUMN: return args[0].column;
     case 46:
       if (!args[0]) {
         const error = new Error(`${args[1]}: ${args[2]}`);
@@ -77,14 +111,14 @@ function callBuiltin(id, args) {
         throw error;
       }
       return true;
-    case 62: return [...args[0], ...args[1]];
-    case 63: return [args[0] & 0xff];
-    case 64: return bytesU16(args[0]);
-    case 65: return bytesU32(args[0]);
-    case 66: return bytesI32(args[0]);
-    case 67: return bytesF64(args[0]);
-    case 68: return [...Buffer.from(String(args[0]), 'utf8')];
-    case 69: return [...Buffer.from(String(args[0]), 'hex')];
+    case 62: return args[0].concat(args[1]);
+    case 63: return new Sequence([args[0] & 0xff]);
+    case 64: return new Sequence(bytesU16(args[0]));
+    case 65: return new Sequence(bytesU32(args[0]));
+    case 66: return new Sequence(bytesI32(args[0]));
+    case 67: return new Sequence(bytesF64(args[0]));
+    case 68: return new Sequence([...Buffer.from(String(args[0]), 'utf8')]);
+    case 69: return new Sequence([...Buffer.from(String(args[0]), 'hex')]);
     case 70: return crypto.createHash('sha256').update(String(args[0])).digest('hex');
     default: throw new Error(`Test RBC host does not implement builtin ${id}`);
   }
@@ -119,15 +153,15 @@ function runCompilerArtifact(bytecode, source, { budget = 300_000_000, profileFu
   let steps = 0;
 
   const pop = () => {
-    assert.ok(stack.length > 0, `stack underflow at instruction ${ip}`);
+    if (!stack.length) assert.fail(`stack underflow at instruction ${ip}`);
     return stack.pop();
   };
 
   while (true) {
-    assert.ok(++steps <= budget, `RBC execution exceeded ${budget} instructions`);
+    if (++steps > budget) assert.fail(`RBC execution exceeded ${budget} instructions`);
     if (functionSteps) functionSteps[profileLayout.owners[ip]] += 1;
     const ins = program.instructions[ip];
-    assert.ok(ins, `instruction pointer escaped at ${ip}`);
+    if (!ins) assert.fail(`instruction pointer escaped at ${ip}`);
     ip += 1;
     switch (ins.op) {
       case 0: break;
@@ -168,7 +202,7 @@ function runCompilerArtifact(bytecode, source, { budget = 300_000_000, profileFu
             .filter(item => item.steps > 0)
             .sort((left, right) => right.steps - left.steps)
           : null;
-        return { output: Buffer.from(state.get('compiler.output')), state, steps, functionProfile };
+        return { output: Buffer.from(state.get('compiler.output').toArray()), state, steps, functionProfile };
       }
       case 32: stack.push(locals[ins.a]); break;
       case 33: {
@@ -261,7 +295,6 @@ test('general RCL compiler reaches a byte-identical C1/C2 fixed point after one 
 });
 
 test('general RCL compiler reaches a byte-identical C1/C2 fixed point through native rclc', { timeout: 420_000 }, t => {
-  const jsFunctionProfile = getFixedPointEvidence().first.functionProfile;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-general-native-fixedpoint-'));
   try {
     const sourcePath = path.join(directory, 'compiler.rcl');
@@ -325,7 +358,6 @@ test('general RCL compiler reaches a byte-identical C1/C2 fixed point through na
       minimumInstructionHeadroom: MINIMUM_NATIVE_INSTRUCTION_HEADROOM,
       firstInstructionHeadroom: first.instructionBudget - first.executedInstructions,
       secondInstructionHeadroom: second.instructionBudget - second.executedInstructions,
-      topFunctions: jsFunctionProfile.slice(0, 20),
     }));
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
