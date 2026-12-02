@@ -9,6 +9,7 @@ import { nativeLinuxArtifactBinding } from './native-linux-build-contract.mjs';
 import { ensureNativeCompilerOutputIsSeparate, validateNativeCompilerArtifact } from './native-vm.mjs';
 import { compileSourceFileSelfHosted } from './selfhost-compiler.mjs';
 import { verifyNativeSemanticStateRoot } from './semantic-state-root.mjs';
+import { decodeUtf8 } from './utf8-file.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const ALGORITHM = 'rcl.semantic-state-root.v2';
@@ -26,18 +27,20 @@ function nativeErrorPayload(output) {
 }
 function invoke(command, args, options = {}) {
   const started = performance.now();
-  const result = spawnSync(command, args, { encoding: 'utf8', timeout: options.timeout ?? 30_000,
+  const result = spawnSync(command, args, { timeout: options.timeout ?? 30_000,
     maxBuffer: 64 * 1024 * 1024, windowsHide: true, ...options });
   if (result.error || result.status !== 0) {
-    const error = new Error(`RCL_PORTABLE_TARGET_COMMAND_FAILED:${result.stderr || result.stdout || result.error?.message}`);
-    const payload = nativeErrorPayload(result.stderr) ?? nativeErrorPayload(result.stdout);
+    const stdout = result.stdout?.toString('utf8') ?? '';
+    const stderr = result.stderr?.toString('utf8') ?? '';
+    const error = new Error(`RCL_PORTABLE_TARGET_COMMAND_FAILED:${stderr || stdout || result.error?.message}`);
+    const payload = nativeErrorPayload(stderr) ?? nativeErrorPayload(stdout);
     if (payload) error.nativeError = payload;
     error.exitCode = result.status; throw error;
   }
   return { stdout: result.stdout, elapsedMs: performance.now() - started };
 }
-function decode(text, expectedSourceRoot) {
-  const payload = JSON.parse(text);
+function decode(stdoutBytes, expectedSourceRoot) {
+  const payload = JSON.parse(decodeUtf8(stdoutBytes, 'RCL_PORTABLE_VM_OUTPUT_UTF8_INVALID'));
   if (payload.status !== 'ok') {
     const error = new Error('RCL_PORTABLE_VM_REJECTED:' + payload.code);
     error.nativeError = payload;
@@ -93,10 +96,10 @@ export function createPortableNativeTarget(environment, options = {}) {
     const run = (command, args, extra = {}) => useWsl
       ? invoke('wsl.exe', ['-d', distro, '--', 'env', 'RCL_SEMANTIC_STATE_ROOT_ALGORITHM=' + ALGORITHM, command, ...args], extra)
       : invoke(command, args, { ...extra, env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: ALGORITHM } });
-    const identity = run('uname', ['-s', '-r', '-m']).stdout.trim();
+    const identity = run('uname', ['-s', '-r', '-m']).stdout.toString('utf8').trim();
     if (!/^Linux /u.test(identity) || !identity.endsWith(' x86_64')) throw new Error('RCL_LINUX_TARGET_IDENTITY_MISMATCH');
     for (const file of [binary, nativeCompiler, compilerArtifact]) {
-      if (run('sha256sum', [toTarget(file)]).stdout.slice(0, 64) !== sha(fs.readFileSync(file))) throw new Error('RCL_LINUX_TARGET_BINARY_DRIFT');
+      if (run('sha256sum', [toTarget(file)]).stdout.toString('utf8', 0, 64) !== sha(fs.readFileSync(file))) throw new Error('RCL_LINUX_TARGET_BINARY_DRIFT');
     }
     const binaryBinding = binding(binary), compilerBindingRecord = binding(nativeCompiler);
     let nativeSourceRoot;
@@ -113,7 +116,7 @@ export function createPortableNativeTarget(environment, options = {}) {
     }
     return {
       environment, binding: { execution: useWsl ? 'Linux WSL2 native C process' : 'Linux native C process', os: 'Linux', arch: 'x86_64', identity,
-        distribution: run('cat', ['/etc/os-release']).stdout.trim(), compilerLocation: 'Linux target executing RCL compiler RBC',
+        distribution: run('cat', ['/etc/os-release']).stdout.toString('utf8').trim(), compilerLocation: 'Linux target executing RCL compiler RBC',
         binary: binaryBinding, compilerBinary: compilerBindingRecord, compilerArtifact: compilerBinding,
         ...(nativeSourceRoot ? { nativeSourceRoot } : {}) },
       compile(source, output) {
@@ -142,13 +145,14 @@ export function createPortableNativeTarget(environment, options = {}) {
     const serial = options.serial ?? process.env.RCL_ANDROID_SERIAL ?? 'emulator-5554';
     if (!/^[A-Za-z0-9_.:-]{1,100}$/u.test(serial)) throw new Error('RCL_ANDROID_SERIAL_INVALID');
     const run = args => invoke(adb, ['-s', serial, ...args]);
-    if (run(['get-state']).stdout.trim() !== 'device') throw new Error('RCL_ANDROID_DEVICE_UNAVAILABLE');
-    const abi = run(['shell', 'getprop', 'ro.product.cpu.abi']).stdout.trim();
-    const arch = run(['shell', 'uname', '-m']).stdout.trim();
+    if (run(['get-state']).stdout.toString('utf8').trim() !== 'device') throw new Error('RCL_ANDROID_DEVICE_UNAVAILABLE');
+    const abi = run(['shell', 'getprop', 'ro.product.cpu.abi']).stdout.toString('utf8').trim();
+    const arch = run(['shell', 'uname', '-m']).stdout.toString('utf8').trim();
     if (abi !== 'x86_64' || arch !== 'x86_64') throw new Error('RCL_ANDROID_X86_64_REQUIRED');
     const binary = path.join(ROOT, 'native/linux/rclvm'), nativeCompiler = path.join(ROOT, 'native/linux/rclc');
     const bindingRecord = { execution: 'Android native Linux ABI C process via ADB', os: 'Android', arch, abi,
-      apiLevel: run(['shell', 'getprop', 'ro.build.version.sdk']).stdout.trim(), emulator: run(['shell', 'getprop', 'ro.kernel.qemu']).stdout.trim() === '1',
+      apiLevel: run(['shell', 'getprop', 'ro.build.version.sdk']).stdout.toString('utf8').trim(),
+      emulator: run(['shell', 'getprop', 'ro.kernel.qemu']).stdout.toString('utf8').trim() === '1',
       deviceSerial: serial, physicalDeviceClaimed: false, mobileUiClaimed: false, compilerLocation: 'Android target executing RCL compiler RBC',
       binary: binding(binary), compilerBinary: binding(nativeCompiler), compilerArtifact: compilerBinding };
     const root = '/data/local/tmp/rcl-k400-' + randomUUID();
@@ -169,7 +173,7 @@ export function createPortableNativeTarget(environment, options = {}) {
     catch (error) { removeDirectory(); throw error; }
     const remoteVm = remote('rclvm'), remoteCompiler = remote('rclc'), remoteArtifact = remote('compiler.rbc');
     const push = (local, target) => run(['push', local, target]);
-    const remoteDigest = target => run(['shell', 'sha256sum', target]).stdout.slice(0, 64);
+    const remoteDigest = target => run(['shell', 'sha256sum', target]).stdout.toString('utf8', 0, 64);
     const pushInput = (local, target, digest) => {
       push(local, target);
       if (remoteDigest(target) !== digest) throw new Error('RCL_ANDROID_ARTIFACT_UPLOAD_MISMATCH');
@@ -206,7 +210,8 @@ export function createPortableNativeTarget(environment, options = {}) {
           const sourceBytes = fs.readFileSync(source);
           fs.writeFileSync(localSource, sourceBytes);
           pushInput(localSource, remoteSource, sha(sourceBytes));
-          const receipt = JSON.parse(run(['shell', remoteCompiler, remoteArtifact, remoteSource, remoteOutput]).stdout);
+          const compilation = run(['shell', remoteCompiler, remoteArtifact, remoteSource, remoteOutput]);
+          const receipt = JSON.parse(decodeUtf8(compilation.stdout, 'RCL_ANDROID_COMPILER_RECEIPT_INVALID'));
           if (receipt?.status !== 'ok' || receipt.output !== remoteOutput || !Number.isSafeInteger(receipt.bytes) || receipt.bytes <= 0) {
             throw new Error('RCL_ANDROID_COMPILER_RECEIPT_INVALID');
           }

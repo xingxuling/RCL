@@ -121,9 +121,16 @@ else if (command === 'pull') {
   else if (subcommand === 'env') {
     const [algorithm, executable, input] = operands;
     const child = spawnSync(remotePath(executable), [remotePath(input)], {
-      encoding: 'utf8', env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: algorithm.split('=')[1] },
+      env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: algorithm.split('=')[1] },
     });
-    process.stdout.write(child.stdout);
+    let stdout = child.stdout;
+    if (mode === 'invalid-vm-utf8') {
+      const replacement = Buffer.from([0xEF, 0xBF, 0xBD]);
+      const offset = stdout.indexOf(replacement);
+      if (offset < 0) process.exit(4);
+      stdout = Buffer.concat([stdout.subarray(0, offset), Buffer.from([0x80]), stdout.subarray(offset + replacement.length)]);
+    }
+    process.stdout.write(stdout);
     process.stderr.write(child.stderr);
     process.exitCode = child.status;
   }
@@ -166,6 +173,13 @@ else if (command === 'pull') {
     const executed = target.execute(outputPath, compileReality(source).programRoot);
     assert.equal(executed.result.state.value, 19);
     assert.deepEqual(fs.readFileSync(outputPath), fs.readFileSync(alternate));
+    const unicodeSource = 'reality Encoded { facet value : Text = "\uFFFD" }';
+    const unicodeRoot = compileReality(unicodeSource).programRoot;
+    fs.writeFileSync(outputPath, compileRealityToBytecode(unicodeSource));
+    fs.writeFileSync(mode, 'complete');
+    assert.equal(target.execute(outputPath, unicodeRoot).result.state.value, '\uFFFD');
+    fs.writeFileSync(mode, 'invalid-vm-utf8');
+    assert.throws(() => target.execute(outputPath, unicodeRoot), { code: 'RCL_PORTABLE_VM_OUTPUT_UTF8_INVALID' });
     const [workspace] = fs.readdirSync(remote);
     assert.deepEqual(fs.readdirSync(path.join(remote, workspace)).sort(), ['compiler.rbc', 'rclc', 'rclvm']);
   } finally { target.dispose(); }
