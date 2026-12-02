@@ -35,10 +35,11 @@ export function projectGameFrame(state){
 
 /** Native RCL program hooks in an RCL-owned fixed-step game scene. */
 export async function createPortableGameTarget(){
+  const native = createPortableNativeTarget('windows');
   const source=fs.readFileSync(path.join(ROOT,SOURCE),'utf8'),sourceHash=sha(source);
   let compiled=cache.get(sourceHash);if(!compiled){compiled=compileRealitySessionNative(source);cache.set(sourceHash,compiled);}
   let controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode});
-  const native=createPortableNativeTarget('windows'),initial=controller.snapshot(),ledger=[];
+  const initial=controller.snapshot(),ledger=[];
   let busy=false,closed=false;
   if(!initial.native.sourceBound){await controller.close();native.dispose();throw failure('RCL_GAME_CONTROLLER_UNBOUND');}
   async function invoke(command){

@@ -12,9 +12,10 @@ const sources={'simulation-runtime':'examples/runtime-hosts/simulation-clock.rcl
 /** Reuse RCL-owned persistent native sessions to own clock advancement and job admission. */
 export async function createPhaseContextTarget(environment){
   const sourcePath=sources[environment];if(!sourcePath)throw new Error('RCL_PHASE_CONTEXT_UNKNOWN:'+environment);
+  const native = createPortableNativeTarget('windows');
   const source=fs.readFileSync(path.join(ROOT,sourcePath),'utf8'),sourceHash=sha(source),key=environment+':'+sourceHash;
   let compiled=cache.get(key);if(!compiled){compiled=compileRealitySessionNative(source);cache.set(key,compiled);}
-  const controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode}),native=createPortableNativeTarget('windows');
+  const controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode});
   const initial=controller.snapshot(),programRoot=compileReality(source).programRoot;
   if(!initial.native.sourceBound||!initial.native.stateRootsIndependentlyVerified){await controller.close();throw new Error('RCL_PHASE_CONTROLLER_SOURCE_BINDING');}
   let executions=0,pending=Promise.resolve();const ledger=[];

@@ -15,10 +15,11 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 /** Real monotonic timers and native child processes, with RCL-owned soft deadlines. */
 export async function createPortableRealtimeTarget(){
+  const native = createPortableNativeTarget('windows');
   const source=fs.readFileSync(path.join(ROOT,SOURCE),'utf8'),sourceHash=sha(source);
   let compiled=cache.get(sourceHash);if(!compiled){compiled=compileRealitySessionNative(source);cache.set(sourceHash,compiled);}
   let controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode});
-  const initial=controller.snapshot(),native=createPortableNativeTarget('windows'),binary=path.join(ROOT,'native/rclvm.exe');
+  const initial=controller.snapshot(),binary=path.join(ROOT,'native/rclvm.exe');
   if(!initial.native.sourceBound){await controller.close();throw error('RCL_REALTIME_CONTROLLER_UNBOUND');}
   let busy=false,disposed=false,sequence=0,currentStop=null,activeCancel=null;const ledger=[];
   async function invoke(command){

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createPortableNativeTarget } from '../src/index.mjs';
 import { compileReality } from '../src/compiler.mjs';
 import { compileRealityToBytecode } from '../src/bytecode.mjs';
@@ -24,3 +25,21 @@ test('portable WASI API compiles with the RCL compiler and rejects another progr
     assert.throws(() => target.execute(artifact, '0'.repeat(64)), /SOURCE_ROOT_MISMATCH/u);
   } finally { target.dispose(); fs.rmSync(directory, { recursive: true, force: true }); }
 });
+
+for (const [name, call] of [
+  ['game', 'createPortableGameTarget()'],
+  ['realtime', 'createPortableRealtimeTarget()'],
+  ['phase', 'createPhaseContextTarget("simulation-runtime")'],
+]) {
+  test(`${name} preflight rejects an unsupported host without leaving a session process`, { skip: process.platform === 'win32' }, () => {
+    const sdk = new URL('../src/index.mjs', import.meta.url).href;
+    const script = `
+      import assert from 'node:assert/strict';
+      import { createPortableGameTarget, createPortableRealtimeTarget, createPhaseContextTarget } from ${JSON.stringify(sdk)};
+      await assert.rejects(() => ${call}, /RCL_WINDOWS_COMPILER_HOST_REQUIRED/u);
+    `;
+    const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], { encoding: 'utf8', timeout: 5000 });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+  });
+}
