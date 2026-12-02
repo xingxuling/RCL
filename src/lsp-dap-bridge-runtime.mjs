@@ -683,24 +683,32 @@ function breakpointRowsFromSession(session) {
   const configured = session?.config?.breakpoints ?? [];
   const hits = new Map();
   for (const frame of session.frames) {
-    for (const hit of frame.breakHits ?? []) hits.set(hit.id ?? hit.breakpointId ?? JSON.stringify(hit), hit);
+    for (const hit of frame.breakHits ?? []) {
+      const id = hit.id ?? hit.breakpointId;
+      if (id == null) continue;
+      const entries = hits.get(id) ?? [];
+      entries.push({ frame, source: hit.source, condition: stableJson(hit.condition ?? null) });
+      hits.set(id, entries);
+    }
   }
   return configured.map((bp, index) => {
     const enabled = bp.enabled === undefined || Boolean(bp.enabled);
-    const hit = enabled ? hits.get(bp.id) : undefined;
-    const binding = enabled ? hit ?? session.frames.find(frame => matchBreakpointShape(bp, frame)) : undefined;
+    const condition = stableJson(bp.condition ?? null);
+    const hit = enabled ? hits.get(bp.id)?.findLast(entry => entry.condition === condition && matchBreakpointShape(bp, entry.frame)) : undefined;
+    const binding = enabled ? hit?.frame ?? session.frames.find(frame => matchBreakpointShape(bp, frame)) : undefined;
     let message = 'breakpoint disabled in serialized debug session';
     if (hit) message = 'breakpoint hit in serialized debug session';
     else if (binding) message = 'breakpoint resolved in serialized debug session';
     else if (enabled) message = 'breakpoint location unavailable in serialized debug session';
     const requested = bp.location ?? bp;
-    const line = binding?.source?.line ?? requested.line;
-    const column = binding?.source?.column ?? requested.column;
+    const source = hit?.source ?? binding?.source;
+    const line = source?.line ?? requested.line;
+    const column = source?.column ?? requested.column;
     return {
       id: index + 1,
       verified: Boolean(binding),
       message,
-      source: binding?.source ? dapSourceFromFrame(binding) : null,
+      source: source ? dapSourceFromFrame({ source }) : null,
       ...(line == null ? {} : { line: Number(line) }),
       ...(column == null ? {} : { column: Number(column) }),
       data: {

@@ -305,6 +305,25 @@ test('DAP verifies trace-bound breakpoints and preserves the distinction between
   assert.deepEqual(bridge.messages.find(message => message.command === 'setBreakpoints').body.breakpoints, bridge.breakpoints);
 });
 
+test('DAP associates shared breakpoint IDs with the recorded selector and condition', () => {
+  const debugConfig = { breakpoints: [
+    { id: 'shared', facet: 'value' },
+    { id: 'shared', facet: 'missing' },
+    { id: 'shared', facet: 'value', condition: { op: 'event-kind-equals', eventKind: 'never-occurs' } },
+  ] };
+  const source = 'reality SharedId {\n facet value : Number = 5\n}';
+  const built = runDebugSession({ source, sourceFile: 'SharedId.rcl', typeModuleSources: {}, debugConfig });
+  assert.equal(built.ok, true);
+  const [hit, missing, conditional] = buildDapBridge(built.session).breakpoints;
+  assert.equal(hit.verified, true);
+  assert.match(hit.message, /breakpoint hit/u);
+  assert.equal(missing.verified, false);
+  assert.equal(missing.source, null);
+  assert.equal(conditional.verified, true);
+  assert.equal(conditional.line, 2);
+  assert.match(conditional.message, /breakpoint resolved/u);
+});
+
 test('DAP verifies the supplied protocol document and its debug session binding', t => {
   const first = runDebugSession({ source: 'reality First { facet value : Number = 1 }', typeModuleSources: {} });
   const second = runDebugSession({ source: 'reality Second { facet value : Number = 2 }', typeModuleSources: {} });
