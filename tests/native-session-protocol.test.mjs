@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { compileReality } from '../src/compiler.mjs';
 import { compileRealitySessionBytecode } from '../src/bytecode.mjs';
@@ -19,6 +20,53 @@ const daemon = defaultNativeExecutablePath(ROOT, 'rclvmd');
 const text = value => { const bytes = Buffer.from(value), size = Buffer.alloc(4); size.writeUInt32LE(bytes.length); return Buffer.concat([size, bytes]); };
 const numberInput = (name, value) => { const bytes = Buffer.alloc(8); bytes.writeDoubleLE(value); return Buffer.concat([text(name), Buffer.from([1]), bytes]); };
 const frame = fields => { const header = Buffer.alloc(8); header.write('RCI1'); header.writeUInt32LE(fields.length, 4); return Buffer.concat([header, ...fields]); };
+
+test('native session frames preserve split UTF-8 and reject malformed reply bytes before updating the snapshot', async t => {
+  const replacement = Buffer.from('�');
+  let action;
+  let altered = false;
+  let session;
+  const spawn = childProcess.spawn;
+  t.mock.method(childProcess, 'spawn', function (command, args, options) {
+    const child = spawn.call(this, command, args, options);
+    if (command !== daemon) return child;
+    const push = child.stdout.push;
+    child.stdout.push = function (chunk, encoding) {
+      const offset = action && !altered && Buffer.isBuffer(chunk) ? chunk.indexOf(replacement) : -1;
+      if (offset === -1) return push.call(this, chunk, encoding);
+      altered = true;
+      if (action === 'split') {
+        push.call(this, chunk.subarray(0, offset + 1), encoding);
+        return push.call(this, chunk.subarray(offset + 1), encoding);
+      }
+      const malformed = Buffer.concat([chunk.subarray(0, offset), Buffer.from([0x80]), chunk.subarray(offset + replacement.length)]);
+      return push.call(this, malformed, encoding);
+    };
+    return child;
+  });
+  syncBuiltinESMExports();
+  const increment = { rule: 'increment', inputs: { 'event.delta': 1, 'event.label': '�' } };
+  try {
+    session = await createNativeRealitySession(source);
+    action = 'split';
+    await session.invoke(increment);
+    assert.equal(altered, true);
+    const accepted = session.snapshot();
+    assert.equal(accepted.state['counter.lastLabel'], '�');
+
+    action = 'malformed';
+    altered = false;
+    await assert.rejects(() => session.invoke(increment), { code: 'RCL_SESSION_NATIVE_OUTPUT_INVALID' });
+    assert.equal(altered, true);
+    assert.equal(session.snapshot().stateRoot, accepted.stateRoot);
+    assert.deepEqual(session.snapshot().state, accepted.state);
+    await assert.rejects(() => session.invoke(increment), { code: 'RCL_SESSION_NATIVE_CLOSED' });
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    await session?.close();
+  }
+});
 
 test('the C VM itself rejects undeclared, duplicate and nonfinite input batches atomically', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-protocol-'));
