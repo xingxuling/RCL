@@ -86,6 +86,24 @@ test('P4.3 LSP Index emits diagnostic-only reports for invalid source', () => {
   assert.ok(diagnosticReport.result.some(item => item.code === 'RCL_TYPE_REFERENCE_MISSING'));
 });
 
+test('LSP keeps the same document URI across invalid and repaired inline source', () => {
+  const named = path.join(PACKAGE_ROOT, 'editor document.rcl');
+  for (const [sourceFile, uri] of [[undefined, 'rcl://memory/debug-replay.rcl'], [named, pathToFileURL(named).href]]) {
+    const options = { sourceFile, typeModuleSources: {} };
+    const broken = buildLspIndex({ source: 'reality Editor { facet value : Number = 1', ...options });
+    const repaired = buildLspIndex({ source: 'reality Editor { facet value : Number = 1 }', ...options });
+    assert.equal(broken.ok, false);
+    assert.equal(repaired.ok, true);
+    assert.equal(broken.lspIndex.document.uri, uri);
+    assert.equal(broken.lspIndex.diagnostics[0].data.uri, uri);
+    assert.equal(repaired.lspIndex.document.uri, uri);
+    assert.equal(repaired.lspIndex.definitionIndex.value.uri, uri);
+  }
+  const demo = buildLspIndex();
+  assert.equal(demo.ok, true);
+  assert.equal(demo.lspIndex.document.uri, pathToFileURL(path.join(PACKAGE_ROOT, 'examples/debug-replay/src/app.rcl')).href);
+});
+
 test('LSP syntax diagnostics use the raw source range, including UTF-16 and EOF', () => {
   const prefix = 'reality Bad {\r\n  facet label : Text = "🦊" ';
   const start = { line: 1, character: prefix.split('\n').at(-1).length };

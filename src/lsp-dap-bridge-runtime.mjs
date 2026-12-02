@@ -254,8 +254,7 @@ function keywordCompletionItems() {
     .map((label, index) => ({ label, kind: 14, sortText: `0-${String(index).padStart(2, '0')}` }));
 }
 
-function buildLspPayloadFromRuntime(sourceMapRuntime, { sourceText = '', sourcePath = null, sourceFile = null } = {}) {
-  const uri = sourceUri(sourcePath, sourceFile ?? sourceMapRuntime.sourceFile);
+function buildLspPayloadFromRuntime(sourceMapRuntime, sourceText, uri) {
   const facets = Object.values(sourceMapRuntime.facets ?? {}).sort((a, b) => a.path.localeCompare(b.path));
   const sourceOccurrences = sourceText ? buildFacetOccurrences(sourceText, facets, uri) : { declarations: {}, occurrences: [] };
   const documentSymbols = facets.map(facet => {
@@ -367,17 +366,18 @@ export function buildLspIndex(sourceOrOptions = {}, options = {}) {
   const normalized = normalizeSourceInput(sourceOrOptions, options);
   const sourcePath = normalized.sourcePath ?? null;
   const source = normalized.source ?? readText(sourcePath, DEFAULT_DEBUG_REPLAY_SOURCE);
+  const sourceFile = normalized.sourceFile ?? sourcePath ?? (normalized.source == null ? 'examples/debug-replay/src/app.rcl' : null);
+  const uri = sourceUri(sourcePath, sourceFile);
   const typePath = normalized.typeModuleSources == null ? normalized.typePath : null;
   const typeModuleSources = normalized.typeModuleSources ?? (typePath ? readTypeSources(typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
   const runtimeResult = buildSourceMapRuntime({
     source,
     sourcePath,
-    sourceFile: normalized.sourceFile ?? sourcePath ?? 'examples/debug-replay/src/app.rcl',
+    sourceFile,
     typeModuleSources,
     typePath: normalized.typePath,
     lockRoot: normalized.lockRoot,
   });
-  const uri = sourceUri(sourcePath, normalized.sourceFile ?? sourcePath);
   if (!runtimeResult.ok) {
     const typeDirectory = typePath && (fs.statSync(typePath).isDirectory() ? typePath : path.dirname(typePath));
     const index = {
@@ -425,7 +425,7 @@ export function buildLspIndex(sourceOrOptions = {}, options = {}) {
     index.indexRoot = sha256(index);
     return { ok: false, diagnostics: runtimeResult.diagnostics ?? [], lspIndex: index };
   }
-  return { ok: true, diagnostics: [], sourceMapRuntime: runtimeResult.sourceMapRuntime, lspIndex: buildLspPayloadFromRuntime(runtimeResult.sourceMapRuntime, { sourceText: source, sourcePath, sourceFile: normalized.sourceFile }) };
+  return { ok: true, diagnostics: [], sourceMapRuntime: runtimeResult.sourceMapRuntime, lspIndex: buildLspPayloadFromRuntime(runtimeResult.sourceMapRuntime, source, uri) };
 }
 
 function findSymbol(index, query = {}) {
