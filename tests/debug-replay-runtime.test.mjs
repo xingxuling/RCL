@@ -165,6 +165,42 @@ test('P4 trace-run and replay-trace CLI write verifiable JSON reports', () => {
   const replayPayload = JSON.parse(replay.stdout);
   assert.equal(replayPayload.deterministicReplay, true);
   assert.equal(fs.existsSync(path.join(replayDir, 'replay-report.json')), true);
+
+  const tampered = JSON.parse(fs.readFileSync(path.join(out, 'trace.json'), 'utf8'));
+  tampered.traceRoot = '0'.repeat(64);
+  const tamperedFile = path.join(out, 'tampered-trace.json');
+  fs.writeFileSync(tamperedFile, JSON.stringify(tampered));
+  const rejected = spawnSync(process.execPath, [path.join(PACKAGE_ROOT, 'src', 'cli.mjs'), 'replay-trace', tamperedFile, replayDir], { encoding: 'utf8' });
+  assert.equal(rejected.status, 1, rejected.stderr);
+  const rejectedReport = JSON.parse(rejected.stdout);
+  assert.equal(rejectedReport.deterministicReplay, false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(replayDir, 'replay-report.json'), 'utf8')), rejectedReport);
+});
+
+test('debugging commands return failure for semantic diagnostics without creating output directories', (t) => {
+  const root = tmpdir('trace-semantic-error');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const sourcePath = path.join(root, 'app.rcl');
+  const typePath = path.join(root, 'core.rcltype');
+  const temp = path.join(root, 'temp');
+  const output = path.join(root, 'reports');
+  fs.mkdirSync(temp);
+  fs.writeFileSync(sourcePath, 'reality Broken { facet value : core.Missing = 1 }\n');
+  fs.writeFileSync(typePath, 'module core\nexport alias Present = Text\n');
+  const cli = path.join(PACKAGE_ROOT, 'src', 'cli.mjs');
+  const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp };
+
+  for (const command of ['trace-run', 'debug-session-run']) {
+    for (const outputArgs of [[], [output]]) {
+      const failure = spawnSync(process.execPath, [cli, command, sourcePath, typePath, ...outputArgs], { encoding: 'utf8', env });
+      assert.equal(failure.status, 1, failure.stderr);
+      const report = JSON.parse(failure.stdout);
+      assert.equal(report.ok, false);
+      assert.ok(report.diagnostics.some(item => item.code === 'RCL_TYPE_REFERENCE_MISSING'));
+      assert.equal(fs.existsSync(output), false);
+      assert.deepEqual(fs.readdirSync(temp), []);
+    }
+  }
 });
 
 test('debugging from files rejects malformed UTF-8 before tracing or writing reports', (t) => {

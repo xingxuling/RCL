@@ -626,13 +626,19 @@ try {
   } else if (command === 'debug-map-demo') {
     console.log(JSON.stringify(runDebugMapDemo(), null, 2));
   } else if (command === 'trace-run') {
-    console.log(JSON.stringify(writeTraceRunReports(file, output, third, { watchpointsPath: fourth }), null, 2));
+    const report = writeTraceRunReports(file, output, third, { watchpointsPath: fourth });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'replay-trace') {
-    console.log(JSON.stringify(replayTrace(file, { outputDir: output }), null, 2));
+    const report = replayTrace(file, { outputDir: output });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.deterministicReplay ? 0 : 1;
   } else if (command === 'debug-session-demo') {
     console.log(JSON.stringify(runDebugSessionDemo(), null, 2));
   } else if (command === 'debug-session-run') {
-    console.log(JSON.stringify(writeDebugSessionReports(file, output, third, { debugConfigPath: fourth }), null, 2));
+    const report = writeDebugSessionReports(file, output, third, { debugConfigPath: fourth });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'debug-step') {
     console.log(JSON.stringify(stepDebugSessionFromFiles(file, output ?? 'next', third), null, 2));
   } else if (command === 'profiler-demo') {

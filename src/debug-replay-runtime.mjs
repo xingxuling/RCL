@@ -749,10 +749,11 @@ export function buildDebugReport({ sourceMapRuntime, trace, replay, typedGc, nat
   return report;
 }
 
-export function writeTraceRunReports(sourcePath, typePath, outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-trace-run-')), options = {}) {
+export function writeTraceRunReports(sourcePath, typePath, outputDir, options = {}) {
   const watchpoints = options.watchpoints ?? (options.watchpointsPath ? readUtf8JsonFile(options.watchpointsPath) : []);
   const result = runExecutionTrace({ sourcePath, typePath, watchpoints, nativeRuntime: options.nativeRuntime ?? {} });
   if (!result.ok) return result;
+  if (outputDir === undefined) outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-trace-run-'));
   fs.mkdirSync(outputDir, { recursive: true });
   const paths = {
     sourceMapPath: path.join(outputDir, 'source-map-runtime.json'),

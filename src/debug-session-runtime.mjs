@@ -497,10 +497,11 @@ export function runDebugSession(input = {}, options = {}) {
   };
 }
 
-export function writeDebugSessionReports(sourcePath, typePath, outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-debug-session-')), options = {}) {
+export function writeDebugSessionReports(sourcePath, typePath, outputDir, options = {}) {
   const debugConfig = normalizeDebugConfig(options.debugConfig ?? readJson(options.debugConfigPath, {}));
   const result = runDebugSession({ sourcePath, typePath, debugConfig }, { debugConfig, nativeRuntime: options.nativeRuntime ?? {} });
   if (!result.ok) return result;
+  if (outputDir === undefined) outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-debug-session-'));
   fs.mkdirSync(outputDir, { recursive: true });
   const paths = {
     tracePath: path.join(outputDir, 'trace.json'),
