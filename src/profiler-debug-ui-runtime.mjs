@@ -374,10 +374,11 @@ export function buildDebugUiProtocol({ trace, debugSession, profiler, replayBund
 export function runProfilerDebugUi(input = {}, options = {}) {
   const debugConfig = options.debugConfig ?? input.debugConfig ?? {};
   const result = runDebugSession({
-    source: input.source ?? DEFAULT_DEBUG_REPLAY_SOURCE,
+    source: input.source,
     sourcePath: input.sourcePath,
+    sourceFile: input.sourceFile,
     typePath: input.typePath,
-    typeModuleSources: input.typeModuleSources ?? DEFAULT_DEBUG_REPLAY_TYPE_MODULES,
+    typeModuleSources: input.typeModuleSources,
     debugConfig,
   }, { debugConfig, nativeRuntime: options.nativeRuntime ?? {} });
   if (!result.ok) return result;

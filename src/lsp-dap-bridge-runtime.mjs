@@ -366,17 +366,22 @@ function buildLspPayloadFromRuntime(sourceMapRuntime, sourceText, uri) {
 }
 
 export function buildLspIndex(sourceOrOptions = {}, options = {}) {
-  const normalized = normalizeSourceInput(sourceOrOptions, options);
+  return indexLspSource(normalizeSourceInput(sourceOrOptions, options)).result;
+}
+
+function indexLspSource(normalized) {
   const sourcePath = normalized.sourcePath ?? null;
   const sourceFile = normalized.sourceFile ?? sourcePath ?? (normalized.source == null ? 'examples/debug-replay/src/app.rcl' : null);
   const uri = sourceUri(sourcePath, sourceFile);
   const typePath = normalized.typeModuleSources == null ? normalized.typePath : null;
   let source;
+  let sourceInput;
   let runtimeResult;
   try {
     source = normalized.source ?? readText(sourcePath, DEFAULT_DEBUG_REPLAY_SOURCE);
     const typeModuleSources = normalized.typeModuleSources ?? (typePath ? readTypeSources(typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
-    runtimeResult = buildSourceMapRuntime({ source, sourcePath, sourceFile, typeModuleSources, lockRoot: normalized.lockRoot });
+    sourceInput = { source, sourcePath, sourceFile, typeModuleSources, typePath: normalized.typePath };
+    runtimeResult = buildSourceMapRuntime({ ...sourceInput, lockRoot: normalized.lockRoot });
   } catch (error) {
     if (error.code !== 'RCL_SOURCE_UTF8_INVALID') throw error;
     runtimeResult = { ok: false, diagnostics: [{ code: error.code, message: error.message, filePath: error.filePath }] };
@@ -428,9 +433,11 @@ export function buildLspIndex(sourceOrOptions = {}, options = {}) {
       boundary: 'LSP Index v0.41 diagnostic-only mode is emitted when compilation/source-map construction fails.',
     };
     index.indexRoot = sha256(index);
-    return { ok: false, diagnostics, lspIndex: index };
+    return { result: { ok: false, diagnostics, lspIndex: index } };
   }
-  return { ok: true, diagnostics: [], sourceMapRuntime: runtimeResult.sourceMapRuntime, lspIndex: buildLspPayloadFromRuntime(runtimeResult.sourceMapRuntime, source, uri) };
+  const { sourceMapRuntime } = runtimeResult;
+  const lspIndex = buildLspPayloadFromRuntime(sourceMapRuntime, source, uri);
+  return { sourceInput, result: { ok: true, diagnostics: [], sourceMapRuntime, lspIndex } };
 }
 
 function findSymbol(index, query = {}) {
@@ -758,21 +765,9 @@ export function buildDapBridge(sessionOrPath, options = {}) {
 
 export function buildIdeBridge(input = {}, options = {}) {
   const debugConfig = options.debugConfig ?? input.debugConfig ?? {};
-  const lspResult = buildLspIndex({
-    source: input.source,
-    sourcePath: input.sourcePath,
-    sourceFile: input.sourceFile,
-    typePath: input.typePath,
-    typeModuleSources: input.typeModuleSources,
-  });
+  const { sourceInput, result: lspResult } = indexLspSource(input);
   if (!lspResult.ok) return lspResult;
-  const profilerRun = runProfilerDebugUi({
-    source: input.source ?? DEFAULT_DEBUG_REPLAY_SOURCE,
-    sourcePath: input.sourcePath,
-    typePath: input.typePath,
-    typeModuleSources: input.typeModuleSources ?? DEFAULT_DEBUG_REPLAY_TYPE_MODULES,
-    debugConfig,
-  }, { debugConfig });
+  const profilerRun = runProfilerDebugUi(sourceInput, { debugConfig });
   if (!profilerRun.ok) return profilerRun;
   const dapBridge = buildDapBridge(profilerRun.session, { debugUiProtocol: profilerRun.debugUiProtocol });
   const report = {

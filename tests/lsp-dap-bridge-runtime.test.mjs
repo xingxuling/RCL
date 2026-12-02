@@ -228,6 +228,51 @@ test('P4.3 IDE Bridge links LSP, DAP, profiler, replay and debug UI roots', () =
   assert.equal(result.ideBridgeReport.capabilities.liveDapServer, false);
 });
 
+test('the IDE bridge indexes and runs the same captured source and type files', (t) => {
+  const root = tmpdir('ide-source-identity');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const sourcePath = path.join(root, 'app.rcl');
+  const typePath = path.join(root, 'core.rcltype');
+  fs.writeFileSync(sourcePath, 'reality FileBackedEditor { facet label : core.Name = "source" }');
+  fs.writeFileSync(typePath, 'module core\nexport alias Name = Text\n');
+  const expected = buildLspIndex({ sourcePath, typePath });
+  assert.equal(expected.ok, true);
+
+  const changed = new Map([
+    [sourcePath, 'reality Edited { facet other : Truth = true }'],
+    [typePath, 'module core\nexport alias Name = Number\n'],
+  ]);
+  const readFile = fs.readFileSync;
+  const read = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    const captured = readFile(file, ...args);
+    if (changed.has(file)) {
+      fs.writeFileSync(file, changed.get(file));
+      changed.delete(file);
+    }
+    return captured;
+  });
+  let result;
+  try {
+    result = buildIdeBridge({ sourcePath, typePath });
+  } finally {
+    read.mock.restore();
+  }
+  assert.equal(changed.size, 0);
+  assert.equal(result.ok, true);
+  const { programRoot, sourceMapRoot } = expected.lspIndex;
+  for (const report of [result.lspIndex, result.trace, result.session, result.dapBridge, result.ideBridgeReport]) {
+    assert.equal(report.program, 'FileBackedEditor');
+    assert.equal(report.programRoot, programRoot);
+  }
+  assert.equal(result.trace.sourceMapRoot, sourceMapRoot);
+  assert.equal(result.ideBridgeReport.sourceMapRoot, sourceMapRoot);
+  assert.equal(result.replayVerification.ok, true);
+  assert.equal(result.replayBundle.deterministicReplay, true);
+  const current = buildLspIndex({ sourcePath, typePath });
+  assert.equal(current.ok, true);
+  assert.notEqual(current.lspIndex.programRoot, programRoot);
+});
+
 test('P4.3 lsp-index and lsp-query CLI write verifiable JSON reports', () => {
   const out = tmpdir('lsp-index');
   const queryOut = tmpdir('lsp-query');

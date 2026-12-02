@@ -638,7 +638,9 @@ try {
   } else if (command === 'profiler-demo') {
     console.log(JSON.stringify(runProfilerDemo(), null, 2));
   } else if (command === 'profile-run') {
-    console.log(JSON.stringify(writeProfilerDebugUiReports(file, output, third, { debugConfigPath: fourth }), null, 2));
+    const report = writeProfilerDebugUiReports(file, output, third, { debugConfigPath: fourth });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'replay-bundle') {
     console.log(JSON.stringify(writeReplayInputBundle(file, output), null, 2));
   } else if (command === 'debug-ui-demo') {

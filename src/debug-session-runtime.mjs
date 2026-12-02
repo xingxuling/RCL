@@ -471,6 +471,7 @@ export function runDebugSession(input = {}, options = {}) {
   const traceInput = {
     source: input.source,
     sourcePath: input.sourcePath,
+    sourceFile: input.sourceFile,
     typePath: input.typePath,
     watchpoints: debugConfig.traceWatchpoints,
     nativeRuntime: input.nativeRuntime ?? options.nativeRuntime ?? {},

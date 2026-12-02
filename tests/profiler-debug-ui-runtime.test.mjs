@@ -127,6 +127,29 @@ test('P4.2 profile-run and debug-ui-protocol CLI write verifiable JSON reports',
   assert.equal(fs.existsSync(path.join(uiOut, 'debug-ui-protocol.json')), true);
 });
 
+test('profile-run profiles the source and type files supplied on the command line', (t) => {
+  const root = tmpdir('profile-file-input');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const sourcePath = path.join(root, 'app.rcl');
+  const typePath = path.join(root, 'core.rcltype');
+  const outputDir = path.join(root, 'reports');
+  const source = 'reality ProfiledFile { facet label : core.Name = "source" }';
+  fs.writeFileSync(sourcePath, source);
+  fs.writeFileSync(typePath, 'module core\nexport alias Name = Text\n');
+  const cli = path.join(PACKAGE_ROOT, 'src', 'cli.mjs');
+  const run = spawnSync(process.execPath, [cli, 'profile-run', sourcePath, typePath, outputDir], { encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.equal(report.ok, true);
+  assert.equal(report.program, 'ProfiledFile');
+
+  fs.writeFileSync(typePath, 'module core\nimport absent\n');
+  const failed = spawnSync(process.execPath, [cli, 'profile-run', sourcePath, typePath, path.join(root, 'failure')], { encoding: 'utf8' });
+  assert.equal(failed.status, 1, failed.stderr);
+  assert.equal(JSON.parse(failed.stdout).diagnostics[0].code, 'RCL_MODULE_MISSING');
+  assert.equal(fs.existsSync(path.join(root, 'failure')), false);
+});
+
 test('P4.2 replay-bundle CLI writes bundle and verification reports from a trace file', () => {
   const runOut = tmpdir('profile-run-for-bundle');
   const sourcePath = path.join(PACKAGE_ROOT, 'examples', 'debug-replay', 'src', 'app.rcl');

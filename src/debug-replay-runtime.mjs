@@ -463,9 +463,10 @@ function createTraceEmitter({ programRoot, lockRoot, watchpoints }) {
 }
 
 export class RCLExecutionTraceRuntime {
-  constructor({ source, sourcePath = null, typeModuleSources = null, typePath = null, watchpoints = [], nativeRuntime = {} } = {}) {
+  constructor({ source, sourcePath = null, sourceFile = sourcePath, typeModuleSources = null, typePath = null, watchpoints = [], nativeRuntime = {} } = {}) {
     this.source = source ?? (sourcePath ? readUtf8File(sourcePath) : DEFAULT_DEBUG_REPLAY_SOURCE);
     this.sourcePath = sourcePath;
+    this.sourceFile = sourceFile ?? sourcePath;
     this.typeModuleSources = typeModuleSources ?? (typePath ? readTypedModuleSourcesFromDir(typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
     this.watchpoints = watchpoints;
     this.nativeRuntime = nativeRuntime;
@@ -475,7 +476,7 @@ export class RCLExecutionTraceRuntime {
     const mapResult = buildSourceMapRuntime({
       source: this.source,
       sourcePath: this.sourcePath,
-      sourceFile: this.sourcePath,
+      sourceFile: this.sourceFile,
       typeModuleSources: this.typeModuleSources,
     });
     if (!mapResult.ok) return { ok: false, diagnostics: mapResult.diagnostics };
