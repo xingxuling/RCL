@@ -8,6 +8,7 @@ import {
   createProviderRuntimeV2,
   ProviderRuntimeV2Error,
 } from '../src/index.mjs';
+import { realityRoot } from '../src/canonical.mjs';
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -66,6 +67,30 @@ test('Provider Runtime v2 permits async calls only when provider offer and actor
   assert.equal(denied.code, 'RCL_PROVIDER_V2_AUTHORITY_DENIED');
   assert.ok(denied.diagnostics.some(item => item.code === 'RCL_PROVIDER_V2_CAPABILITY_DENIED'));
   assert.equal(runtime.getEventLog().length, 2);
+});
+
+test('Provider Runtime v2 preserves recorded receipts when returned nested values change', async () => {
+  const runtime = createProviderRuntimeV2({
+    policy: { subjects: { builder: ['memory.read@memory'] } },
+    providers: [{
+      id: 'memory',
+      capabilities: [{ capability: 'read', target: 'memory', modes: ['realize'] }],
+      invoke() { return { records: [{ value: 'original' }] }; },
+    }],
+  });
+  const request = { providerId: 'memory', capability: 'read', actor: 'builder' };
+  const succeeded = await runtime.safeInvoke(request);
+  const rejected = await runtime.safeInvoke({ ...request, actor: 'unlisted' });
+  assert.equal(succeeded.status, 'succeeded');
+  assert.equal(rejected.status, 'rejected');
+  const originalLog = structuredClone([succeeded, rejected]);
+
+  succeeded.output.records[0].value = 'edited';
+  rejected.diagnostics[0].actor = 'edited';
+
+  const eventLog = runtime.getEventLog();
+  assert.deepEqual(eventLog, originalLog);
+  for (const { root, ...receipt } of eventLog) assert.equal(root, realityRoot(receipt));
 });
 
 test('Provider Runtime v2 host adapter integrates with RCL host calls and records receipts', async () => {

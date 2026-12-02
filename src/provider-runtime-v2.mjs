@@ -351,7 +351,7 @@ export class ProviderRuntimeV2 {
         finishedAt,
         durationMs: Date.parse(finishedAt) - Date.parse(startedAt),
       });
-      this.eventLog.push(receipt);
+      this.eventLog.push(Object.freeze(clone(receipt)));
       return receipt;
     };
 
@@ -453,7 +453,7 @@ export class ProviderRuntimeV2 {
           finishedAt,
           durationMs: Date.parse(finishedAt) - Date.parse(startedAt),
         });
-        this.eventLog.push(receipt);
+        this.eventLog.push(Object.freeze(clone(receipt)));
         return receipt;
       }, signal), signal);
     } catch (error) {
