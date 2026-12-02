@@ -79,6 +79,17 @@ function verifyNativePayload(payload, options) {
 }
 
 function bindNativeExecutionAttestation(payload, materialization, programBytecodeSha256) {
+  let observedBinarySha256;
+  try { observedBinarySha256 = sha256File(materialization.vmPath); }
+  catch (error) {
+    throw new RCLNativeVMError({ code: 'RCL_NATIVE_VM_BINARY_CHANGED', message: 'Cannot verify the executable after native VM dispatch' },
+      { materialization, cause: error.code });
+  }
+  const expectedBinarySha256 = materialization.binarySha256 ?? materialization.build?.binarySha256;
+  if (observedBinarySha256 !== expectedBinarySha256) {
+    throw new RCLNativeVMError({ code: 'RCL_NATIVE_VM_BINARY_CHANGED', message: 'The native VM executable changed during dispatch' },
+      { materialization, observedBinarySha256 });
+  }
   const attestation = createNativeVmExecutionAttestation(materialization, payload, { programBytecodeSha256 });
   const verdict = verifyNativeVmExecutionAttestation(attestation, { expectedProgramBytecodeSha256: programBytecodeSha256 });
   if (!verdict.ok) {
@@ -90,7 +101,7 @@ function bindNativeExecutionAttestation(payload, materialization, programBytecod
   return { ...payload, nativeVmExecutionAttestation: attestation };
 }
 
-function hashBytecodeSnapshot(file) {
+function sha256File(file) {
   const hash = createHash('sha256');
   const bytes = Buffer.allocUnsafe(64 * 1024);
   const fd = fs.openSync(file, 'r');
@@ -127,7 +138,7 @@ function resolveRunnableNativeVm(options) {
 }
 
 export function runNativeBytecode(bytecodeOrPath, options = {}) {
-  const inMemory = bytecodeOrPath instanceof Uint8Array;
+  const inMemory = Buffer.isBuffer(bytecodeOrPath) || bytecodeOrPath instanceof Uint8Array;
   if (!inMemory && typeof bytecodeOrPath !== 'string') {
     throw new TypeError('runNativeBytecode expects a bytecode Buffer, Uint8Array, or path');
   }
@@ -147,7 +158,7 @@ export function runNativeBytecode(bytecodeOrPath, options = {}) {
         throw new RCLNativeVMError({ code: 'RCL_NATIVE_OPEN_FAILED', message: `Cannot open bytecode '${bytecodeOrPath}': ${error.message}` }, { inputPath: bytecodeOrPath });
       }
     }
-    const programBytecodeSha256 = hashBytecodeSnapshot(bytecodePath);
+    const programBytecodeSha256 = sha256File(bytecodePath);
     const materialization = resolveRunnableNativeVm(options);
     const result = spawnSync(materialization.vmPath, [bytecodePath], {
       env: {

@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { DEFAULT_NATIVE_VM_PATH, runNativeBytecode } from '../src/native-vm.mjs';
 import { assembleLiteralProgram } from '../src/bytecode.mjs';
 import { verifyNativeVmExecutionAttestation } from '../src/native-vm-execution-attestation.mjs';
@@ -44,6 +45,30 @@ test('different admitted bytecode yields different evidence even with the same s
     assert.equal(attestations[index].programBytecodeSha256, expectedProgramBytecodeSha256);
     assert.equal(verifyNativeVmExecutionAttestation(attestations[index], { expectedProgramBytecodeSha256 }).ok, true);
     assert.equal(verifyNativeVmExecutionAttestation(attestations[1 - index], { expectedProgramBytecodeSha256 }).ok, false);
+  }
+});
+
+test('a replaced executable cannot return a receipt bound to its old digest', { skip: process.platform === 'win32' }, t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-vm-replacement-'));
+  const vmPath = path.join(directory, 'rclvm');
+  const replacement = path.join(directory, 'replacement');
+  const bytecode = assembleLiteralProgram({ path: 'probe', value: 49 });
+  try {
+    fs.copyFileSync(DEFAULT_NATIVE_VM_PATH, vmPath);
+    fs.chmodSync(vmPath, 0o700);
+    fs.writeFileSync(replacement, '#!/bin/sh\nexec "$RCL_TEST_ORIGINAL_VM" "$@"\n', { mode: 0o700 });
+    const spawn = childProcess.spawnSync;
+    t.mock.method(childProcess, 'spawnSync', function (command, args, options) {
+      if (command === vmPath) fs.renameSync(replacement, vmPath);
+      return spawn.call(this, command, args, options);
+    });
+    syncBuiltinESMExports();
+    assert.throws(() => runNativeBytecode(bytecode, { vmPath, env: { RCL_TEST_ORIGINAL_VM: DEFAULT_NATIVE_VM_PATH } }), { code: 'RCL_NATIVE_VM_BINARY_CHANGED' });
+    assert.equal(fs.existsSync(replacement), false);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 });
 
