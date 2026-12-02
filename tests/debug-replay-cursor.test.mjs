@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as debug from '../src/debug-session-runtime.mjs';
 import { runExecutionTrace, replayTrace } from '../src/debug-replay-runtime.mjs';
-import { buildDapBridge } from '../src/lsp-dap-bridge-runtime.mjs';
+import { buildDapBridge, writeDapBridgeReports } from '../src/lsp-dap-bridge-runtime.mjs';
 
 const clone = value => structuredClone(value);
 const sorted = value => Array.isArray(value) ? value.map(sorted) : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, sorted(item)])) : value;
@@ -25,9 +25,17 @@ test('admission rejects altered event evidence before producing a step report', 
   assert.throws(() => debug.stepDebugSession(session, { trace: altered }), /RCL_DEBUG_TRACE_ROOT_MISMATCH/);
 });
 
-test('admission rejects altered session roots even for frame-only stepping', () => {
+test('admission rejects altered session roots in the frame-only debugger and DAP reports', t => {
   const altered = clone(session); altered.frames[0].eventKind = 'forged';
   assert.throws(() => debug.stepDebugSession(altered), /RCL_DEBUG_SESSION_ROOT_MISMATCH/);
+  assert.throws(() => buildDapBridge(altered), { code: 'RCL_DEBUG_SESSION_ROOT_MISMATCH' });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-dap-session-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const sessionPath = path.join(directory, 'session.json');
+  const reports = path.join(directory, 'reports');
+  fs.writeFileSync(sessionPath, JSON.stringify(altered));
+  assert.throws(() => writeDapBridgeReports(sessionPath, reports), { code: 'RCL_DEBUG_SESSION_ROOT_MISMATCH' });
+  assert.equal(fs.existsSync(reports), false);
 });
 
 test('admission binds re-rooted frames and variable windows to the actual trace', () => {

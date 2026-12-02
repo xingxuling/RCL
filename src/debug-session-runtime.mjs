@@ -365,10 +365,16 @@ export function stepDebugSession(sessionOrPath, options = {}) {
   return stepAdmittedDebugSession(session, trace, options);
 }
 
-function admitDebugSession(session, trace, options = {}) {
+export function verifyDebugSessionDocument(session) {
   requireDebugEvidence(session?.format === RCL_DEBUG_SESSION_FORMAT && Array.isArray(session.frames), 'RCL_DEBUG_SESSION_INVALID');
   const { sessionRoot, ...core } = session;
   requireDebugEvidence(sessionRoot === sha256(core), 'RCL_DEBUG_SESSION_ROOT_MISMATCH');
+  return session;
+}
+
+function admitDebugSession(session, trace, options = {}) {
+  verifyDebugSessionDocument(session);
+  const { sessionRoot } = session;
   if (options.expectedSessionRoot !== undefined) requireDebugEvidence(options.expectedSessionRoot === sessionRoot, 'RCL_DEBUG_EXPECTED_SESSION_ROOT_MISMATCH');
   if (options.expectedTraceRoot !== undefined) requireDebugEvidence(options.expectedTraceRoot === session.traceRoot, 'RCL_DEBUG_EXPECTED_TRACE_ROOT_MISMATCH');
   if (trace) {

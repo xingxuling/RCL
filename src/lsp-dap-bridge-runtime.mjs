@@ -15,6 +15,7 @@ import {
 import {
   matchBreakpointShape,
   runDebugSession,
+  verifyDebugSessionDocument,
 } from './debug-session-runtime.mjs';
 import {
   buildDebugUiProtocol,
@@ -712,14 +713,8 @@ function breakpointRowsFromSession(session) {
   });
 }
 
-function asDebugSession(sessionOrPath) {
-  const session = typeof sessionOrPath === 'string' ? readJson(sessionOrPath) : sessionOrPath;
-  if (!session?.frames || !Array.isArray(session.frames)) throw new TypeError('debug session with frames is required');
-  return session;
-}
-
 export function buildDapBridge(sessionOrPath, options = {}) {
-  const session = asDebugSession(sessionOrPath);
+  const session = verifyDebugSessionDocument(typeof sessionOrPath === 'string' ? readJson(sessionOrPath) : sessionOrPath);
   const debugUiProtocol = options.debugUiProtocol ?? buildDebugUiProtocol({ debugSession: session });
   const frames = (session.frames ?? []).map(frame => dapStackFrame(frame));
   const variables = variableRowsFromSession(session);
@@ -859,10 +854,10 @@ export function writeLspQueryReport(indexPath, queryArg = 'hover', outputDir = n
   return report;
 }
 
-export function writeDapBridgeReports(sessionPath, outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-dap-bridge-')), options = {}) {
-  const session = asDebugSession(sessionPath);
-  const protocol = options.debugUiProtocolPath && isExistingPath(options.debugUiProtocolPath) ? readJson(options.debugUiProtocolPath) : buildDebugUiProtocol({ debugSession: session });
-  const bridge = buildDapBridge(session, { debugUiProtocol: protocol });
+export function writeDapBridgeReports(sessionPath, outputDir, options = {}) {
+  const protocol = options.debugUiProtocolPath && isExistingPath(options.debugUiProtocolPath) ? readJson(options.debugUiProtocolPath) : undefined;
+  const bridge = buildDapBridge(sessionPath, { debugUiProtocol: protocol });
+  if (outputDir === undefined) outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-dap-bridge-'));
   fs.mkdirSync(outputDir, { recursive: true });
   const dapBridgePath = path.join(outputDir, 'dap-bridge.json');
   const dapMessagesPath = path.join(outputDir, 'dap-messages.json');
