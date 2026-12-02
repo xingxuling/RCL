@@ -6,7 +6,7 @@ import {compileReality} from '../src/compiler.mjs';
 const file=process.argv[2];if(!file)throw new Error('Usage: node scripts/run-realtime-native.mjs source.rcl');
 const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-realtime-cli-'));let target;
 try{
-  target=await createPortableRealtimeTarget();const artifact=path.join(directory,'program.rbc');await target.compile(file,artifact);
+  target=await createPortableRealtimeTarget({host:process.platform==='linux'?'linux':'windows'});const artifact=path.join(directory,'program.rbc');await target.compile(file,artifact);
   const execution=await target.execute(artifact,compileReality(fs.readFileSync(file,'utf8')).programRoot);
   console.log(JSON.stringify(execution,null,2));
 }finally{
