@@ -62,6 +62,52 @@ test('a native compiler exit without a fresh artifact cannot report a retained o
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('native compiler publication retains prior bytes when a zero exit produces invalid output', { skip: process.platform === 'win32' }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-compiler-invalid-artifact-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const compilerPath = path.join(dir, 'fixture-compiler');
+  const artifact = path.join(dir, 'emitted.rbc');
+  const receipt = path.join(dir, 'receipt.json');
+  const sourcePath = path.join(dir, 'source.rcl');
+  const outputPath = path.join(dir, 'output.rbc');
+  const source = 'reality Published { facet value : Number = 3 }';
+  const target = compileRealityToBytecode(source);
+  const retained = compileRealityToBytecode('reality Retained { facet value : Text = "before" }');
+  fs.writeFileSync(sourcePath, source);
+  fs.writeFileSync(outputPath, retained);
+  fs.chmodSync(outputPath, 0o640);
+  fs.writeFileSync(compilerPath, '#!/bin/sh\ncp "$RCL_TEST_ARTIFACT" "$3" && cat "$RCL_TEST_RECEIPT"\n', { mode: 0o700 });
+  const options = { compilerPath, env: { RCL_TEST_ARTIFACT: artifact, RCL_TEST_RECEIPT: receipt } };
+  const compiler = path.join(ROOT, 'selfhost/compiler.rbc');
+  const unsupported = Buffer.from(target);
+  unsupported.writeUInt16LE(99, 6);
+  const badOpcode = Buffer.from(target);
+  badOpcode[badOpcode.length - 16] = 0xFF;
+  const variants = [
+    [Buffer.from('damaged'), { status: 'ok' }, 'RCL_NATIVE_COMPILER_OUTPUT'],
+    [Buffer.concat([target, Buffer.from([0])]), { status: 'ok' }, 'RCL_NATIVE_COMPILER_OUTPUT'],
+    [unsupported, { status: 'ok' }, 'RCL_NATIVE_COMPILER_OUTPUT'],
+    [badOpcode, { status: 'ok' }, 'RCL_NATIVE_COMPILER_OUTPUT'],
+    [target, { status: 'ok', bytes: target.length + 1 }, 'RCL_NATIVE_COMPILER_OUTPUT'],
+    [target, { status: 'error', code: 'RCL_FIXTURE_ERROR', message: 'compiler failed' }, 'RCL_FIXTURE_ERROR'],
+  ];
+  for (const [bytes, metadata, code] of variants) {
+    fs.writeFileSync(artifact, bytes);
+    fs.writeFileSync(receipt, JSON.stringify(metadata));
+    assert.throws(() => runNativeCompiler(compiler, sourcePath, outputPath, options), { code });
+    assert.deepEqual(fs.readFileSync(outputPath), retained);
+    assert.equal(fs.statSync(outputPath).mode & 0o777, 0o640);
+  }
+
+  fs.writeFileSync(artifact, target);
+  fs.writeFileSync(receipt, '');
+  const result = runNativeCompiler(compiler, sourcePath, outputPath, options);
+  assert.equal(result.status, 'ok');
+  assert.deepEqual(result.bytecode, target);
+  assert.deepEqual(fs.readFileSync(outputPath), target);
+  assert.equal(fs.statSync(outputPath).mode & 0o777, 0o640);
+});
+
 function assemblePushStressBytecode(pushCount) {
   const strings = ['NativeStackLimitStress', 'native:stack-limit'];
   const stringBytes = strings.map(value => Buffer.from(value));

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { compileRealityToBytecode } from './bytecode.mjs';
+import { compileRealityToBytecode, decodeBytecode, RCL_BYTECODE_VERSION, RCL_BYTECODE_SESSION_FEATURE_VERSION } from './bytecode.mjs';
 import { publishBytecode } from './native-bytecode-output.mjs';
 import { defaultNativeExecutablePath, defaultNativeVmPath, materializeNativeVm } from './native-vm-materialization.mjs';
 import { nativeLinuxArtifactBinding } from './native-linux-build-contract.mjs';
@@ -174,6 +174,16 @@ export function runRealityNative(sourceOrProgram, options = {}) {
   return runNativeBytecode(bytecode, options);
 }
 
+function validateNativeCompilerArtifact(bytecode) {
+  const { version, instructions } = decodeBytecode(bytecode);
+  if (version.major !== RCL_BYTECODE_VERSION.major || version.minor < RCL_BYTECODE_VERSION.minor
+    || version.minor > RCL_BYTECODE_SESSION_FEATURE_VERSION.minor) {
+    throw new Error(`Unsupported RBC version ${version.major}.${version.minor}`);
+  }
+  const unsupported = instructions.find(instruction => instruction.name.startsWith('UNKNOWN_'));
+  if (unsupported) throw new Error(`Unknown RBC opcode ${unsupported.op} at instruction ${unsupported.index}`);
+}
+
 export function runNativeCompiler(compilerBytecodePath, sourcePath, outputPath, options = {}) {
   const compilerPath = options.compilerPath ?? DEFAULT_NATIVE_COMPILER_PATH;
   if (!fs.existsSync(compilerPath)) {
@@ -191,7 +201,8 @@ export function runNativeCompiler(compilerBytecodePath, sourcePath, outputPath, 
   fs.mkdirSync(path.dirname(path.resolve(outputPath)), { recursive: true });
   const env = { ...process.env, ...options.env };
   if (options.outputState) env.RCLC_OUTPUT_STATE = options.outputState;
-  const directory = process.platform === 'win32' ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-compiler-'));
+  const directWindowsOutput = process.platform === 'win32' && compilerPath === DEFAULT_NATIVE_COMPILER_PATH;
+  const directory = directWindowsOutput ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-compiler-'));
   const nativeOutput = directory ? path.join(directory, 'program.rbc') : outputPath;
   try {
     const result = spawnSync(compilerPath, [compilerBytecodePath, sourcePath, nativeOutput], {
@@ -208,11 +219,18 @@ export function runNativeCompiler(compilerBytecodePath, sourcePath, outputPath, 
       });
       throw new RCLNativeVMError(payload, { status: result.status, stdout: result.stdout, stderr: result.stderr });
     }
-    if (!fs.existsSync(nativeOutput)) {
-      throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_OUTPUT', message: `Native compiler did not create ${outputPath}` }, { result });
+    const payload = parsePayload(result.stdout.trim(), { status: 'ok' });
+    if (payload?.status === 'error') throw new RCLNativeVMError(payload, { result });
+    if (!fs.lstatSync(nativeOutput, { throwIfNoEntry: false })?.isFile()) {
+      throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_OUTPUT', message: `Native compiler did not create a regular output file for ${outputPath}` }, { result });
     }
     const bytecode = fs.readFileSync(nativeOutput);
-    const payload = parsePayload(result.stdout.trim(), { status: 'ok' });
+    try {
+      if (payload?.bytes !== undefined && payload.bytes !== bytecode.length) throw new Error('Compiler receipt byte count does not match its artifact');
+      validateNativeCompilerArtifact(bytecode);
+    } catch (error) {
+      throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_OUTPUT', message: `Invalid native compiler artifact: ${error.message}` }, { result });
+    }
     if (directory) {
       publishBytecode(outputPath, bytecode);
       if (payload?.output === nativeOutput) payload.output = outputPath;
