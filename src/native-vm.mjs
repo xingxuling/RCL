@@ -7,6 +7,7 @@ import { compileRealityToBytecode } from './bytecode.mjs';
 import { publishBytecode } from './native-bytecode-output.mjs';
 import { defaultNativeExecutablePath, defaultNativeVmPath, materializeNativeVm } from './native-vm-materialization.mjs';
 import { nativeLinuxArtifactBinding } from './native-linux-build-contract.mjs';
+import { decodeUtf8 } from './utf8-file.mjs';
 import {
   createNativeVmExecutionAttestation,
   verifyNativeVmExecutionAttestation,
@@ -134,7 +135,6 @@ export function runNativeBytecode(bytecodeOrPath, options = {}) {
   try {
     if (temporaryDir) fs.writeFileSync(bytecodePath, bytecodeOrPath);
     const result = spawnSync(vmPath, [bytecodePath], {
-      encoding: 'utf8',
       env: {
         ...process.env,
         ...(options.env ?? {}),
@@ -143,12 +143,24 @@ export function runNativeBytecode(bytecodeOrPath, options = {}) {
       maxBuffer: options.maxBuffer ?? 16 * 1024 * 1024,
       timeout: options.timeout ?? 30_000,
     });
-    if (result.error) throw new RCLNativeVMError({ code: 'RCL_NATIVE_PROCESS', message: result.error.message }, { result, materialization });
-    if (result.status !== 0) {
-      const payload = parsePayload(result.stderr.trim(), { code: 'RCL_NATIVE_PROCESS', message: result.stderr.trim() || `Native VM exited with ${result.status}` });
-      throw new RCLNativeVMError(payload, { status: result.status, stdout: result.stdout, stderr: result.stderr, materialization });
+    if (result.error) {
+      const output = result.output && result.output.map(chunk => chunk?.toString('utf8') ?? chunk);
+      const context = { ...result, output, stdout: result.stdout?.toString('utf8') ?? result.stdout, stderr: result.stderr?.toString('utf8') ?? result.stderr };
+      throw new RCLNativeVMError({ code: 'RCL_NATIVE_PROCESS', message: result.error.message }, { result: context, materialization });
     }
-    const payload = parsePayload(result.stdout, { status: 'error', code: 'RCL_NATIVE_OUTPUT', message: 'Native VM returned invalid JSON', raw: result.stdout });
+    if (result.status !== 0) {
+      const stderr = result.stderr.toString('utf8');
+      const payload = parsePayload(stderr.trim(), { code: 'RCL_NATIVE_PROCESS', message: stderr.trim() || `Native VM exited with ${result.status}` });
+      throw new RCLNativeVMError(payload, { status: result.status, stdout: result.stdout.toString('utf8'), stderr, materialization });
+    }
+    let stdout;
+    try {
+      stdout = decodeUtf8(result.stdout, 'RCL_NATIVE_OUTPUT');
+    } catch (error) {
+      if (error.code !== 'RCL_NATIVE_OUTPUT') throw error;
+      return { status: 'error', code: error.code, message: 'Native VM returned invalid UTF-8' };
+    }
+    const payload = parsePayload(stdout, { status: 'error', code: 'RCL_NATIVE_OUTPUT', message: 'Native VM returned invalid JSON', raw: stdout });
     const verified = verifyNativePayload(payload, options);
     if (isNativeExecutionError(verified)) return verified;
     return bindNativeExecutionAttestation(verified, materialization);

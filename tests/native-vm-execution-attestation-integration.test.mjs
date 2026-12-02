@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
 import { DEFAULT_NATIVE_VM_PATH, runNativeBytecode } from '../src/native-vm.mjs';
 import { assembleLiteralProgram } from '../src/bytecode.mjs';
 import { verifyNativeVmExecutionAttestation } from '../src/native-vm-execution-attestation.mjs';
@@ -29,6 +30,42 @@ test('runNativeBytecode binds a successful VM result to the exact external execu
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('native stdout must be valid UTF-8 before semantic verification', { skip: process.platform === 'win32' }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-stdout-utf8-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bytecode = assembleLiteralProgram({ path: 'probe', value: '\uFFFD' });
+  const platformResult = runNativeBytecode(bytecode);
+  const program = path.join(dir, 'program.rbc');
+  fs.writeFileSync(program, bytecode);
+  const actual = spawnSync(DEFAULT_NATIVE_VM_PATH, [program], {
+    env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: platformResult.stateRootAlgorithm },
+  });
+  assert.equal(actual.status, 0);
+  const bytes = actual.stdout;
+  const replacement = Buffer.from('\uFFFD');
+  const offset = bytes.indexOf(replacement);
+  assert.ok(offset >= 0);
+  const malformed = Buffer.concat([bytes.subarray(0, offset), Buffer.from([0x80]), bytes.subarray(offset + replacement.length)]);
+  assert.equal(malformed.toString('utf8'), bytes.toString('utf8'));
+
+  const vmPath = path.join(dir, 'test-vm');
+  const vmOutput = path.join(dir, 'vm-output');
+  fs.writeFileSync(vmPath, '#!/bin/sh\ncat "$RCL_TEST_VM_RESULT"\n', { mode: 0o700 });
+  const options = { vmPath, env: { RCL_TEST_VM_RESULT: vmOutput }, stateRootAlgorithm: platformResult.stateRootAlgorithm };
+  fs.writeFileSync(vmOutput, bytes);
+  const valid = runNativeBytecode(bytecode, options);
+  assert.equal(valid.state.probe, '\uFFFD');
+  assert.equal(valid.stateRoot, platformResult.stateRoot);
+  assert.equal(verifyNativeVmExecutionAttestation(valid.nativeVmExecutionAttestation).ok, true);
+
+  fs.writeFileSync(vmOutput, malformed);
+  const rejected = runNativeBytecode(bytecode, options);
+  assert.equal(rejected.status, 'error');
+  assert.equal(rejected.code, 'RCL_NATIVE_OUTPUT');
+  assert.match(rejected.message, /invalid UTF-8/);
+  assert.equal(rejected.nativeVmExecutionAttestation, undefined);
 });
 
 test('runNativeBytecode removes a partially written staging file and can retry', () => {
