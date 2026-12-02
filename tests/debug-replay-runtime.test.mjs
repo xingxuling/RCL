@@ -18,6 +18,7 @@ import {
   runDebugSession,
   createDebugReplayCursor,
   buildProfilerReportFromTrace,
+  buildTypedGcSnapshotReport,
   replayTrace,
   writeTraceRunReports,
   runDebugMapDemo,
@@ -93,6 +94,40 @@ test('P4 Execution Trace Runtime records typed execution, field access, refs and
   assert.equal(result.replay.deterministicReplay, true);
   assert.equal(result.debugReport.typedHeap.gcSnapshotRoot, result.trace.gcSnapshotRoot);
   assert.equal(result.debugReport.typedHeap.markSweepPlanRoot, result.trace.markSweepPlanRoot);
+});
+
+test('trace and heap evidence are derived from one native execution', (t) => {
+  const mkdtemp = fs.mkdtempSync;
+  const nativePrefix = path.join(os.tmpdir(), 'rcl-native-');
+  let nativeStages = 0;
+  const staging = t.mock.method(fs, 'mkdtempSync', (prefix, ...args) => {
+    if (prefix === nativePrefix) nativeStages += 1;
+    return mkdtemp(prefix, ...args);
+  });
+  let result;
+  try {
+    result = runExecutionTrace();
+  } finally {
+    staging.mock.restore();
+  }
+  assert.equal(result.ok, true);
+  assert.equal(nativeStages, 1);
+  const snapshot = buildTypedGcSnapshotReport({ ...result.compiled, native: result.native });
+  assert.deepEqual(result.typedGc, snapshot);
+  assert.equal(result.trace.heapSnapshotRoot, snapshot.heapSnapshot.snapshotRoot);
+  assert.equal(result.replay.deterministicReplay, true);
+});
+
+test('invalid native VM output cannot produce trace or heap evidence', { skip: process.platform === 'win32' }, (t) => {
+  const root = tmpdir('trace-invalid-native-output');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const vmPath = path.join(root, 'fake-vm');
+  fs.writeFileSync(vmPath, "#!/bin/sh\nprintf 'not-json'\n", { mode: 0o700 });
+  const result = runExecutionTrace({ source: 'reality InvalidNative { facet value : Number = 1 }', typeModuleSources: {}, nativeRuntime: { vmPath } });
+  assert.equal(result.ok, false);
+  assert.equal(result.diagnostics[0].code, 'RCL_NATIVE_OUTPUT');
+  assert.equal(result.trace, undefined);
+  assert.equal(result.typedGc, undefined);
 });
 
 test('P4 Execution Trace Runtime records tagged union match branch decisions', () => {

@@ -11,7 +11,7 @@ import { readUtf8File, readUtf8JsonFile } from './utf8-file.mjs';
 import {
   DEFAULT_TYPED_GC_SOURCE,
   DEFAULT_TYPED_GC_TYPE_MODULES,
-  compileTypedGcSnapshot,
+  buildTypedGcSnapshotReport,
 } from './typed-gc-snapshot.mjs';
 
 export const RCL_DEBUG_REPLAY_VERSION = '0.38.0-alpha.1';
@@ -483,8 +483,10 @@ export class RCLExecutionTraceRuntime {
 
     const { sourceMapRuntime, compiled } = mapResult;
     const native = runNativeBytecode(compiled.bytecode, this.nativeRuntime);
-    const typedGc = compileTypedGcSnapshot(this.source, { typeModuleSources: this.typeModuleSources, nativeRuntime: this.nativeRuntime });
-    if (!typedGc.ok) return { ok: false, diagnostics: typedGc.diagnostics };
+    if (native.status === 'error') {
+      return { ok: false, diagnostics: [{ code: native.code ?? 'RCL_NATIVE_FAILURE', message: native.message ?? 'Native VM execution failed' }] };
+    }
+    const typedGc = buildTypedGcSnapshotReport({ program: compiled.program, typeModuleReport: compiled.typeModuleReport, decoded: compiled.decoded, native });
 
     const programRoot = compiled.program.programRoot;
     const lockRoot = sourceMapRuntime.lockRoot;
@@ -580,7 +582,7 @@ export class RCLExecutionTraceRuntime {
       });
     }
 
-    for (const object of typedGc.report.heapSnapshot.objects ?? []) {
+    for (const object of typedGc.heapSnapshot.objects ?? []) {
       emitter.emit({
         kind: 'typed.object.creation',
         facet: object.paths?.[0] ?? null,
@@ -594,7 +596,7 @@ export class RCLExecutionTraceRuntime {
       });
     }
 
-    for (const ref of typedGc.report.heapSnapshot.references ?? []) {
+    for (const ref of typedGc.heapSnapshot.references ?? []) {
       emitter.emit({
         kind: 'typed.ref.creation',
         facet: ref.path,
@@ -610,33 +612,33 @@ export class RCLExecutionTraceRuntime {
 
     emitter.emit({
       kind: 'gc.snapshot.root',
-      snapshotRoot: typedGc.report.heapSnapshot.snapshotRoot,
-      gcSnapshotRoot: typedGc.report.gcSnapshotRoot,
-      rootCount: typedGc.report.heapSnapshot.roots.length,
-      objectCount: typedGc.report.objectCount,
-      referenceCount: typedGc.report.referenceCount,
+      snapshotRoot: typedGc.heapSnapshot.snapshotRoot,
+      gcSnapshotRoot: typedGc.gcSnapshotRoot,
+      rootCount: typedGc.heapSnapshot.roots.length,
+      objectCount: typedGc.objectCount,
+      referenceCount: typedGc.referenceCount,
     });
     emitter.emit({
       kind: 'gc.mark_sweep.root',
-      planRoot: typedGc.report.markSweep.planRoot,
-      retainedCount: typedGc.report.markSweep.retainedCount,
-      reclaimableCount: typedGc.report.markSweep.reclaimableCount,
-      sweepCandidateCount: typedGc.report.markSweep.sweepCandidateCount,
+      planRoot: typedGc.markSweep.planRoot,
+      retainedCount: typedGc.markSweep.retainedCount,
+      reclaimableCount: typedGc.markSweep.reclaimableCount,
+      sweepCandidateCount: typedGc.markSweep.sweepCandidateCount,
     });
     emitter.emit({
       kind: 'resource.operation',
       operation: 'typed-heap-snapshot-persist',
       resourceKind: 'typed-heap',
-      snapshotRoot: typedGc.report.heapSnapshot.snapshotRoot,
-      restoredStateRoot: typedGc.report.persistence.restoredStateRoot,
-      allReferencesResolved: typedGc.report.persistence.allReferencesResolved,
+      snapshotRoot: typedGc.heapSnapshot.snapshotRoot,
+      restoredStateRoot: typedGc.persistence.restoredStateRoot,
+      allReferencesResolved: typedGc.persistence.allReferencesResolved,
     });
     emitter.emit({
       kind: 'resource.operation',
       operation: 'typed-mark-sweep-plan',
       resourceKind: 'typed-gc',
-      planRoot: typedGc.report.markSweep.planRoot,
-      sweepMode: typedGc.report.markSweep.sweepMode,
+      planRoot: typedGc.markSweep.planRoot,
+      sweepMode: typedGc.markSweep.sweepMode,
     });
 
     const trace = {
@@ -649,9 +651,9 @@ export class RCLExecutionTraceRuntime {
       stateRoot: realityRoot(state),
       sourceMapRoot: sourceMapRuntime.unifiedMapRoot,
       bytecodeRoot: sourceMapRuntime.bytecodeRoot,
-      gcSnapshotRoot: typedGc.report.gcSnapshotRoot,
-      heapSnapshotRoot: typedGc.report.heapSnapshot.snapshotRoot,
-      markSweepPlanRoot: typedGc.report.markSweep.planRoot,
+      gcSnapshotRoot: typedGc.gcSnapshotRoot,
+      heapSnapshotRoot: typedGc.heapSnapshot.snapshotRoot,
+      markSweepPlanRoot: typedGc.markSweep.planRoot,
       watchpoints: emitter.watchpoints,
       nativeMetrics: native.metrics ?? {},
       events: emitter.events,
@@ -663,8 +665,8 @@ export class RCLExecutionTraceRuntime {
     trace.traceRoot = roots.traceRoot;
 
     const replay = replayTrace(trace);
-    const debugReport = buildDebugReport({ sourceMapRuntime, trace, replay, typedGc: typedGc.report, native });
-    return { ok: true, sourceMapRuntime, trace, replay, debugReport, compiled, native, typedGc: typedGc.report };
+    const debugReport = buildDebugReport({ sourceMapRuntime, trace, replay, typedGc, native });
+    return { ok: true, sourceMapRuntime, trace, replay, debugReport, compiled, native, typedGc };
   }
 }
 
