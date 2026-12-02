@@ -146,6 +146,71 @@ test('Provider Runtime v2 propagates isolation domain cancellation through abort
   assert.equal(kernel.listActiveHandles('demo').handleCount, 0);
 });
 
+function createCancelableRuntime(invoke, maxConcurrent = 1) {
+  const kernel = createResourceIsolationKernel({
+    defaultQuota: { maxHandles: 1, requestBytes: 128, responseBytes: 128, maxConcurrent: 1, timeoutMs: 1000 },
+    domains: [{ id: 'demo', policy: { subjects: { builder: ['slow.wait@slow'] } } }],
+  });
+  const runtime = createProviderRuntimeV2({
+    maxConcurrent,
+    resourceKernel: kernel,
+    policy: { subjects: { builder: ['slow.wait@slow'] } },
+    providers: [{ id: 'slow', capabilities: [{ capability: 'wait', maxConcurrent: 1 }], invoke }],
+  });
+  const request = { providerId: 'slow', capability: 'wait', target: 'slow', actor: 'builder' };
+  const ticket = kernel.issueCapabilityTicket({ ...request, domainId: 'demo' });
+  const isolated = { ...request, isolationDomainId: 'demo', capabilityTicketId: ticket.id };
+  return { kernel, runtime, request, isolated };
+}
+
+for (const maxConcurrent of [1, 2]) {
+  test(`Provider domain cancellation leaves no work queued at concurrency ${maxConcurrent}`, async () => {
+    let finish;
+    const first = new Promise(resolve => { finish = resolve; });
+    let calls = 0;
+    const { kernel, runtime, request, isolated } = createCancelableRuntime(() => {
+      calls += 1;
+      return calls === 1 ? first : 'later';
+    }, maxConcurrent);
+    const running = runtime.safeInvoke(request);
+    const queued = runtime.safeInvoke(isolated);
+    try {
+      kernel.cancelDomain('demo', 'cancel queued invocation');
+      const receipt = await Promise.race([queued, new Promise(resolve => setImmediate(resolve))]);
+      assert.equal(receipt?.code, 'RCL_RESOURCE_DOMAIN_CANCELLED');
+      assert.equal(calls, 1);
+      assert.equal(kernel.listActiveHandles('demo').handleCount, 0);
+    } finally {
+      finish('first');
+      await Promise.all([running, queued]);
+    }
+    assert.equal((await runtime.safeInvoke(request)).status, 'succeeded');
+    assert.equal(calls, 2);
+  });
+}
+
+test('Provider domain cancellation settles even when the handler ignores the signal', async () => {
+  let finish, signal;
+  const handler = new Promise(resolve => { finish = resolve; });
+  const { kernel, runtime, isolated } = createCancelableRuntime((_input, context) => {
+    signal = context.signal;
+    return handler;
+  });
+  const pending = runtime.safeInvoke(isolated);
+  try {
+    assert.ok(signal);
+    kernel.cancelDomain('demo', 'cancel running invocation');
+    const receipt = await Promise.race([pending, new Promise(resolve => setImmediate(resolve))]);
+    assert.equal(receipt?.code, 'RCL_RESOURCE_DOMAIN_CANCELLED');
+    assert.equal(signal.aborted, true);
+    assert.equal(kernel.listActiveHandles('demo').handleCount, 0);
+  } finally {
+    finish('ignored cancellation');
+    await pending;
+  }
+  assert.equal(runtime.getEventLog().length, 1);
+});
+
 test('Resource isolation CLI demo emits a full ticket-handle-release evidence chain', () => {
   const run = spawnSync(process.execPath, ['src/cli.mjs', 'resource-isolation-demo'], { cwd: PACKAGE_ROOT, encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);

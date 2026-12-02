@@ -212,17 +212,32 @@ export class AsyncSemaphore {
     this.queue = [];
   }
 
-  async run(fn) {
+  async run(fn, signal) {
+    signal?.throwIfAborted();
     if (this.active >= this.limit) {
-      await new Promise(resolve => this.queue.push(resolve));
+      await new Promise((resolve, reject) => {
+        const grant = () => {
+          signal?.removeEventListener('abort', cancel);
+          resolve();
+        };
+        const cancel = () => {
+          this.queue.splice(this.queue.indexOf(grant), 1);
+          reject(signal.reason);
+        };
+        this.queue.push(grant);
+        signal?.addEventListener('abort', cancel, { once: true });
+      });
+    } else {
+      this.active += 1;
     }
-    this.active += 1;
     try {
+      signal?.throwIfAborted();
       return await fn();
     } finally {
-      this.active -= 1;
+      // Pass the reserved slot directly to the next waiter.
       const next = this.queue.shift();
       if (next) next();
+      else this.active -= 1;
     }
   }
 
@@ -387,42 +402,41 @@ export class ProviderRuntimeV2 {
       }
     }
 
-    return this.globalSemaphore.run(() => offerSemaphore.run(async () => {
-      const controller = new AbortController();
-      const disconnectAbortSignals = connectAbortSignals(controller, this.resourceKernel && isolationDomainId ? this.resourceKernel.getDomainSignal(isolationDomainId) : null);
-      let timeoutId;
-      const timeout = new Promise((_, rejectTimeout) => {
-        timeoutId = setTimeout(() => {
-          controller.abort();
-          rejectTimeout(new ProviderRuntimeV2Error('RCL_PROVIDER_V2_TIMEOUT', `Provider '${providerId}.${capability}' timed out after ${timeoutMs}ms`, [{ providerId, capability, timeoutMs }]));
-        }, timeoutMs);
-      });
-      try {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let disconnectAbortSignals, abortHandler, timeoutId;
+    try {
+      disconnectAbortSignals = connectAbortSignals(controller, resourceHandle ? this.resourceKernel.getDomainSignal(isolationDomainId) : null);
+      return await this.globalSemaphore.run(() => offerSemaphore.run(async () => {
+        const interruption = new Promise((_, rejectAbort) => {
+          abortHandler = () => rejectAbort(signal.reason);
+          signal.addEventListener('abort', abortHandler, { once: true });
+        });
+        timeoutId = setTimeout(() => controller.abort(new ProviderRuntimeV2Error(
+          'RCL_PROVIDER_V2_TIMEOUT', `Provider '${providerId}.${capability}' timed out after ${timeoutMs}ms`,
+          [{ providerId, capability, timeoutMs }],
+        )), timeoutMs);
+        const invoke = async () => handler(clone(input), Object.freeze({
+          requestId,
+          providerId,
+          capability,
+          target,
+          mode,
+          actor,
+          rule: request.rule ?? null,
+          authorityNeeds: clone(authorityNeeds),
+          signal,
+          state: clone(request.state ?? null),
+          isolationDomainId: isolationDomainId ?? null,
+          capabilityTicketId,
+          resourceHandle: clone(resourceHandle),
+          quota: domainQuota ? clone(domainQuota) : null,
+        }));
         const output = await Promise.race([
-          handler(clone(input), Object.freeze({
-            requestId,
-            providerId,
-            capability,
-            target,
-            mode,
-            actor,
-            rule: request.rule ?? null,
-            authorityNeeds: clone(authorityNeeds),
-            signal: controller.signal,
-            state: clone(request.state ?? null),
-            isolationDomainId: isolationDomainId ?? null,
-            capabilityTicketId,
-            resourceHandle: clone(resourceHandle),
-            quota: domainQuota ? clone(domainQuota) : null,
-          })),
-          timeout,
+          invoke(),
+          interruption,
         ]);
-        clearTimeout(timeoutId);
-        disconnectAbortSignals();
-        if (controller.signal.aborted) {
-          const reason = controller.signal.reason;
-          return reject(reason?.code ?? 'RCL_PROVIDER_V2_ABORTED', reason?.message ?? 'Provider invocation was aborted', [{ reason: reason?.message ?? String(reason), isolationDomainId }]);
-        }
+        signal.throwIfAborted();
         if (byteLength(output ?? null) > responseLimit) {
           return reject('RCL_PROVIDER_V2_RESPONSE_TOO_LARGE', `Provider response exceeds ${responseLimit} bytes`, [{ bytes: byteLength(output ?? null), limit: responseLimit }]);
         }
@@ -441,19 +455,22 @@ export class ProviderRuntimeV2 {
         });
         this.eventLog.push(receipt);
         return receipt;
-      } catch (error) {
-        clearTimeout(timeoutId);
-        disconnectAbortSignals();
-        const code = error instanceof ProviderRuntimeV2Error || error instanceof RCLResourceIsolationError ? error.code : 'RCL_PROVIDER_V2_HANDLER_FAILED';
-        const diagnostics = error instanceof ProviderRuntimeV2Error || error instanceof RCLResourceIsolationError ? error.diagnostics : [{ message: error?.message ?? String(error) }];
-        return reject(code, error?.message ?? String(error), diagnostics);
-      } finally {
-        if (resourceHandle) {
-          try { this.resourceKernel.releaseResource(resourceHandle.id, { reason: 'provider-invocation-finished' }); }
-          catch { /* release is best-effort after receipt creation */ }
-        }
+      }, signal), signal);
+    } catch (error) {
+      const reason = signal.aborted ? signal.reason : error;
+      const typed = reason instanceof ProviderRuntimeV2Error || reason instanceof RCLResourceIsolationError;
+      const code = typed ? reason.code : signal.aborted ? 'RCL_PROVIDER_V2_ABORTED' : 'RCL_PROVIDER_V2_HANDLER_FAILED';
+      const diagnostics = typed ? reason.diagnostics : [{ message: reason?.message ?? String(reason) }];
+      return reject(code, reason?.message ?? String(reason), diagnostics);
+    } finally {
+      clearTimeout(timeoutId);
+      if (abortHandler) signal.removeEventListener('abort', abortHandler);
+      disconnectAbortSignals?.();
+      if (resourceHandle) {
+        try { this.resourceKernel.releaseResource(resourceHandle.id, { reason: 'provider-invocation-finished' }); }
+        catch { /* release is best-effort after receipt creation */ }
       }
-    }));
+    }
   }
 
   async invoke(request) {
