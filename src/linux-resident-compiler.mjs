@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { decodeBytecode } from './bytecode.mjs';
+import { publishBytecode } from './native-bytecode-output.mjs';
 import { RCLNativeVMError, runNativeBytecode } from './native-vm.mjs';
 import { RCL_SEMANTIC_STATE_ROOT_V2 } from './semantic-state-root.mjs';
 
@@ -17,16 +18,6 @@ const buildInputs = [
   'native/rclvm.c', 'native/rclvm.h', 'native/rclc.c', 'native/semantic_state_v2.h',
   'native/identifier_profile.h', 'native/number_format_ryu.h', 'native/sequence-compiler/compiler-daemon.c',
 ];
-
-function publishBytecode(outputPath, bytecode) {
-  const temporary = path.join(path.dirname(outputPath), `.rcl-resident-${randomUUID()}.rbc`);
-  const fd = fs.openSync(temporary, 'wx');
-  try {
-    try { fs.writeFileSync(fd, bytecode); }
-    finally { fs.closeSync(fd); }
-    fs.renameSync(temporary, outputPath);
-  } finally { fs.rmSync(temporary, { force: true }); }
-}
 
 async function buildCompiler(directory) {
   const stage = path.join(directory, 'build');

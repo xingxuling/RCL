@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { publishBytecode } from './native-bytecode-output.mjs';
 import { RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot } from './semantic-state-root.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -87,7 +88,7 @@ function connectWorker(directory, child, port, token) {
       const body = request('/compile', { source: text, sourceHash });
       const bytecode = Buffer.from(body.bytecode, 'base64');
       if (sha256(bytecode) !== body.artifactHash || body.sourceHash !== sourceHash) throw new Error('RCL_HTTP_COMPILE_REPLY_BINDING');
-      fs.writeFileSync(output, bytecode);
+      if (output !== undefined) publishBytecode(output, bytecode);
       return { bytecode, ms: performance.now() - started };
     },
     execute(file, sourceRoot) {

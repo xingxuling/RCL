@@ -55,13 +55,18 @@ test('embedded execution keeps queued bytecode bound to the submitted bytes', { 
   } finally { await target.dispose(); removeOwnedTemporary(temporary); }
 });
 
-test('two real HTTP workers recover a terminated peer with a fresh identity',async()=>{
-  const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-context-test-')),target=createExecutionContextTarget('distributed-runtime');
+test('two real HTTP workers recover a terminated peer with a fresh identity', { skip: !embeddedSupported }, async()=>{
+  const target=createExecutionContextTarget('distributed-runtime',embeddedOptions);
+  const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-context-test-'));
   try{
     const input=path.join(temporary,'program.rcl'),output=input+'.rbc';fs.writeFileSync(input,source);target.compile(input,output);
     const first=target.execute(output,compileReality(source).programRoot);assert.equal(first.replicaExecutions,2);assert.equal(new Set(first.replicaPids).size,2);
     const control=target.verifyPeerRecovery(output,compileReality(source).programRoot);assert.equal(control.terminalObserved,true);assert.notEqual(control.newPid,control.lostPid);
     assert.equal(control.stateRoot,first.result.stateRoot);assert.deepEqual(target.inspectReplicas().pids,control.replicaPids);
     assert.throws(()=>target.execute(output,'0'.repeat(64)),/SOURCE_ROOT_MISMATCH/u);
+    const committed=fs.readFileSync(output);
+    fs.writeFileSync(input,'realty Invalid {}');
+    assert.throws(()=>target.compile(input,output),/RCLC_COMPILER_FAILURE/u);
+    assert.deepEqual(fs.readFileSync(output),committed);
   }finally{target.dispose();removeOwnedTemporary(temporary);}
 });
