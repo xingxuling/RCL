@@ -42,7 +42,7 @@ export async function runBoundNativeProcessAsync(binary, file, sourceRoot, {
   verifyBinary();
   onDispatch?.();
   const args = [file];
-  const { stdoutBytes, stderrBytes, pid, status, signal } = await new Promise(resolve => {
+  const { stdoutBytes, stderrBytes, pid, status, signal, processError } = await new Promise(resolve => {
     const child = executeFile(binary, args, {
       encoding: 'buffer', windowsHide: true, timeout: 300000, maxBuffer: 32 * 1024 * 1024,
       env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: RCL_SEMANTIC_STATE_ROOT_V2 },
@@ -51,6 +51,7 @@ export async function runBoundNativeProcessAsync(binary, file, sourceRoot, {
       resolve({
         pid: child.pid, status: error ? (Number.isInteger(error.code) ? error.code : null) : 0,
         signal: error?.signal ?? null, stdoutBytes: stdout ?? Buffer.alloc(0), stderrBytes: stderr ?? Buffer.alloc(0),
+        processError: typeof error?.code === 'string' ? error : undefined,
       });
     });
     function stop() { child.kill('SIGKILL'); }
@@ -60,6 +61,7 @@ export async function runBoundNativeProcessAsync(binary, file, sourceRoot, {
   const trace = { pid, command: binary, args, status, signal, stdout: undefined, stderr: undefined,
     stdoutHash: sha(stdoutBytes), stderrHash: sha(stderrBytes) };
   try {
+    if (processError) throw processError;
     if (status !== 0 || signal !== null) throw new Error(stdoutBytes.toString('utf8') + '\n' + stderrBytes.toString('utf8'));
     trace.stdout = decodeUtf8(stdoutBytes, utf8ErrorCode);
     trace.stderr = decodeUtf8(stderrBytes, utf8ErrorCode);

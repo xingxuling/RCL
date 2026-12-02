@@ -219,7 +219,12 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     const started = performance.now();
     const inputHash = sha(bytes);
     const invocation = execution.expectNativeExecution(inputHash);
-    const reply = await execution.request('execute', { bytes, inputHash, sourceRoot, fromCompile }, flowId).finally(invocation.release);
+    const reply = await execution.request('execute', { bytes, inputHash, sourceRoot, fromCompile }, flowId)
+      .catch(error => {
+        if (error.stageTrace) error.stageTrace.nativeCalled = invocation.dispatched;
+        throw error;
+      })
+      .finally(invocation.release);
     const trace = reply.trace;
     try {
       if (trace.inputHash !== inputHash || trace.sourceRoot !== sourceRoot || reply.result?.sourceRoot !== sourceRoot

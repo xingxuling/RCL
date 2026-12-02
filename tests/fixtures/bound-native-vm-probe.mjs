@@ -8,6 +8,7 @@ export function observeBoundNativeVm(exec, vm, modeFile, dispatchFile) {
   const mode = () => read(modeFile, 'utf8');
   return (command, args, options, callback) => {
     if (command !== vm) return exec(command, args, options, callback);
+    if (mode() === 'spawn-error') return exec(dispatchFile + '.missing-binary', args, options, callback);
     const child = exec(command, args, options, (error, stdout, stderr) => {
       const fault = mode();
       if (fault === 'after') fs.writeFileSync(dispatchFile + '.closed', '');

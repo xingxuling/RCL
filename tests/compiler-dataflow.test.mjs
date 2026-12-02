@@ -214,7 +214,16 @@ test('dataflow VM checks the bound executable and retains rejected process evide
   try {
     fs.writeFileSync(mode, 'normal');
     fs.writeFileSync(dispatch, '');
-    fs.writeFileSync(artifact, compileRealityToBytecode(source));
+    const bytecode = compileRealityToBytecode(source);
+    fs.writeFileSync(artifact, bytecode);
+    const read = fs.readFileSync;
+    const stagedFileName = sha(bytecode) + '.rbc';
+    t.mock.method(fs, 'readFileSync', (file, ...options) => {
+      if (typeof file === 'string' && path.basename(file) === stagedFileName && read(mode, 'utf8') === 'staged-input') {
+        fs.writeFileSync(file, 'RCLB');
+      }
+      return read(file, ...options);
+    });
     t.mock.method(childProcess, 'execFile', observeBoundNativeVm(childProcess.execFile, vm, mode, dispatch));
     workerThreads.Worker = class ProbedWorker extends originalWorker {
       constructor(file, options) {
@@ -253,6 +262,21 @@ test('dataflow VM checks the bound executable and retains rejected process evide
         assert.equal(native.status, 0);
         assert.ok(native.pid > 0);
         assert.match(native.stdoutHash, /^[0-9a-f]{64}$/u);
+        assert.equal(fs.existsSync(native.args[0]), false);
+        return true;
+      });
+    }
+    for (const [fault, expectedCode, attempted] of [
+      ['staged-input', 'RCLC_FLOW_VM_PROCESS_BINDING', false],
+      ['spawn-error', 'ENOENT', true],
+    ]) {
+      fs.writeFileSync(mode, fault);
+      await assert.rejects(target.execute(artifact, root), error => {
+        assert.equal(error.code, expectedCode);
+        assert.equal(error.stageTrace.nativeCalled, attempted);
+        const native = error.stageTrace.nativeExecutionTrace;
+        assert.equal(native.status, null);
+        assert.equal(native.pid, undefined);
         assert.equal(fs.existsSync(native.args[0]), false);
         return true;
       });

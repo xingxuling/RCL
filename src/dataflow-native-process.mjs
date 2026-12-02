@@ -186,7 +186,8 @@ export function hostDataflowVm(port, directory, platform) {
         encoding: 'buffer', windowsHide: true, timeout: 300_000, maxBuffer: 32 * 1024 * 1024,
         env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: RCL_SEMANTIC_STATE_ROOT_V2 },
       },
-      onComplete({ stdout = Buffer.alloc(0), stderr = Buffer.alloc(0) }, { pid, code, signal }) {
+      onComplete(result, { pid, code, signal }) {
+        const stdout = result.stdout ?? Buffer.alloc(0), stderr = result.stderr ?? Buffer.alloc(0);
         request.receipt = {
           pid, command: binary, args: [file], status: code, signal,
           stdout: stdout.toString('utf8'), stderr: stderr.toString('utf8'), stdoutHash: sha(stdout), stderrHash: sha(stderr),
@@ -200,6 +201,7 @@ export function hostDataflowVm(port, directory, platform) {
       const request = { inputHash };
       expected = request;
       return {
+        get dispatched() { return request.dispatched === true; },
         get receipt() { return request.receipt; },
         release() { if (expected === request) expected = undefined; },
       };
