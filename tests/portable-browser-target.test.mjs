@@ -3,13 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {createHash} from 'node:crypto';
 import {createPortableBrowserTarget} from '../src/portable-browser-target.mjs';
+import {createArtifactBrowserTarget} from '../src/portable-artifact-browser-target.mjs';
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
-test('actual browser compiles and runs RCL, resets its page and preserves native rejection diagnostics',async()=>{
+for (const createTarget of [createPortableBrowserTarget, createArtifactBrowserTarget]) test(`${createTarget.name} compiles and runs RCL, resets its page and preserves native rejection diagnostics`, async()=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-browser-test-'));let target;
   try{
-    target=await createPortableBrowserTarget();const source='reality BrowserControl {\n facet value : Number = 7 * 7\n}\n';
+    target=await createTarget();const source='reality BrowserControl {\n facet value : Number = 7 * 7\n}\n';
     const file=path.join(directory,'program.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,source);
     await assert.rejects(target.compile(file, file), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
     assert.equal(fs.readFileSync(file, 'utf8'), source);
@@ -24,9 +26,24 @@ test('actual browser compiles and runs RCL, resets its page and preserves native
     await assert.rejects(target.execute(artifact,'0'.repeat(64)),/SOURCE_ROOT_MISMATCH/u);
     await assert.rejects(target.execute(path.join(directory,'missing.rbc'),root),/ENOENT/u);
     assert.equal((await target.execute(artifact,root)).result.stateRoot,result.result.stateRoot);
-    const reset=await target.verifyReset(artifact,root);assert.equal(reset.pageResetObserved,true);assert.equal(reset.resetInstance,1);
+    const updatedSource = source.replace('7 * 7', '3 * 3');
+    const changed = compileRealityToBytecode(updatedSource);
+    const resetting = target.verifyReset(artifact, root);
+    fs.writeFileSync(artifact, changed);
+    await assert.rejects(() => target.execute(artifact, root), /RCL_BROWSER_BACKPRESSURE/u);
+    const reset = await resetting;
+    assert.equal(reset.pageResetObserved,true);assert.equal(reset.resetInstance,1);
+    assert.equal(reset.artifactHash, createHash('sha256').update(compiled.bytecode).digest('hex'));
+    assert.deepEqual(fs.readFileSync(artifact), changed);
+    assert.equal((await target.execute(artifact, compileReality(updatedSource).programRoot)).result.state.value, 9);
+    fs.writeFileSync(artifact, compiled.bytecode);
     const corrupt=path.join(directory,'corrupt.rbc');fs.writeFileSync(corrupt,'RCLB');await assert.rejects(target.execute(corrupt,root),/RCL_NATIVE_TRUNCATED/u);
-    assert.equal((await target.execute(artifact,root)).result.stateRoot,result.result.stateRoot);
+    const accepted = target.execute(artifact, root);
+    const closing = target.dispose();
+    assert.equal(target.dispose(), closing);
+    await assert.rejects(() => target.execute(artifact, root), /RCL_BROWSER_TARGET_CLOSED/u);
+    assert.equal((await accepted).result.stateRoot,result.result.stateRoot);
+    await closing;
   }finally{
     await target?.dispose();const resolved=path.resolve(directory);assert.equal(path.dirname(resolved),path.resolve(os.tmpdir()));assert.ok(path.basename(resolved).startsWith('rcl-browser-test-'));
     fs.rmSync(resolved,{recursive:true,force:true});
