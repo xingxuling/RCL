@@ -57,7 +57,8 @@ test('negative inputs and Text labels are computed by ordinary RCL; invalid auth
 });
 test('native event runtime preserves committed state after denied authority and stale revisions',async()=>{
   const runtime=await createNativeUiEventRuntime(source);
-  try{for(const e of UI_EVENTS)await runtime.dispatch(e);const before=runtime.snapshot();assert.equal(before.state.count,1);assert.equal(before.revision,4);
+  try{assert.equal(runtime.target.environment, { win32: 'windows', linux: 'linux' }[process.platform]);
+    for(const e of UI_EVENTS)await runtime.dispatch(e);const before=runtime.snapshot();assert.equal(before.state.count,1);assert.equal(before.revision,4);
     await assert.rejects(()=>runtime.dispatch(UI_EVENTS[0],{authorized:false}),/RCL_AUTHORITY_DENIED/u);assert.deepEqual(runtime.snapshot(),before);assert.equal(runtime.failures()[0].code,'RCL_AUTHORITY_DENIED');
     await assert.rejects(()=>runtime.dispatch(UI_EVENTS[0],{expectedStateRoot:'0'.repeat(64)}),/RCL_UI_NATIVE_STALE_STATE/u);assert.deepEqual(runtime.snapshot(),before);
     assert.deepEqual(runtime.ledger().map(r=>r.nativeResult.history.map(h=>h.rule)),[['paint'],...Array.from({length:4},()=>['dispatch','paint'])]);

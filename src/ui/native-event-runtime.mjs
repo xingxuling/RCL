@@ -18,7 +18,9 @@ export function nativeUiExecutionErrorCode(error) {
     ?? /\b(RCL_AUTHORITY_DENIED)\b/u.exec(error.message)?.[1] ?? error.code ?? null;
 }
 /** Current UI state and render properties only come from the selected RCL target. */
-export async function createNativeUiEventRuntime(source,{factory=()=>createPortableNativeTarget('windows')}={}){
+export async function createNativeUiEventRuntime(source, {
+  factory = () => createPortableNativeTarget(process.platform === 'linux' ? 'linux' : 'windows'),
+} = {}) {
   const target=await factory(),directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-ui-native-')),ledger=[],failures=[];let projection,state,revision=0,busy=false,closed=false;
   async function run(event,authorized=true){
     const route = projection?.navigation?.currentRoute ?? null;
