@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { readUtf8JsonFile } from './utf8-file.mjs';
 import {
   DEFAULT_DEBUG_REPLAY_SOURCE,
   DEFAULT_DEBUG_REPLAY_TYPE_MODULES,
@@ -55,7 +56,7 @@ function admitDebugTrace(trace) {
 
 function readJson(pathname, fallback = {}) {
   if (!pathname) return fallback;
-  return JSON.parse(fs.readFileSync(pathname, 'utf8'));
+  return readUtf8JsonFile(pathname);
 }
 
 function locationEquals(source, breakpointLocation) {
@@ -374,8 +375,8 @@ function resolveFrameForCommand(session, command = 'next') {
 }
 
 export function stepDebugSession(sessionOrPath, options = {}) {
-  const session = typeof sessionOrPath === 'string' ? JSON.parse(fs.readFileSync(sessionOrPath, 'utf8')) : sessionOrPath;
-  const trace = options.trace ?? (options.tracePath ? JSON.parse(fs.readFileSync(options.tracePath, 'utf8')) : null);
+  const session = typeof sessionOrPath === 'string' ? readUtf8JsonFile(sessionOrPath) : sessionOrPath;
+  const trace = options.trace ?? (options.tracePath ? readUtf8JsonFile(options.tracePath) : null);
   admitDebugSession(session, trace, options);
   return stepAdmittedDebugSession(session, trace, options);
 }
@@ -541,7 +542,7 @@ export function writeDebugSessionReports(sourcePath, typePath, outputDir = fs.mk
 }
 
 export function stepDebugSessionFromFiles(sessionPath, command = 'next', outputDir = null, options = {}) {
-  const session = JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
+  const session = readUtf8JsonFile(sessionPath);
   const inferredTracePath = options.tracePath ?? path.join(path.dirname(sessionPath), 'trace.json');
   const tracePath = fs.existsSync(inferredTracePath) ? inferredTracePath : null;
   return stepDebugSession(session, { command, outputDir, tracePath });

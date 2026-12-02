@@ -11,3 +11,7 @@ export function decodeUtf8(bytes, code = 'RCL_SOURCE_UTF8_INVALID', filePath) {
 export function readUtf8File(file, code) {
   return decodeUtf8(fs.readFileSync(file), code, file);
 }
+
+export function readUtf8JsonFile(file) {
+  return JSON.parse(readUtf8File(file, 'RCL_JSON_UTF8_INVALID'));
+}

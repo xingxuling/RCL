@@ -16,6 +16,8 @@ import {
   querySourceMapRuntime,
   runExecutionTrace,
   runDebugSession,
+  createDebugReplayCursor,
+  buildProfilerReportFromTrace,
   replayTrace,
   writeTraceRunReports,
   runDebugMapDemo,
@@ -117,6 +119,30 @@ test('P4 deterministic replay recomputes the same trace summary roots', () => {
   assert.equal(replayA.replayRoot, replayB.replayRoot);
   assert.equal(replayA.recomputedSummaryRoot, result.trace.summaryRoot);
   assert.equal(replayA.recomputedTraceRoot, result.trace.traceRoot);
+});
+
+test('replay, cursor and profiler reject trace bytes that only match after UTF-8 replacement', (t) => {
+  const root = tmpdir('trace-encoding');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'trace.json');
+  const result = runDebugSession({ source: 'reality Editor { facet label : Text = "\uFFFD" }', typeModuleSources: {} });
+  assert.equal(result.ok, true);
+  const bytes = Buffer.from(JSON.stringify(result.trace));
+  const replacement = Buffer.from('\uFFFD');
+  const offset = bytes.indexOf(replacement);
+  assert.ok(offset >= 0);
+  fs.writeFileSync(file, bytes);
+  assert.equal(replayTrace(file).deterministicReplay, true);
+  assert.ok(createDebugReplayCursor(result.session, { tracePath: file }).snapshot());
+  assert.ok(buildProfilerReportFromTrace(file).profilerRoot);
+
+  const malformed = Buffer.concat([bytes.subarray(0, offset), Buffer.from([0x80]), bytes.subarray(offset + replacement.length)]);
+  assert.equal(malformed.toString('utf8'), bytes.toString('utf8'));
+  fs.writeFileSync(file, malformed);
+  const diagnostic = { code: 'RCL_JSON_UTF8_INVALID', filePath: file };
+  assert.throws(() => replayTrace(file), diagnostic);
+  assert.throws(() => createDebugReplayCursor(result.session, { tracePath: file }), diagnostic);
+  assert.throws(() => buildProfilerReportFromTrace(file), diagnostic);
 });
 
 test('P4 trace-run and replay-trace CLI write verifiable JSON reports', () => {

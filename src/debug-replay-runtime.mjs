@@ -7,7 +7,7 @@ import { compileRealityToBytecode, decodeBytecode, OPCODES } from './bytecode.mj
 import { runNativeBytecode } from './native-vm.mjs';
 import { realityRoot } from './canonical.mjs';
 import { readTypedModuleSourcesFromDir } from './type-module-kernel.mjs';
-import { readUtf8File } from './utf8-file.mjs';
+import { readUtf8File, readUtf8JsonFile } from './utf8-file.mjs';
 import {
   DEFAULT_TYPED_GC_SOURCE,
   DEFAULT_TYPED_GC_TYPE_MODULES,
@@ -675,7 +675,7 @@ export function runExecutionTrace(input = {}, options = {}) {
 }
 
 export function replayTrace(traceOrPath, options = {}) {
-  const trace = typeof traceOrPath === 'string' ? JSON.parse(fs.readFileSync(traceOrPath, 'utf8')) : traceOrPath;
+  const trace = typeof traceOrPath === 'string' ? readUtf8JsonFile(traceOrPath) : traceOrPath;
   const roots = computeTraceRoots(trace);
   const replay = {
     format: RCL_TRACE_REPLAY_FORMAT,
@@ -750,7 +750,7 @@ export function buildDebugReport({ sourceMapRuntime, trace, replay, typedGc, nat
 }
 
 export function writeTraceRunReports(sourcePath, typePath, outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-trace-run-')), options = {}) {
-  const watchpoints = options.watchpoints ?? (options.watchpointsPath ? JSON.parse(fs.readFileSync(options.watchpointsPath, 'utf8')) : []);
+  const watchpoints = options.watchpoints ?? (options.watchpointsPath ? readUtf8JsonFile(options.watchpointsPath) : []);
   const result = runExecutionTrace({ sourcePath, typePath, watchpoints, nativeRuntime: options.nativeRuntime ?? {} });
   if (!result.ok) return result;
   fs.mkdirSync(outputDir, { recursive: true });

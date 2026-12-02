@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { buildFacetOccurrences } from './lsp-facet-occurrences.mjs';
 import { compileReality } from './compiler.mjs';
 import { getTokenSourceRange, lexReality } from './lexer.mjs';
-import { decodeUtf8, readUtf8File } from './utf8-file.mjs';
+import { decodeUtf8, readUtf8File, readUtf8JsonFile } from './utf8-file.mjs';
 import {
   DEFAULT_DEBUG_REPLAY_SOURCE,
   DEFAULT_DEBUG_REPLAY_TYPE_MODULES,
@@ -56,7 +56,7 @@ function sha256(value) {
 
 function readJson(pathname, fallback = null) {
   if (!pathname) return fallback;
-  return JSON.parse(fs.readFileSync(pathname, 'utf8'));
+  return readUtf8JsonFile(pathname);
 }
 
 function readText(pathname, fallback = '') {

@@ -75,6 +75,27 @@ test('P4.3 LSP Query reports are deterministic and cover hover, definition, symb
   assert.ok(completion.result.some(item => item.label === 'app.session'));
 });
 
+test('LSP queries reject a persisted index containing invalid UTF-8', (t) => {
+  const root = tmpdir('index-encoding');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const indexPath = path.join(root, 'index.json');
+  const built = buildLspIndex({
+    source: 'reality Editor { facet value : Number = 1 }',
+    sourceFile: path.join(root, 'Editor \uFFFD.rcl'),
+    typeModuleSources: {},
+  });
+  assert.equal(built.ok, true);
+  const encoded = JSON.stringify(built.lspIndex);
+  assert.ok(encoded.includes('\uFFFD'));
+  fs.writeFileSync(indexPath, encoded);
+  const query = { kind: 'hover', facet: 'value' };
+  assert.equal(queryLspIndex(indexPath, query).ok, true);
+
+  const [before, ...after] = encoded.split('\uFFFD');
+  fs.writeFileSync(indexPath, Buffer.concat([Buffer.from(before), Buffer.from([0x80]), Buffer.from(after.join('\uFFFD'))]));
+  assert.throws(() => queryLspIndex(indexPath, query), { code: 'RCL_JSON_UTF8_INVALID', filePath: indexPath });
+});
+
 test('P4.3 LSP Index emits diagnostic-only reports for invalid source', () => {
   const result = buildLspIndex({ source: 'reality Bad { facet x : Missing = 1 }', typeModuleSources: {} });
   assert.equal(result.ok, false);
