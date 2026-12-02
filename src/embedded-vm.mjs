@@ -2,12 +2,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { defaultNativeExecutablePath } from './native-vm-materialization.mjs';
 import { readNativeUtf8Lines } from './native-utf8-lines.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const DEFAULT_NATIVE_DAEMON_PATH = defaultNativeExecutablePath(ROOT, 'rclvmd');
+const daemonDigest = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+const daemonChanged = () => Object.assign(new Error('The embedded VM daemon changed during launch'), { code: 'RCL_EMBEDDED_VM_DAEMON_CHANGED' });
 
 export class EmbeddedNativeVm {
   #exit;
@@ -19,6 +22,8 @@ export class EmbeddedNativeVm {
     if (!inMemory && typeof bytecodeOrPath !== 'string') throw new TypeError('EmbeddedNativeVm expects bytecode or a file path');
     this.daemonPath = options.daemonPath ?? DEFAULT_NATIVE_DAEMON_PATH;
     if (!fs.existsSync(this.daemonPath)) throw new Error(`RCL daemon missing at ${this.daemonPath}`);
+    const observedDaemonSha256 = fs.statSync(this.daemonPath).isFile() ? daemonDigest(this.daemonPath) : undefined;
+    if (options.expectedDaemonSha256 !== undefined && observedDaemonSha256 !== options.expectedDaemonSha256) throw daemonChanged();
     this.tempDir = null;
     this.pending = [];
     try {
@@ -59,6 +64,13 @@ export class EmbeddedNativeVm {
     this.process.stdin.on('error', error => { this.#fail(error); this.process.kill(); });
     this.ready = this.#next().then(reply => {
       if (reply?.status !== 'ready') throw Object.assign(new Error('Embedded VM did not become ready'), { code: 'RCL_EMBEDDED_VM_NOT_READY' });
+      let current;
+      try { current = daemonDigest(this.daemonPath); }
+      catch { /* A disappeared or unreadable executable fails the identity check. */ }
+      if (current === undefined || current !== observedDaemonSha256) {
+        this.process.kill();
+        throw daemonChanged();
+      }
       return reply;
     }).catch(async error => { await this.close(); throw error; });
     // The caller may close an instance without ever awaiting readiness.

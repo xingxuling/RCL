@@ -24,6 +24,7 @@ export function createPortableEmbeddedTarget({ host = 'windows' } = {}) {
     binary = { path: daemonPath, sha256: sha256(fs.readFileSync(path.join(ROOT, daemonPath))) };
   }
   const daemonPath = path.join(ROOT, binary.path);
+  const daemonSha256 = binary.sha256;
   let instance, loadedHash, disposed;
   let runs = 0;
   let pending = Promise.resolve();
@@ -40,6 +41,7 @@ export function createPortableEmbeddedTarget({ host = 'windows' } = {}) {
       await closeInstance();
       const opened = new EmbeddedNativeVm(bytes, {
         daemonPath,
+        expectedDaemonSha256: daemonSha256,
         env: { RCL_SEMANTIC_STATE_ROOT_ALGORITHM: RCL_SEMANTIC_STATE_ROOT_V2 },
       });
       await opened.ready;

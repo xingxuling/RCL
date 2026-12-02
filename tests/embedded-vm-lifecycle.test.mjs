@@ -98,3 +98,37 @@ test('embedded VM rejects invalid UTF-8 without accepting the native result', as
     assert.equal(fs.existsSync(vm.tempDir), false);
   } finally { await vm.close(); }
 });
+
+test('embedded VM checks the daemon digest both before dispatch and after readiness', { skip: process.platform === 'win32' }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-embedded-daemon-identity-'));
+  const file = path.join(directory, 'rclvmd');
+  const replacement = path.join(directory, 'replacement');
+  let vm;
+  let launches = 0;
+  const spawn = childProcess.spawn;
+  try {
+    fs.copyFileSync(daemonPath, file);
+    fs.chmodSync(file, 0o700);
+    fs.writeFileSync(replacement, '#!/bin/sh\nexec "$RCL_TEST_ORIGINAL_DAEMON" "$@"\n', { mode: 0o700 });
+    t.mock.method(childProcess, 'spawn', function (command, args, options) {
+      if (command === file) {
+        launches++;
+        fs.renameSync(replacement, file);
+      }
+      return spawn.call(this, command, args, options);
+    });
+    syncBuiltinESMExports();
+    assert.throws(() => new EmbeddedNativeVm(bytecode, { daemonPath: file, expectedDaemonSha256: '0'.repeat(64) }), { code: 'RCL_EMBEDDED_VM_DAEMON_CHANGED' });
+    assert.equal(launches, 0);
+    vm = new EmbeddedNativeVm(bytecode, { daemonPath: file, env: { RCL_TEST_ORIGINAL_DAEMON: daemonPath } });
+    await assert.rejects(vm.ready, { code: 'RCL_EMBEDDED_VM_DAEMON_CHANGED' });
+    assert.equal(launches, 1);
+    assert.throws(() => process.kill(vm.process.pid, 0), { code: 'ESRCH' });
+    assert.equal(fs.existsSync(vm.tempDir), false);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await vm?.close(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  }
+});
