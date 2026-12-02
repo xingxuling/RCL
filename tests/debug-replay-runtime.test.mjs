@@ -65,6 +65,12 @@ test('P4 Source Map Runtime can be queried by state path, facet, semantic node, 
   const instruction = querySourceMapRuntime(sourceMapRuntime, { instructionIndex: firstStore.instructionIndex });
   assert.equal(instruction.ok, true);
   assert.equal(instruction.result.facet, 'app.session');
+  const { instructionRanges, instructions, stateIndex } = sourceMapRuntime;
+  for (const range of instructionRanges) {
+    assert.deepEqual(stateIndex[range.facetPath].instructionRange, range);
+    assert.ok(instructions.slice(range.start, range.end + 1).every(item => item.facet === range.facetPath));
+  }
+  assert.ok(instructions.slice(instructionRanges.at(-1).end + 1).every(item => item.facet === null));
   const source = sourceMapRuntime.facets['app.session'].source;
   const location = querySourceMapRuntime(sourceMapRuntime, { location: source });
   assert.equal(location.ok, true);

@@ -120,22 +120,26 @@ function compileDebugProgram({ source, typeModuleSources = null, typeModuleDir =
 }
 
 function mapFacetInstructionRanges(program, decoded, sourceMapRuntime) {
+  const decodedInstructions = decoded.instructions ?? [];
   const ranges = [];
-  const facetByPath = new Map(program.facets.map(facet => [facet.path, facet]));
+  const rangesByFacet = new Map();
+  const facetPaths = new Set(program.facets.map(facet => facet.path));
   let rangeStart = 0;
-  for (const instruction of decoded.instructions ?? []) {
+  for (const instruction of decodedInstructions) {
     if (instruction.op !== OPCODES.STORE_STATE) continue;
     const pathKey = stringOperand(decoded, instruction.a);
-    const facet = facetByPath.get(pathKey);
-    if (!facet) continue;
-    ranges.push({ facetPath: pathKey, start: rangeStart, end: instruction.index });
+    if (!facetPaths.has(pathKey)) continue;
+    const range = { facetPath: pathKey, start: rangeStart, end: instruction.index };
+    ranges.push(range);
+    if (!rangesByFacet.has(pathKey)) rangesByFacet.set(pathKey, range);
     rangeStart = instruction.index + 1;
     if (ranges.length >= program.facets.length) break;
   }
-  const rangesByFacet = new Map(ranges.map(item => [item.facetPath, item]));
-  const instructions = (decoded.instructions ?? []).map(instruction => {
-    const range = ranges.find(item => instruction.index >= item.start && instruction.index <= item.end) ?? null;
-    const facet = range ? sourceMapRuntime.facets[range.facetPath] : null;
+  let rangeIndex = 0;
+  const instructions = decodedInstructions.map(instruction => {
+    while (rangeIndex < ranges.length && ranges[rangeIndex].end < instruction.index) rangeIndex += 1;
+    const range = ranges[rangeIndex];
+    const facet = range && instruction.index >= range.start ? sourceMapRuntime.facets[range.facetPath] : null;
     return {
       instructionIndex: instruction.index,
       opcode: instruction.name,
@@ -202,7 +206,7 @@ export function buildSourceMapRuntime(input, options = {}) {
     semanticNodeId: facet.semanticNodeId,
     source: facet.source,
     canonicalType: facet.canonicalType,
-    instructionRange: instructionMap.ranges.find(item => item.facetPath === facet.path) ?? null,
+    instructionRange: instructionMap.rangesByFacet.get(facet.path) ?? null,
   }]));
   const semanticIndex = Object.fromEntries(Object.values(facets).map(facet => [facet.semanticNodeId, {
     semanticNodeId: facet.semanticNodeId,
