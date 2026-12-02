@@ -50,7 +50,8 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
   let tools,sqliteVersion;
   try{
     tools=await loadNativeTools(host,directory);
-    open();sqliteVersion=db.prepare('SELECT sqlite_version() AS version').get().version;
+    db = open();
+    sqliteVersion = db.prepare('SELECT sqlite_version() AS version').get().version;
   }catch(error){try{db?.close();}finally{cleanup();}throw error;}
   const compiler=path.resolve(ROOT,tools.compiler.path),vm=path.resolve(ROOT,tools.vm.path);
   const compilerDigest = tools.compiler.sha256, vmDigest = tools.vm.sha256;
@@ -125,12 +126,27 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
       if(result.sourceRoot!==sourceRoot)throw new Error('RCLC_SQLITE_SOURCE_ROOT_MISMATCH');return JSON.stringify(result);
     });
   }
-  function open(){db=new DatabaseSync(database);db.exec(SCHEMA);db.function('rcl_compile',compileSql);db.function('rcl_execute',executeSql);}
+  function open() {
+    const connection = new DatabaseSync(database);
+    try {
+      connection.exec(SCHEMA);
+      connection.function('rcl_compile', compileSql);
+      connection.function('rcl_execute', executeSql);
+      return connection;
+    } catch (error) {
+      try { connection.close(); }
+      catch (cleanupError) { error.cleanupError = cleanupError; }
+      throw error;
+    }
+  }
   const binding={owner:'RCL_SQLITE_DYNAMIC_COMPILER',environment:'database',engine:'SQLite',sqliteVersion,
     schemaHash:sha(SCHEMA),session,database,...tools,
     hostRuntime:{path:process.execPath,sha256:sha(fs.readFileSync(process.execPath)),version:process.version},
     transport:'SQL_SCALAR_FUNCTION_NATIVE_COMPILER_AND_VM',referenceCompilationUsed:false,referenceExecutionUsed:false,opaqueSqlSemanticDelegation:false,cloudDeploymentClaimed:false,securitySandboxClaimed:false};
-  function stats(){return{...db.prepare('SELECT (SELECT count(*) FROM artifacts) AS artifacts,(SELECT count(*) FROM sources) AS sources,(SELECT count(*) FROM jobs) AS jobs').get(),isTransaction:db.isTransaction};}
+  function stats(connection = db) {
+    const counts = connection.prepare('SELECT (SELECT count(*) FROM artifacts) AS artifacts,(SELECT count(*) FROM sources) AS sources,(SELECT count(*) FROM jobs) AS jobs').get();
+    return { ...counts, isTransaction: connection.isTransaction };
+  }
   function putArtifact(bytes) {
     const hash = sha(bytes);
     const inserted = db.prepare('INSERT OR IGNORE INTO artifacts(hash,bytecode) VALUES (?,?)').run(hash, bytes);
@@ -218,7 +234,24 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
     execute(file,sourceRoot){const started=performance.now();return{...transaction('execute',fs.readFileSync(file),null,sourceRoot),ms:performance.now()-started};},
     inspectJob(id){guard();const r=row(id);return r?persisted(r):null;},
     inspectCounts(){guard();return stats();},
-    reopen(){guard();if(db.isTransaction)throw new Error('RCLC_SQLITE_REOPEN_TRANSACTION');const before=stats();db.close();open();const after=stats();if(JSON.stringify(before)!==JSON.stringify(after))throw new Error('RCLC_SQLITE_REOPEN_DRIFT');return{before,after,reopened:true,sqliteVersion:binding.sqliteVersion};},
+    reopen() {
+      guard();
+      if (db.isTransaction) throw new Error('RCLC_SQLITE_REOPEN_TRANSACTION');
+      const before = stats();
+      const replacement = open();
+      let after;
+      try {
+        after = stats(replacement);
+        if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error('RCLC_SQLITE_REOPEN_DRIFT');
+        db.close();
+      } catch (error) {
+        try { replacement.close(); }
+        catch (cleanupError) { error.cleanupError = cleanupError; }
+        throw error;
+      }
+      db = replacement;
+      return { before, after, reopened: true, sqliteVersion: binding.sqliteVersion };
+    },
     dispose(){if(closed)return;closed=true;try{db.close();}finally{cleanup();}},
   };
 }

@@ -64,6 +64,49 @@ test('SQLite removes native staging files after each compile or execute attempt'
   assert.deepEqual(fs.readFileSync(output), compileRealityToBytecode(source));
 });
 
+test('SQLite keeps the active connection when configuring a replacement fails', { skip: !linuxHost }, async t => {
+  const target = await createSqliteCompilerTarget({ host: 'linux' });
+  const { DatabaseSync } = await import('node:sqlite');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-sqlite-reopen-test-'));
+  const source = 'reality ResumableDb { facet value : Number = 42 }';
+  const artifact = path.join(directory, 'input.rbc');
+  const root = compileReality(source).programRoot;
+  fs.writeFileSync(artifact, compileRealityToBytecode(source));
+  t.after(() => {
+    t.mock.restoreAll();
+    target.dispose();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const previous = target.execute(artifact, root);
+  const before = target.inspectCounts();
+  const register = DatabaseSync.prototype.function;
+  const close = DatabaseSync.prototype.close;
+  const closed = new Set();
+  let candidate;
+  t.mock.method(DatabaseSync.prototype, 'function', function (name, ...args) {
+    if (name === 'rcl_execute') {
+      candidate = this;
+      throw Object.assign(new Error('fixture registration failed'), { code: 'RCL_REOPEN_FIXTURE' });
+    }
+    return register.call(this, name, ...args);
+  });
+  t.mock.method(DatabaseSync.prototype, 'close', function () {
+    closed.add(this);
+    return close.call(this);
+  });
+  assert.throws(() => target.reopen(), { code: 'RCL_REOPEN_FIXTURE' });
+  assert.ok(candidate);
+  assert.deepEqual([...closed], [candidate]);
+  assert.deepEqual(target.inspectCounts(), before);
+  assert.deepEqual(target.inspectJob(previous.transaction.id), previous.transaction.persisted);
+  assert.equal(target.execute(artifact, root).result.state.value, 42);
+
+  t.mock.restoreAll();
+  const reopened = target.reopen();
+  assert.deepEqual(reopened.before, reopened.after);
+  assert.equal(target.execute(artifact, root).result.state.value, 42);
+});
+
 test('SQLite functions self-compile supplied generations, persist jobs, rollback failures and recover after reopen',{skip:process.platform!=='win32'&&!linuxHost},async()=>{
   const target=await createSqliteCompilerTarget(linuxHost?{host:'linux'}:undefined);
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-sqlite-compiler-test-'));
