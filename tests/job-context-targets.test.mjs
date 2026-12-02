@@ -27,12 +27,14 @@ test('cold handler execution has distinct exited process identities',{skip:proce
   assert.equal(new Set(control.handlerPids).size,2);assert.throws(()=>target.execute(artifact,'0'.repeat(64)),/SOURCE_ROOT_MISMATCH/u);
   if(linuxHost)assert.match(target.binding.nativeSourceRoot,/^[0-9a-f]{64}$/u);
 },linuxHost?{host:'linux'}:undefined));
-test('SQLite invokes native RCL inside real commits, reopen recovery and rollback',async()=>using('database',async(target,artifact,root,execution)=>{
+test('SQLite invokes native RCL inside real commits, reopen recovery and rollback',{skip:process.platform!=='win32'&&!linuxHost},async()=>using('database',async(target,artifact,root,execution)=>{
   assert.equal(execution.committed,true);assert.equal(execution.sqlFunction,'rcl_execute');assert.equal(execution.sqlInvocations,1);
   const recovered=target.verifyRecovery(artifact,root);assert.equal(recovered.reopened,true);assert.equal(recovered.stateRoot,execution.result.stateRoot);
   const rollback=target.verifyRollback(artifact,root);assert.equal(rollback.wrongRootRejected,true);assert.equal(rollback.before,rollback.after);
   const corrupt=artifact+'.corrupt';fs.writeFileSync(corrupt,'RCLB');assert.throws(()=>target.execute(corrupt),/RCL_NATIVE_TRUNCATED/u);
-}));
+  assert.equal(target.execute(artifact,root).result.stateRoot,execution.result.stateRoot);
+  if(linuxHost)assert.match(target.binding.nativeSourceRoot,/^[0-9a-f]{64}$/u);
+},linuxHost?{host:'linux'}:undefined));
 test('worker-thread dataflow rejects excess in-flight work and roots every result',{skip:process.platform!=='win32'&&!linuxHost},async()=>using('dataflow-runtime',async(target,artifact,root,execution)=>{
   assert.equal(execution.threadId,target.binding.threadId);assert.deepEqual(execution.stages,['source-binding','native-execution','receipt-sink']);
   assert.equal(execution.inputHash,(await import('node:crypto')).createHash('sha256').update(fs.readFileSync(artifact)).digest('hex'));
