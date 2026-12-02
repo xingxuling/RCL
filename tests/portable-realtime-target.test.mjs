@@ -55,6 +55,41 @@ for (const [name, createTarget] of [['portable', createPortableRealtimeTarget], 
   });
 }
 
+test('portable real-time VM runs the captured artifact when its original file changes at dispatch', { skip: !linuxHost && process.platform !== 'win32' }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-realtime-test-'));
+  const source = 'reality TimedSnapshot { facet value : Number = 7 * 7 }';
+  const artifact = path.join(directory, 'program.rbc');
+  const before = compileRealityToBytecode(source);
+  const changed = compileRealityToBytecode(source.replace('7 * 7', '3 * 3'));
+  let target;
+  let snapshot;
+  try {
+    fs.writeFileSync(artifact, before);
+    target = await createPortableRealtimeTarget({ host: linuxHost ? 'linux' : 'windows' });
+    const spawn = childProcess.spawn;
+    t.mock.method(childProcess, 'spawn', function (command, args, options) {
+      if (/^rclvm(?:\.exe)?$/iu.test(path.basename(command)) && args.length === 1) {
+        snapshot = args[0];
+        fs.writeFileSync(artifact, changed);
+      }
+      return spawn.call(this, command, args, options);
+    });
+    syncBuiltinESMExports();
+    const executed = await target.execute(artifact, compileReality(source).programRoot);
+    assert.equal(executed.result.state.value, 49);
+    assert.deepEqual(fs.readFileSync(artifact), changed);
+    assert.ok(snapshot);
+    assert.notEqual(snapshot, artifact);
+    assert.equal(fs.existsSync(snapshot), false);
+    assert.equal(fs.existsSync(path.dirname(snapshot)), false);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await target?.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  }
+});
+
 test('real monotonic release, child deadlines/cancellation, source-owned publication and recovery',{
   skip:!linuxHost&&process.platform!=='win32',
 },async()=>{

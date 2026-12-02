@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
@@ -9,6 +10,7 @@ import {createNativeRealitySession} from './native-session.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 import {decodeUtf8} from './utf8-file.mjs';
+import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),SOURCE='examples/runtime-hosts/realtime-gate.rcl';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex'),cache=new Map();
 const error=(code,message=code)=>Object.assign(new Error(JSON.stringify({code,message})),{code});
@@ -116,9 +118,12 @@ export async function createPortableRealtimeTarget({host='windows'}={}){
         entry=await invoke({rule:'admit',inputs:{'event.root':sourceRoot,'event.now':admittedAt,'event.release':release,'event.deadline':deadline,'event.cancelled':signal.aborted}});
         if(entry.status!=='realized')throw error('RCL_REALTIME_NOT_RELEASED_OR_EXPIRED');admitted=true;
         if(sha(fs.readFileSync(file))!==artifactHash)throw error('RCL_REALTIME_INPUT_BINDING');
-        if(signal.aborted)throw error('RCL_REALTIME_CANCELLED');
-        if(performance.now()>deadline)throw error('RCL_REALTIME_DEADLINE_EXPIRED');
-        const executed=await childExecution(file,sourceRoot,deadline,signal);nativeTrace=executed.nativeTrace;
+        const executed = await withCompilerRequestFiles(os.tmpdir(), [[artifactHash + '.rbc', bytes]], snapshot => {
+          if (signal.aborted) throw error('RCL_REALTIME_CANCELLED');
+          if (performance.now() > deadline) throw error('RCL_REALTIME_DEADLINE_EXPIRED');
+          return childExecution(snapshot, sourceRoot, deadline, signal);
+        });
+        nativeTrace = executed.nativeTrace;
         const publishedAt=performance.now(),completion=await invoke({rule:'publish',inputs:{'event.now':publishedAt,'event.success':true,'event.cancelled':signal.aborted}});
         if(completion.status!=='realized')throw error('RCL_REALTIME_PUBLICATION_NOT_ADMITTED');
         return{result:executed.result,ms:performance.now()-started,realtimeTrace:{nonce,index,sourceRoot,artifactHash,stateRoot:executed.result.stateRoot,
