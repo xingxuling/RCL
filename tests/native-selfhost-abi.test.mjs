@@ -3,7 +3,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { compileRealityToBytecode, decodeBytecode } from '../src/bytecode.mjs';
@@ -162,11 +163,46 @@ test('staged native compilation rechecks input aliases before publication', { sk
   const compilerPath = path.join(dir, 'test-compiler');
   const source = 'reality Aliases { facet value : Truth = true }';
   fs.writeFileSync(sourcePath, source);
-  fs.writeFileSync(compilerPath, '#!/bin/sh\n"$RCL_TEST_COMPILER" "$@" && ln "$2" "$RCL_TEST_OUTPUT"\n', { mode: 0o700 });
-  const options = { compilerPath, env: { RCL_TEST_COMPILER: DEFAULT_NATIVE_COMPILER_PATH, RCL_TEST_OUTPUT: outputPath } };
+  fs.writeFileSync(compilerPath, '#!/bin/sh\n"$RCL_TEST_COMPILER" "$@" && ln "$RCL_TEST_SOURCE" "$RCL_TEST_OUTPUT"\n', { mode: 0o700 });
+  const options = { compilerPath, env: { RCL_TEST_COMPILER: DEFAULT_NATIVE_COMPILER_PATH, RCL_TEST_SOURCE: sourcePath, RCL_TEST_OUTPUT: outputPath } };
   assert.throws(() => runNativeCompiler(path.join(ROOT, 'selfhost/compiler.rbc'), sourcePath, outputPath, options), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
   assert.equal(fs.readFileSync(sourcePath, 'utf8'), source);
   assert.equal(fs.statSync(sourcePath, { bigint: true }).ino, fs.statSync(outputPath, { bigint: true }).ino);
+});
+
+test('direct native compilation keeps both submitted input files stable during dispatch', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-compiler-inputs-'));
+  const compiler = path.join(directory, 'compiler.rbc');
+  const source = path.join(directory, 'source.rcl');
+  const output = path.join(directory, 'program.rbc');
+  const original = 'reality CapturedCompilerInput { facet value : Number = 49 }';
+  const changed = original.replace('49', '9');
+  const seed = fs.readFileSync(path.join(ROOT, 'selfhost/compiler.rbc'));
+  let snapshot;
+  try {
+    fs.writeFileSync(compiler, seed);
+    fs.writeFileSync(source, original);
+    const spawn = childProcess.spawnSync;
+    t.mock.method(childProcess, 'spawnSync', function (command, args, options) {
+      if (command === DEFAULT_NATIVE_COMPILER_PATH && args.length === 3) {
+        snapshot = path.dirname(args[0]);
+        fs.writeFileSync(compiler, 'RCLB');
+        fs.writeFileSync(source, changed);
+      }
+      return spawn.call(this, command, args, options);
+    });
+    syncBuiltinESMExports();
+    const result = runNativeCompiler(compiler, source, output);
+    assert.deepEqual(result.bytecode, compileRealityToBytecode(original));
+    assert.equal(fs.readFileSync(compiler, 'utf8'), 'RCLB');
+    assert.equal(fs.readFileSync(source, 'utf8'), changed);
+    assert.ok(snapshot);
+    assert.equal(fs.existsSync(snapshot), false);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 function assemblePushStressBytecode(pushCount) {

@@ -218,10 +218,19 @@ export function runNativeCompiler(compilerBytecodePath, sourcePath, outputPath, 
   const env = { ...process.env, ...options.env };
   if (options.outputState) env.RCLC_OUTPUT_STATE = options.outputState;
   const directWindowsOutput = process.platform === 'win32' && compilerPath === DEFAULT_NATIVE_COMPILER_PATH;
-  const directory = directWindowsOutput ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-compiler-'));
-  const nativeOutput = directory ? path.join(directory, 'program.rbc') : outputPath;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-compiler-'));
+  const nativeOutput = directWindowsOutput ? outputPath : path.join(directory, 'program.rbc');
   try {
-    const result = spawnSync(compilerPath, [compilerBytecodePath, sourcePath, nativeOutput], {
+    const sourceInput = path.join(directory, 'source.rcl');
+    const compilerInput = path.join(directory, 'compiler.rbc');
+    for (const [input, snapshot, code] of [
+      [sourcePath, sourceInput, 'RCLC_SOURCE_IO'],
+      [compilerBytecodePath, compilerInput, 'RCLC_COMPILER_FAILURE'],
+    ]) {
+      try { fs.copyFileSync(input, snapshot); }
+      catch (error) { throw new RCLNativeVMError({ code, message: error.message }); }
+    }
+    const result = spawnSync(compilerPath, [compilerInput, sourceInput, nativeOutput], {
       encoding: 'buffer',
       env,
       maxBuffer: options.maxBuffer ?? 16 * 1024 * 1024,
@@ -260,14 +269,14 @@ export function runNativeCompiler(compilerBytecodePath, sourcePath, outputPath, 
     } catch (error) {
       throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_OUTPUT', message: `Invalid native compiler artifact: ${error.message}` }, { result: processDetails() });
     }
-    if (directory) {
+    if (!directWindowsOutput) {
       ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths);
       publishBytecode(outputPath, bytecode);
       if (payload?.output === nativeOutput) payload.output = outputPath;
     }
     return { ...payload, ...(nativeCompilerBinding ? { nativeCompilerBinding } : {}), outputPath, bytecode };
   } finally {
-    if (directory) fs.rmSync(directory, { recursive: true, force: true });
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 }
 
