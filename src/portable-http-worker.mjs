@@ -11,6 +11,11 @@ function publish(name, contents) {
   fs.writeFileSync(temporary,contents);
   fs.renameSync(temporary,destination);
 }
+function withRequestDirectory(operation) {
+  const directory = fs.mkdtempSync(path.join(root, 'request-'));
+  try { return operation(directory); }
+  finally { fs.rmSync(directory, { recursive: true, force: true }); }
+}
 let target;
 try {
   target=createPortableNativeTarget(host,{requireSourceBinding:true});
@@ -34,14 +39,22 @@ const server=http.createServer(async(request,response)=>{
       const bytes=Buffer.from(body.source,'utf8');
       if(bytes.toString('utf8')!==body.source)throw Object.assign(new Error('RCL_HTTP_SOURCE_UTF8_INVALID'),{code:'RCL_HTTP_SOURCE_UTF8_INVALID'});
       if(sha(bytes)!==body.sourceHash)throw new Error('RCL_HTTP_SOURCE_BINDING');
-      const file=path.join(root,body.sourceHash+'.rcl'),output=path.join(root,body.sourceHash+'.rbc');fs.writeFileSync(file,bytes);
-      const compiled=target.compile(file,output);return send(response,200,{ok:true,pid:process.pid,sourceHash:body.sourceHash,
+      const compiled = withRequestDirectory(directory => {
+        const file = path.join(directory, 'input.rcl');
+        fs.writeFileSync(file, bytes);
+        return target.compile(file, path.join(directory, 'output.rbc'));
+      });
+      return send(response,200,{ok:true,pid:process.pid,sourceHash:body.sourceHash,
         artifactHash:sha(compiled.bytecode),bytecode:compiled.bytecode.toString('base64'),compileMs:compiled.ms});
     }
     if(typeof body.bytecode!=='string'||!/^[0-9a-f]{64}$/u.test(body.artifactHash??''))throw new Error('RCL_HTTP_ARTIFACT_INPUT');
     const bytecode=Buffer.from(body.bytecode,'base64');if(sha(bytecode)!==body.artifactHash)throw new Error('RCL_HTTP_ARTIFACT_BINDING');
-    const file=path.join(root,body.artifactHash+'.rbc');fs.writeFileSync(file,bytecode);
-    const execution=target.execute(file,body.sourceRoot);return send(response,200,{ok:true,pid:process.pid,artifactHash:body.artifactHash,result:execution.result,executeMs:execution.ms});
+    const execution = withRequestDirectory(directory => {
+      const file = path.join(directory, 'input.rbc');
+      fs.writeFileSync(file, bytecode);
+      return target.execute(file, body.sourceRoot);
+    });
+    return send(response,200,{ok:true,pid:process.pid,artifactHash:body.artifactHash,result:execution.result,executeMs:execution.ms});
   }catch(error){const code=error.code??/"code"\s*:\s*"([A-Z0-9_]+)"/u.exec(error.message)?.[1]??'RCL_HTTP_REQUEST_FAILED';
     send(response,400,{ok:false,code,message:error.message});}
 });

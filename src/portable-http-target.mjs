@@ -11,6 +11,10 @@ import { RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot } from './sem
 const ROOT = path.resolve(import.meta.dirname, '..');
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
+function removeWorkerDirectory(directory) {
+  fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+}
+
 export function ensureHttpCompilerOutputIsSeparate(output, source, binding) {
   const assets = [binding.binary, binding.compilerBinary, binding.compilerArtifact];
   const inputs = [source, ...assets.map(asset => path.resolve(ROOT, asset.path))];
@@ -56,8 +60,8 @@ export function createPortableHttpTarget({ host = 'windows' } = {}) {
     const port = waitForWorker(directory, child.pid);
     return connectWorker(directory, child, port, token);
   } catch (error) {
-    child?.kill();
-    fs.rmSync(directory, { recursive: true, force: true });
+    try { child?.kill(); }
+    finally { removeWorkerDirectory(directory); }
     throw error;
   }
 }
@@ -89,6 +93,7 @@ function connectWorker(directory, child, port, token) {
     binding: { ...health.binding, execution: 'Native RCL compiler/VM behind authenticated loopback HTTP',
       context: 'server', transport: 'HTTP_LOOPBACK_127_0_0_1', workerPid: child.pid, hostedDeploymentClaimed: false },
     compile(source, output) {
+      if (disposed) throw new Error('RCL_HTTP_TARGET_CLOSED');
       if (output !== undefined) ensureHttpCompilerOutputIsSeparate(output, source, health.binding);
       const started = performance.now();
       const bytes = fs.readFileSync(source);
@@ -107,6 +112,7 @@ function connectWorker(directory, child, port, token) {
       return { bytecode, ms: performance.now() - started };
     },
     execute(file, sourceRoot) {
+      if (disposed) throw new Error('RCL_HTTP_TARGET_CLOSED');
       const started = performance.now();
       const bytecode = fs.readFileSync(file);
       const artifactHash = sha256(bytecode);
@@ -129,10 +135,13 @@ function connectWorker(directory, child, port, token) {
       return false;
     },
     dispose() {
-      if (disposed) return;
+      if (disposed) return removeWorkerDirectory(directory);
       disposed = true;
       try { request('/shutdown', {}); }
-      finally { child.kill(); }
+      finally {
+        try { child.kill(); }
+        finally { removeWorkerDirectory(directory); }
+      }
     },
   };
 }

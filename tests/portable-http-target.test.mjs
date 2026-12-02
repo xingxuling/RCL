@@ -82,3 +82,38 @@ test('HTTP worker reports Linux startup failure and removes its private staging 
     assert.deepEqual(fs.readdirSync(directory), []);
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('HTTP worker clears request files and its private directory on disposal', { skip: !supported }, (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-dispose-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const entry = new URL('../src/portable-http-target.mjs', import.meta.url).href;
+  const script = `
+    import assert from 'node:assert/strict';
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import { createPortableHttpTarget } from ${JSON.stringify(entry)};
+    const directory = ${JSON.stringify(directory)};
+    const source = path.join(directory, 'input.rcl');
+    const artifact = path.join(directory, 'program.rbc');
+    fs.writeFileSync(source, 'reality Cleanup { facet value : Number = 19 }');
+    const target = createPortableHttpTarget({ host: ${JSON.stringify(linuxHost ? 'linux' : 'windows')} });
+    const workspace = path.join(directory, fs.readdirSync(directory).find(name => name.startsWith('rcl-http-target-')));
+    try {
+      target.compile(source, artifact);
+      assert.equal(target.execute(artifact).result.state.value, 19);
+      fs.writeFileSync(source, 'not a reality');
+      assert.throws(() => target.compile(source, artifact));
+      fs.writeFileSync(artifact, 'invalid bytecode');
+      assert.throws(() => target.execute(artifact));
+      assert.deepEqual(fs.readdirSync(workspace).sort(), ['ready.json', 'worker.log']);
+    } finally { target.dispose(); }
+    assert.equal(fs.existsSync(workspace), false);
+    target.dispose();
+    assert.throws(() => target.compile(source, artifact), /RCL_HTTP_TARGET_CLOSED/u);
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+    env: { ...process.env, TMPDIR: directory, TMP: directory, TEMP: directory }, encoding: 'utf8', timeout: 20_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
