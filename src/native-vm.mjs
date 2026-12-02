@@ -99,6 +99,10 @@ function resolveRunnableNativeVm(options) {
 }
 
 export function runNativeBytecode(bytecodeOrPath, options = {}) {
+  const stagedBytecode = Buffer.isBuffer(bytecodeOrPath) || bytecodeOrPath instanceof Uint8Array;
+  if (!stagedBytecode && typeof bytecodeOrPath !== 'string') {
+    throw new TypeError('runNativeBytecode expects a bytecode Buffer, Uint8Array, or path');
+  }
   const stateRootAlgorithm = options.stateRootAlgorithm
     ?? options.env?.RCL_SEMANTIC_STATE_ROOT_ALGORITHM
     ?? process.env.RCL_SEMANTIC_STATE_ROOT_ALGORITHM
@@ -110,16 +114,13 @@ export function runNativeBytecode(bytecodeOrPath, options = {}) {
 
   let bytecodePath = bytecodeOrPath;
   let temporaryDir = null;
-  if (!Buffer.isBuffer(bytecodeOrPath) && !(bytecodeOrPath instanceof Uint8Array) && typeof bytecodeOrPath !== 'string') {
-    throw new TypeError('runNativeBytecode expects a bytecode Buffer, Uint8Array, or path');
-  }
-  if (Buffer.isBuffer(bytecodeOrPath) || bytecodeOrPath instanceof Uint8Array) {
+  if (stagedBytecode) {
     temporaryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-'));
     bytecodePath = path.join(temporaryDir, 'program.rbc');
-    fs.writeFileSync(bytecodePath, bytecodeOrPath);
   }
 
   try {
+    if (temporaryDir) fs.writeFileSync(bytecodePath, bytecodeOrPath);
     const result = spawnSync(vmPath, [bytecodePath], {
       encoding: 'utf8',
       env: {
