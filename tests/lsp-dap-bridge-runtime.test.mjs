@@ -22,6 +22,7 @@ import {
   buildDapBridge,
   buildIdeBridge,
   writeLspIndexReports,
+  writeDapBridgeReports,
   writeIdeBridgeReports,
   runLspDemo,
   runDapDemo,
@@ -303,6 +304,37 @@ test('DAP verifies trace-bound breakpoints and preserves the distinction between
   assert.equal(rows.disabled.line, undefined);
   assert.equal(rows['invalid-location'].line, 99);
   assert.deepEqual(bridge.messages.find(message => message.command === 'setBreakpoints').body.breakpoints, bridge.breakpoints);
+});
+
+test('DAP preserves recorded source paths independently of the exporting platform', t => {
+  const directory = tmpdir('dap-source-paths');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const source = 'reality RecordedSource {\n facet value : Number = 5\n}';
+  const debugConfig = { breakpoints: [{ id: 'value', facet: 'value' }] };
+  const cases = [
+    [String.raw`C:\projects\rcl\example.rcl`, String.raw`C:\projects\rcl\example.rcl`, 'example.rcl'],
+    [String.raw`\\share\rcl\example.rcl`, String.raw`\\share\rcl\example.rcl`, 'example.rcl'],
+    ['file:///C:/projects/rcl/example%20file.rcl', String.raw`C:\projects\rcl\example file.rcl`, 'example file.rcl'],
+    ['file://share/rcl/example%20file.rcl', String.raw`\\share\rcl\example file.rcl`, 'example file.rcl'],
+    ['/recorded/src/example.rcl', '/recorded/src/example.rcl', 'example.rcl'],
+    ['file:///recorded/src/example%20file.rcl', '/recorded/src/example file.rcl', 'example file.rcl'],
+    [path.join('relative', 'example.rcl'), path.resolve('relative', 'example.rcl'), 'example.rcl'],
+    [null, null, 'debug-replay.rcl'],
+  ];
+  for (const [sourceFile, expectedPath, expectedName] of cases) {
+    const built = runDebugSession({ source, sourceFile, typeModuleSources: {}, debugConfig });
+    assert.equal(built.ok, true);
+    const sessionPath = path.join(directory, 'session.json');
+    fs.writeFileSync(sessionPath, JSON.stringify(built.session));
+    const report = writeDapBridgeReports(sessionPath, directory);
+    const bridge = JSON.parse(fs.readFileSync(report.dapBridgePath, 'utf8'));
+    const frame = bridge.stackFrames.find(frame => frame.data.facet === 'value');
+    for (const location of [frame, bridge.breakpoints[0]]) {
+      assert.equal(location.source.path, expectedPath, sourceFile ?? 'anonymous');
+      assert.equal(location.source.name, expectedName, sourceFile ?? 'anonymous');
+      assert.equal(location.line, 2);
+    }
+  }
 });
 
 test('DAP associates shared breakpoint IDs with the recorded selector and condition', () => {

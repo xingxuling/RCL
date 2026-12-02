@@ -629,12 +629,25 @@ export function parseLspQueryArg(arg = 'hover') {
 }
 
 function dapSourceFromFrame(frame, fallbackUri = null) {
-  const source = frame?.source ?? null;
-  const rawPath = source?.file ?? fallbackUri ?? null;
-  const uri = rawPath?.startsWith?.('file://') ? rawPath : sourceUri(rawPath);
+  let file = frame?.source?.file ?? fallbackUri ?? null;
+  let pathStyle = path;
+  if (typeof file === 'string' && file) {
+    if (file.startsWith('file://')) {
+      const url = new URL(file);
+      const windows = Boolean(url.hostname) || /^\/[A-Za-z]:\//u.test(url.pathname);
+      file = fileURLToPath(url, { windows });
+      pathStyle = windows ? path.win32 : path.posix;
+    } else if (/^[A-Za-z]:[\\/]|^\\\\/u.test(file)) {
+      pathStyle = path.win32;
+    } else if (path.posix.isAbsolute(file)) {
+      pathStyle = path.posix;
+    } else {
+      file = path.resolve(file);
+    }
+  }
   return {
-    name: sourceNameFromUri(uri),
-    path: uri.startsWith('file://') ? fileURLToPath(uri) : rawPath,
+    name: (typeof file === 'string' && pathStyle.basename(file)) || 'debug-replay.rcl',
+    path: file,
     sourceReference: 0,
     presentationHint: 'normal',
   };
