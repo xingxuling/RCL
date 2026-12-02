@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { compileRealityToBytecode } from './bytecode.mjs';
 import { publishBytecode } from './native-bytecode-output.mjs';
 import { DEFAULT_NATIVE_COMPILER_PATH, ensureNativeCompilerOutputIsSeparate, runNativeCompiler } from './native-vm.mjs';
+import { readUtf8File } from './utf8-file.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -22,7 +23,7 @@ function compilerSourcePaths(options) {
 }
 
 export function readSelfHostedCompilerSource(options = {}) {
-  return compilerSourcePaths(options).map(file => fs.readFileSync(file, 'utf8')).join('\n');
+  return compilerSourcePaths(options).map(file => readUtf8File(file)).join('\n');
 }
 
 export function bootstrapSelfHostedCompiler(options = {}) {

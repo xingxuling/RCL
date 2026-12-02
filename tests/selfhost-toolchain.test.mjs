@@ -42,6 +42,26 @@ test('self-host bootstrap protects original file inputs before starting a run', 
   assert.deepEqual(fs.readFileSync(alias), main);
 });
 
+test('self-host compiler source loading rejects invalid UTF-8 in either input', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-selfhost-source-utf8-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const corePath = path.join(dir, 'core.rcl');
+  const mainPath = path.join(dir, 'main.rcl');
+  const outputPath = path.join(dir, 'compiler.rbc');
+  const files = [[corePath, '\uFEFF# Legal \uFFFD\r\n'], [mainPath, '# Tail\r\n']];
+  for (const [file, contents] of files) fs.writeFileSync(file, contents);
+  const options = { corePath, mainPath, outputPath };
+  assert.equal(readSelfHostedCompilerSource(options), files.map(([, contents]) => contents).join('\n'));
+  for (const [file, contents] of files) {
+    fs.appendFileSync(file, Buffer.from([0x23, 0x20, 0x80, 0x0A]));
+    const diagnostic = { code: 'RCL_SOURCE_UTF8_INVALID', filePath: file };
+    assert.throws(() => readSelfHostedCompilerSource(options), diagnostic);
+    assert.throws(() => bootstrapSelfHostedCompiler(options), diagnostic);
+    assert.equal(fs.existsSync(outputPath), false);
+    fs.writeFileSync(file, contents);
+  }
+});
+
 test('production self-hosted compiler compiles core and transactional rule programs', { timeout: 120_000 }, () => {
   for (const relative of [
     'examples/selfhost-core/reckon-choose.rcl',
