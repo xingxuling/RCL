@@ -6,9 +6,13 @@ import path from 'node:path';
 import {createPortableAiTarget} from '../src/portable-ai-target.mjs';
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
-test('real trained native MLP, exact forward inputs, immutable model data and denied predictor authority',async()=>{
+const linuxHost=process.platform==='linux'&&process.arch==='x64';
+test('real trained native MLP, exact forward inputs, immutable model data and denied predictor authority',{
+  skip:!linuxHost&&process.platform!=='win32',
+},async()=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-ai-test-'));let target;
-  try{target=await createPortableAiTarget();const source='reality NativeAiSample { facet value : Number = 49 }',file=path.join(directory,'p.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,source);assert.ok((await target.compile(file,artifact)).bytecode.equals(compileRealityToBytecode(source)));
+  try{target=await createPortableAiTarget({host:linuxHost?'linux':'windows'});const source='reality NativeAiSample { facet value : Number = 49 }',file=path.join(directory,'p.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,source);const compiled=await target.compile(file,artifact);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(source));
+    if(linuxHost){assert.equal(compiled.aiCompileTrace.owner,'RCL_COMPILER_RBC_LINUX_NATIVE');assert.match(target.binding.nativeSourceRoot,/^[0-9a-f]{64}$/u);}
     const root=compileReality(source).programRoot,execution=await target.execute(artifact,root);assert.equal(execution.result.state.value,49);assert.equal(execution.aiTrace.snapshot.state['result.authority_granted'],false);
     assert.equal(target.binding.training.result.state['evaluation.xor_accuracy'],1);assert.equal(target.binding.training.result.state['evaluation.majority_accuracy'],1);
     const positive=await target.infer([0,1]),negative=await target.infer([0,0]);assert.ok(positive.result.state['inference.output'][0]>.5);assert.ok(negative.result.state['inference.output'][0]<.5);

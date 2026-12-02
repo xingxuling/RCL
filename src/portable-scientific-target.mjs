@@ -52,7 +52,7 @@ async function createObserver(python){
     const request=pending.get(payload.id);if(request){pending.delete(payload.id);clearTimeout(request.timer);request.resolve(payload);}
   });
   const startTimer=setTimeout(()=>{readyReject(fail('RCL_SCIENCE_OBSERVER_START_TIMEOUT'));child.kill();},10000);
-  try{await ready;}finally{clearTimeout(startTimer);}
+  try{await ready;}catch(error){child.kill();await closed;throw error;}finally{clearTimeout(startTimer);}
   return{binding,
     async observe(values){const id=randomUUID(),started=performance.now();const payload=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(id);reject(fail('RCL_SCIENCE_OBSERVER_TIMEOUT'));},5000);pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({id,operation:'observe',values})+'\n');});
       if(payload.status!=='OK')throw fail(payload.code??'RCL_SCIENCE_OBSERVER_FAILED');if(payload.processPid!==child.pid||payload.vectorHash!==scientificVectorHash(values))throw fail('RCL_SCIENCE_OBSERVER_BINDING');
@@ -62,18 +62,31 @@ async function createObserver(python){
 
 /** Actual native numerical workbench, independently observed by NumPy/SciPy. */
 export async function createPortableScientificTarget(options={}){
+  const {host='windows'}=options;
+  if(host!=='windows'&&host!=='linux')throw fail('RCL_SCIENCE_HOST_UNSUPPORTED');
+  if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw fail('RCL_SCIENCE_LINUX_X64_REQUIRED');
   const source=fs.readFileSync(path.join(ROOT,GATE),'utf8'),sourceHash=sha(source),kernel=fs.readFileSync(path.join(ROOT,KERNEL),'utf8');
-  let compiled=cache.get(sourceHash);if(!compiled){compiled=compileRealitySessionNative(source);cache.set(sourceHash,compiled);}
-  const python=options.pythonPath??process.env.RCL_SCIENTIFIC_PYTHON??'C:/Users/User/AppData/Local/Programs/Python/Python311/python.exe';
-  const native=createPortableNativeTarget('windows'),observer=await createObserver(python);let controller;
-  try{controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode});}catch(error){await observer.close();native.dispose();throw error;}
+  const native=createPortableNativeTarget(host,{requireSourceBinding:true});
+  const binary=path.join(ROOT,native.binding.binary.path);
+  const compilerPath=host==='linux'?path.join(ROOT,native.binding.compilerBinary.path):undefined;
+  const daemonPath=host==='linux'?path.join(ROOT,'native/linux/rclvmd'):undefined;
+  const compileOwner=host==='linux'?'RCL_COMPILER_RBC_LINUX_NATIVE':'RCL_COMPILER_RBC_WINDOWS_NATIVE';
+  const key=sourceHash+':'+native.binding.compilerBinary.sha256+':'+native.binding.compilerArtifact.sha256;
+  let compiled=cache.get(key);if(!compiled){compiled=compileRealitySessionNative(source,{compilerPath});cache.set(key,compiled);}
+  const python=options.pythonPath??process.env.RCL_SCIENTIFIC_PYTHON??(host==='linux'?'python3':'C:/Users/User/AppData/Local/Programs/Python/Python311/python.exe');
+  const observer=await createObserver(python);let controller;
+  try{
+    controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode,daemonPath});
+    const {native:proof}=controller.snapshot();
+    if(host==='linux'&&(!proof.sourceBound||!proof.stateRootsIndependentlyVerified))throw fail('RCL_SCIENCE_CONTROLLER_UNBOUND');
+  }catch(error){try{await controller?.close();}finally{await observer.close();native.dispose();}throw error;}
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-scientific-')),initial=controller.snapshot(),ledger=[];
   let busy=false,closed=false,disposePromise;const observerRecords=[];
   async function invoke(command){const index=ledger.length,before=controller.snapshot();try{const result=await controller.invoke(command);ledger.push({index,command,before,result,after:controller.snapshot()});return result;}
     catch(error){ledger.push({index,command,before,error:{code:error.code,message:error.message},after:controller.snapshot()});throw error;}}
   function ready(){if(closed)throw fail('RCL_SCIENCE_CLOSED');if(busy)throw fail('RCL_SCIENCE_BACKPRESSURE');}
   function runNative(file,expectedSourceRoot){
-    const started=performance.now(),p=spawnSync(path.join(ROOT,'native/rclvm.exe'),[file],{encoding:'utf8',windowsHide:true,timeout:8000,maxBuffer:16*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}}),ended=performance.now();
+    const started=performance.now(),p=spawnSync(binary,[file],{encoding:'utf8',windowsHide:true,timeout:8000,maxBuffer:16*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}}),ended=performance.now();
     if(p.error)throw p.error;let payload;try{payload=JSON.parse(p.stdout);}catch{throw new Error(p.stderr);}
     if(p.status!==0||payload.status!=='ok')throw new Error(JSON.stringify(payload));const result=verifyNativeSemanticStateRoot(payload,{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});
     if(result.sourceRoot!==expectedSourceRoot)throw fail('RCL_SCIENCE_SOURCE_ROOT_MISMATCH');
@@ -94,7 +107,7 @@ export async function createPortableScientificTarget(options={}){
     controller:{sourcePath:GATE,sourceHash,programRoot:compileReality(source).programRoot,bytecodeHash:sha(compiled.bytecode),compilerEvidence:compiled.evidence,
       daemonRoot:initial.native.daemonRoot,daemonSourceRoot:initial.native.sourceRoot,processId:initial.native.processId}};
   const target={environment:'scientific-runtime',binding,
-    async compile(file,out){ready();const result=native.compile(file,out);return{...result,scientificCompileTrace:{owner:'RCL_COMPILER_RBC_WINDOWS_NATIVE',sourceHash:sha(fs.readFileSync(file)),artifactHash:sha(result.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
+    async compile(file,out){ready();const result=native.compile(file,out);return{...result,scientificCompileTrace:{owner:compileOwner,sourceHash:sha(fs.readFileSync(file)),artifactHash:sha(result.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
     async execute(file,sourceRoot,options={}){ready();busy=true;const started=performance.now(),nonce=randomUUID(),ledgerStart=ledger.length,artifactHash=sha(fs.readFileSync(file));let admitted=false,execution,analysis,entry;
       try{execution=runNative(file,sourceRoot);const samples=numericMeasurements(execution.result.state);entry=await invoke({rule:'prepare',inputs:{'event.source_root':sourceRoot,'event.sample_count':samples.length}});
         if(entry.status!=='realized')throw fail('RCL_SCIENCE_NOT_PREPARED');admitted=true;analysis=await analyse(samples,options.analysisSource??kernel);
@@ -105,7 +118,7 @@ export async function createPortableScientificTarget(options={}){
     controllerLedger:()=>structuredClone(ledger),snapshotController:()=>controller.snapshot(),observerRecords:()=>structuredClone(observerRecords),
     async controlCommand(command){ready();return invoke(command);},async analyse(values,options={}){ready();return analyse(values,options.source??kernel);},
     async pause(){ready();return invoke({rule:'pause'});},async resume(){ready();return invoke({rule:'resume'});},
-    async reset(){ready();const before=controller.snapshot();await controller.close();controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode});const after=controller.snapshot();ledger.push({index:ledger.length,reset:true,before,after});return{before,after};},
+    async reset(){ready();const before=controller.snapshot();await controller.close();controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode,daemonPath});const after=controller.snapshot();ledger.push({index:ledger.length,reset:true,before,after});return{before,after};},
     async verifyRuntimeControl(file,sourceRoot){
       const controlStart=ledger.length,first=await this.execute(file,sourceRoot);await this.pause();const paused=controller.snapshot();let pausedDenied;
       try{await this.execute(file,sourceRoot);}catch(error){if(error.code!=='RCL_AUTHORITY_DENIED')throw error;pausedDenied={code:error.code,...error.scientificFailure};}
