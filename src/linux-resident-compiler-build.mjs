@@ -11,8 +11,12 @@ const buildInputs = [
   'native/rclvm.c', 'native/rclvm.h', 'native/rclc.c', 'native/semantic_state_v2.h',
   'native/identifier_profile.h', 'native/number_format_ryu.h', 'native/sequence-compiler/compiler-daemon.c',
 ];
+export const LINUX_RESIDENT_BUILD_ARGS = Object.freeze([
+  '-O2', '-std=c11', '-DRCLVM_EMBEDDED_ONLY', '-I', 'native', 'native/rclvm.c',
+  'native/sequence-compiler/compiler-daemon.c', '-o', 'rclcd', '-lcrypto', '-lm',
+]);
 
-export async function buildLinuxResidentCompiler(directory) {
+export async function buildLinuxResidentCompiler(directory, execBuild = execFile) {
   const stage = path.join(directory, 'build');
   const sources = buildInputs.map(file => {
     const bytes = fs.readFileSync(path.join(root, file));
@@ -21,11 +25,9 @@ export async function buildLinuxResidentCompiler(directory) {
     fs.writeFileSync(snapshot, bytes);
     return { path: file, sha256: sha256(bytes) };
   });
-  const args = [
-    '-O2', '-std=c11', '-DRCLVM_EMBEDDED_ONLY', '-I', 'native', 'native/rclvm.c',
-    'native/sequence-compiler/compiler-daemon.c', '-o', 'rclcd', '-lcrypto', '-lm',
-  ];
-  try { await executeFile('cc', args, { cwd: stage, timeout: 120_000 }); }
+  const args = [...LINUX_RESIDENT_BUILD_ARGS];
+  const runBuild = execBuild === execFile ? executeFile : promisify(execBuild);
+  try { await runBuild('cc', args, { cwd: stage, timeout: 120_000 }); }
   catch (error) { throw Object.assign(new Error(error.stderr || error.message), { code: 'RCLC_LINUX_RESIDENT_BUILD' }); }
   const executable = path.join(stage, 'rclcd');
   const bytes = fs.readFileSync(executable);

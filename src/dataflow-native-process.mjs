@@ -2,6 +2,8 @@ import { execFile, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
+import { isDeepStrictEqual } from 'node:util';
+import { LINUX_RESIDENT_BUILD_ARGS } from './linux-resident-compiler-build.mjs';
 import { RCL_SEMANTIC_STATE_ROOT_V2 } from './semantic-state-root.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -99,8 +101,7 @@ export function dataflowCompilerSpawn(port) {
   };
 }
 
-export function hostDataflowVm(port, directory, platform) {
-  const binary = path.join(root, platform === 'linux' ? 'native/linux/rclvm' : 'native/rclvm.exe');
+function hostBufferedProcess(port, operation, bindingErrorCode, prepare) {
   let active, closing;
   const send = (type, id, details = {}) => port.postMessage({ type, id, ...details });
 
@@ -111,13 +112,10 @@ export function hostDataflowVm(port, directory, platform) {
       if (active?.id === id && message.signal === 'SIGKILL') active.child.kill('SIGKILL');
       return;
     }
-    if (type !== 'execute') return;
-    const [file] = Array.isArray(message.args) ? message.args : [];
-    const workspace = typeof file === 'string' ? path.dirname(file) : '';
-    if (active || message.program !== binary || path.dirname(workspace) !== directory
-      || !path.basename(workspace).startsWith('request-') || !/^[0-9a-f]{64}\.rbc$/u.test(path.basename(file))
-      || message.args.length !== 1) {
-      const error = Object.assign(new Error('RCLC_FLOW_VM_PROCESS_BINDING'), { code: 'RCLC_FLOW_VM_PROCESS_BINDING' });
+    if (type !== operation) return;
+    const command = active ? null : prepare(message);
+    if (!command) {
+      const error = Object.assign(new Error(bindingErrorCode), { code: bindingErrorCode });
       send('result', id, { error: packError(error) });
       return;
     }
@@ -126,10 +124,8 @@ export function hostDataflowVm(port, directory, platform) {
     const received = new Promise(resolve => { output = resolve; });
     let child;
     try {
-      child = execFile(binary, [file], {
-        encoding: 'buffer', windowsHide: true, timeout: 300_000, maxBuffer: 32 * 1024 * 1024,
-        env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: RCL_SEMANTIC_STATE_ROOT_V2 },
-      }, (error, stdout, stderr) => output({ error: error ? packError(error) : null, stdout, stderr }));
+      child = execFile(command.program, command.args, command.options,
+        (error, stdout, stderr) => output({ error: error ? packError(error) : null, stdout, stderr }));
     } catch (error) {
       send('result', id, { error: packError(error) });
       return;
@@ -157,7 +153,34 @@ export function hostDataflowVm(port, directory, platform) {
   };
 }
 
-export function dataflowVmExecFile(port) {
+export function hostDataflowVm(port, directory, platform) {
+  const binary = path.join(root, platform === 'linux' ? 'native/linux/rclvm' : 'native/rclvm.exe');
+  return hostBufferedProcess(port, 'execute', 'RCLC_FLOW_VM_PROCESS_BINDING', message => {
+    const [file] = Array.isArray(message.args) ? message.args : [];
+    const workspace = typeof file === 'string' ? path.dirname(file) : '';
+    if (message.program !== binary || path.dirname(workspace) !== directory || !path.basename(workspace).startsWith('request-')
+      || !/^[0-9a-f]{64}\.rbc$/u.test(path.basename(file)) || message.args.length !== 1) return null;
+    return { program: binary, args: [file], options: {
+      encoding: 'buffer', windowsHide: true, timeout: 300_000, maxBuffer: 32 * 1024 * 1024,
+      env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: RCL_SEMANTIC_STATE_ROOT_V2 },
+    } };
+  });
+}
+
+export function hostDataflowBuild(port, directory) {
+  const env = { ...process.env, TMPDIR: directory, TEMP: directory, TMP: directory };
+  return hostBufferedProcess(port, 'build', 'RCLC_FLOW_BUILD_PROCESS_BINDING', message => {
+    const cwd = message.cwd;
+    const workspace = typeof cwd === 'string' ? path.dirname(cwd) : '';
+    if (message.program !== 'cc' || path.dirname(workspace) !== directory || !path.basename(workspace).startsWith('rcl-linux-resident-')
+      || path.basename(cwd) !== 'build' || !isDeepStrictEqual(message.args, LINUX_RESIDENT_BUILD_ARGS)) return null;
+    return { program: 'cc', args: LINUX_RESIDENT_BUILD_ARGS, options: { cwd, env, timeout: 120_000 } };
+  });
+}
+
+const unpackOutput = data => typeof data === 'string' ? data : data && Buffer.from(data);
+
+export function dataflowExecFile(port, operation) {
   let sequence = 0, pending;
   port.on('message', message => {
     if (!pending || message.id !== pending.id) return;
@@ -165,10 +188,12 @@ export function dataflowVmExecFile(port) {
     if (message.type !== 'result') return;
     const { callback } = pending;
     pending = undefined;
-    callback(message.error ? unpackError(message.error) : null,
-      message.stdout && Buffer.from(message.stdout), message.stderr && Buffer.from(message.stderr));
+    const stdout = unpackOutput(message.stdout), stderr = unpackOutput(message.stderr);
+    const error = message.error ? Object.assign(unpackError(message.error), { stdout, stderr }) : null;
+    callback(error, stdout, stderr);
   });
-  return (program, args, _options, callback) => {
+  return (program, args, options, callback) => {
+    if (pending) throw new Error('RCLC_FLOW_PROCESS_ALREADY_ACTIVE');
     const id = ++sequence;
     const child = { kill(signal) {
       if (pending?.id !== id) return false;
@@ -176,7 +201,7 @@ export function dataflowVmExecFile(port) {
       return true;
     } };
     pending = { id, child, callback };
-    port.postMessage({ type: 'execute', id, program, args });
+    port.postMessage({ type: operation, id, program, args, cwd: options?.cwd });
     return child;
   };
 }

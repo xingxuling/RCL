@@ -7,8 +7,8 @@ import {createLinuxResidentCompiler} from './linux-resident-compiler.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {createResidentSequenceCompiler} from './resident-sequence-compiler.mjs';
 import {runBoundNativeProcessAsync} from './native-vm-process.mjs';
-import {dataflowCompilerSpawn,dataflowVmExecFile} from './dataflow-native-process.mjs';
-const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex'),{role,session,host='windows',directory,stageRoot,nativePort}=workerData;
+import {dataflowCompilerSpawn,dataflowExecFile} from './dataflow-native-process.mjs';
+const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex'),{role,session,host='windows',directory,stageRoot,nativePort,buildPort}=workerData;
 if(!['compile','execute'].includes(role)||!/^[0-9a-f-]{36}$/u.test(session))throw new Error('RCLC_FLOW_WORKER_SCOPE');
 const relativeVm=host==='linux'?'native/linux/rclvm':'native/rclvm.exe';
 const vm=path.join(ROOT,relativeVm);
@@ -27,12 +27,14 @@ function cleanup(){fs.rmSync(directory,{recursive:true,force:true});}
 try{
   if (role === 'compile') {
     const spawnProcess = dataflowCompilerSpawn(nativePort);
-    compiler = await (host === 'linux' ? createLinuxResidentCompiler({ spawnProcess }) : createResidentSequenceCompiler({ spawnProcess }));
+    const execBuild = buildPort ? dataflowExecFile(buildPort, 'build') : undefined;
+    compiler = await (host === 'linux' ? createLinuxResidentCompiler({ spawnProcess, execBuild }) : createResidentSequenceCompiler({ spawnProcess }));
   }
 }catch(error){cleanup();throw error;}
+finally { buildPort?.close(); }
 const binding={role,session,threadId,hostPid:process.pid,compiler:compiler?.binding??null,
   vm:vmBinding};
-const executeFile = role === 'execute' ? dataflowVmExecFile(nativePort) : undefined;
+const executeFile = role === 'execute' ? dataflowExecFile(nativePort, 'execute') : undefined;
 parentPort.postMessage({ready:true,binding});
 function replyFailure(message, trace, error) {
   if (error.compilerTrace) trace.nativeCompilerTrace = error.compilerTrace;

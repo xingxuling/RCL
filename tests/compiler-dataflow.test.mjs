@@ -490,6 +490,48 @@ for (const role of ['compile', 'execute']) test(`the host reaps the native ${rol
   }
 });
 
+test('dataflow startup timeout reaps its native build process', { skip: !linuxHost }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-flow-build-timeout-'));
+  const compiler = path.join(directory, 'cc');
+  const marker = path.join(directory, 'cc.pid');
+  const previous = Object.fromEntries(['TMPDIR', 'PATH', 'RCL_TEST_CC_MARKER'].map(key => [key, process.env[key]]));
+  const schedule = setTimeout;
+  try {
+    fs.writeFileSync(compiler, '#!/bin/sh\nprintf "%s\\n" "$$" > "$RCL_TEST_CC_MARKER"\nkill -STOP "$$"\nexit 0\n', { mode: 0o700 });
+    process.env.TMPDIR = directory;
+    process.env.PATH = [directory, previous.PATH].filter(Boolean).join(path.delimiter);
+    process.env.RCL_TEST_CC_MARKER = marker;
+    t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) =>
+      schedule(callback, delay === 135_000 ? 1000 : delay, ...args));
+    await assert.rejects(createCompilerDataflowTarget({ host: 'linux' }), { code: 'RCLC_FLOW_STARTUP_TIMEOUT' });
+    const pid = Number(fs.readFileSync(marker, 'utf8'));
+    assert.ok(Number.isSafeInteger(pid) && pid > 0);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    assert.deepEqual(fs.readdirSync(directory).sort(), ['cc', 'cc.pid']);
+
+    fs.writeFileSync(compiler, '#!/bin/sh\nprintf "C compiler diagnostic\\n" >&2\nexit 1\n');
+    await assert.rejects(createCompilerDataflowTarget({ host: 'linux' }),
+      { code: 'RCLC_LINUX_RESIDENT_BUILD', message: 'C compiler diagnostic\n' });
+    assert.deepEqual(fs.readdirSync(directory).sort(), ['cc', 'cc.pid']);
+  } finally {
+    t.mock.restoreAll();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    if (fs.existsSync(marker)) {
+      const pid = Number(fs.readFileSync(marker, 'utf8'));
+      try {
+        const args = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+        if (args.includes(compiler)) process.kill(pid, 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+      }
+    }
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('dataflow startup times out an unresponsive worker and shuts down its ready peer', { skip: !linuxHost }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-flow-timeout-'));
   const previousTmp = process.env.TMPDIR;
