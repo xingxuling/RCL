@@ -14,18 +14,29 @@ const error=(code,message=code)=>Object.assign(new Error(JSON.stringify({code,me
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 
 /** Real monotonic timers and native child processes, with RCL-owned soft deadlines. */
-export async function createPortableRealtimeTarget(){
-  const native = createPortableNativeTarget('windows');
+export async function createPortableRealtimeTarget({host='windows'}={}){
+  if(host!=='windows'&&host!=='linux')throw error('RCL_REALTIME_HOST_UNSUPPORTED');
+  if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw error('RCL_REALTIME_LINUX_X64_REQUIRED');
+  const native=createPortableNativeTarget(host,{requireSourceBinding:true});
+  const compilerPath=host==='linux'?path.join(ROOT,native.binding.compilerBinary.path):undefined;
+  const daemonPath=host==='linux'?path.join(ROOT,'native/linux/rclvmd'):undefined;
+  const compileOwner=host==='linux'?'RCL_COMPILER_RBC_LINUX_NATIVE':'RCL_COMPILER_RBC_WINDOWS_NATIVE';
   const source=fs.readFileSync(path.join(ROOT,SOURCE),'utf8'),sourceHash=sha(source);
-  let compiled=cache.get(sourceHash);if(!compiled){compiled=compileRealitySessionNative(source);cache.set(sourceHash,compiled);}
-  let controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode});
-  const initial=controller.snapshot(),binary=path.join(ROOT,'native/rclvm.exe');
-  if(!initial.native.sourceBound){await controller.close();throw error('RCL_REALTIME_CONTROLLER_UNBOUND');}
+  const key=sourceHash+':'+native.binding.compilerBinary.sha256+':'+native.binding.compilerArtifact.sha256;
+  let compiled=cache.get(key);if(!compiled){compiled=compileRealitySessionNative(source,{compilerPath});cache.set(key,compiled);}
+  const controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode,daemonPath});
+  const initial=controller.snapshot(),binary=path.join(ROOT,native.binding.binary.path);
+  if(!initial.native.sourceBound||(host==='linux'&&!initial.native.stateRootsIndependentlyVerified)){await controller.close();native.dispose();throw error('RCL_REALTIME_CONTROLLER_UNBOUND');}
   let busy=false,disposed=false,sequence=0,currentStop=null,activeCancel=null;const ledger=[];
   async function invoke(command){
     const index=ledger.length,before=controller.snapshot();
     try{const result=await controller.invoke(command);ledger.push({index,command,before,result,after:controller.snapshot()});return result;}
     catch(caught){ledger.push({index,command,before,error:{code:caught.code,message:caught.message},after:controller.snapshot()});throw caught;}
+  }
+  function ready(){if(disposed)throw error('RCL_REALTIME_CLOSED');if(busy)throw error('RCL_REALTIME_BACKPRESSURE');}
+  async function control(rule){
+    ready();busy=true;
+    try{return await invoke({rule});}finally{busy=false;}
   }
   async function waitUntil(release,signal){
     let timerCount=0;
@@ -68,12 +79,12 @@ export async function createPortableRealtimeTarget(){
       deadlineScope:'observed monotonic admission/completion samples; transport and OS scheduling are not hard realtime',
       hardRealtimeClaimed:false,osInterruptGuaranteeClaimed:false,externalEffectsClaimed:false,maxInFlight:1},
     async compile(file,out){
-      if(disposed)throw error('RCL_REALTIME_CLOSED');if(busy)throw error('RCL_REALTIME_BACKPRESSURE');
-      const compilation=native.compile(file,out);return{...compilation,realtimeCompileTrace:{owner:'RCL_COMPILER_RBC_WINDOWS_NATIVE',sourceHash:sha(fs.readFileSync(file)),artifactHash:sha(compilation.bytecode),
+      ready();
+      const compilation=native.compile(file,out);return{...compilation,realtimeCompileTrace:{owner:compileOwner,sourceHash:sha(fs.readFileSync(file)),artifactHash:sha(compilation.bytecode),
         compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};
     },
     async execute(file,sourceRoot,options={}){
-      if(disposed)throw error('RCL_REALTIME_CLOSED');if(busy)throw error('RCL_REALTIME_BACKPRESSURE');
+      ready();
       if(!/^[0-9a-f]{64}$/u.test(sourceRoot??''))throw error('RCL_REALTIME_SOURCE_ROOT_REQUIRED');
       const bytes=fs.readFileSync(file),artifactHash=sha(bytes),started=performance.now(),release=started+(options.notBeforeMs??2),deadline=started+(options.deadlineMs??2000);
       if(!Number.isFinite(release)||!Number.isFinite(deadline)||(options.notBeforeMs??2)<0)throw error('RCL_REALTIME_TIME_ARGUMENT');
@@ -81,7 +92,7 @@ export async function createPortableRealtimeTarget(){
       activeCancel=()=>cancellation.abort();
       busy=true;const index=++sequence,ledgerStart=ledger.length,nonce=randomUUID();let admitted=false,entry,nativeTrace,timerCount=0;
       try{
-        timerCount=await waitUntil(release,signal);const admittedAt=performance.now();
+        timerCount=await waitUntil(Math.min(release,deadline),signal);const admittedAt=performance.now();
         entry=await invoke({rule:'admit',inputs:{'event.root':sourceRoot,'event.now':admittedAt,'event.release':release,'event.deadline':deadline,'event.cancelled':signal.aborted}});
         if(entry.status!=='realized')throw error('RCL_REALTIME_NOT_RELEASED_OR_EXPIRED');admitted=true;
         if(sha(fs.readFileSync(file))!==artifactHash)throw error('RCL_REALTIME_INPUT_BINDING');
@@ -132,8 +143,8 @@ export async function createPortableRealtimeTarget(){
         resumedTrace:resumed.realtimeTrace,stateRoot:resumed.result.stateRoot,sourceRoot,artifactHash:sha(fs.readFileSync(file)),
         ledgerRange:{start:controlStart,end:ledger.length}};
     },
-    async pause(){if(busy)throw error('RCL_REALTIME_BACKPRESSURE');return invoke({rule:'pause'});},
-    async resume(){if(busy)throw error('RCL_REALTIME_BACKPRESSURE');return invoke({rule:'resume'});},
+    pause:()=>control('pause'),
+    resume:()=>control('resume'),
     async dispose(){disposed=true;activeCancel?.();currentStop?.();while(busy)await sleep(1);await controller.close();native.dispose();},
   };
   return target;

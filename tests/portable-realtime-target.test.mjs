@@ -7,16 +7,26 @@ import {fileURLToPath} from 'node:url';
 import {createPortableRealtimeTarget} from '../src/portable-realtime-target.mjs';
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
-test('real monotonic release, child deadlines/cancellation, source-owned publication and recovery',async()=>{
+const linuxHost=process.platform==='linux'&&process.arch==='x64';
+test('real monotonic release, child deadlines/cancellation, source-owned publication and recovery',{
+  skip:!linuxHost&&process.platform!=='win32',
+},async()=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-realtime-test-'));let target;
   try{
-    target=await createPortableRealtimeTarget();const source='reality TimedResult {\n facet value : Number = 7 * 7\n}\n',file=path.join(directory,'source.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,source);
+    target=await createPortableRealtimeTarget({host:linuxHost?'linux':'windows'});const source='reality TimedResult {\n facet value : Number = 7 * 7\n}\n',file=path.join(directory,'source.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,source);
     const compilation=await target.compile(file,artifact);assert.ok(compilation.bytecode.equals(compileRealityToBytecode(source)));const root=compileReality(source).programRoot;
+    if(linuxHost){assert.equal(compilation.realtimeCompileTrace.owner,'RCL_COMPILER_RBC_LINUX_NATIVE');assert.match(target.binding.nativeSourceRoot,/^[0-9a-f]{64}$/u);}
     const first=await target.execute(artifact,root);assert.equal(first.result.state.value,49);assert.equal(first.realtimeTrace.nativeTrace.exitObserved,true);
     const spinFile=new URL('../examples/runtime-hosts/realtime-spin-control.rcl',import.meta.url),spin=path.join(directory,'spin.rbc'),spinText=fs.readFileSync(spinFile,'utf8');
     await target.compile(fileURLToPath(spinFile),spin);const controls=await target.verifyRuntimeControl(artifact,root,spin,compileReality(spinText).programRoot);
     assert.equal(controls.status,'PASS');assert.equal(controls.stateRoot,first.result.stateRoot);assert.equal(controls.timeout.nativeTrace.stopReason,'RCL_REALTIME_DEADLINE_EXPIRED');
     assert.equal(controls.cancelled.nativeTrace.stopReason,'RCL_REALTIME_CANCELLED');assert.ok(controls.heartbeat.length>0);
+    if(linuxHost){for(const trace of [controls.timeout.nativeTrace,controls.cancelled.nativeTrace]){assert.equal(trace.signal,'SIGTERM');assert.throws(()=>process.kill(trace.processPid,0),{code:'ESRCH'});}}
+    await assert.rejects(target.execute(artifact,root,{notBeforeMs:60_000,deadlineMs:30,signal:AbortSignal.timeout(2000)}),error=>{
+      assert.equal(error.code,'RCL_REALTIME_NOT_RELEASED_OR_EXPIRED');
+      assert.equal(error.realtimeFailure.nativeTrace,undefined);
+      return true;
+    });
     await assert.rejects(target.execute(artifact,'0'.repeat(64)),/SOURCE_ROOT_MISMATCH/u);assert.equal(target.snapshotController().state['job.active'],false);
     assert.equal((await target.execute(artifact,root)).result.stateRoot,first.result.stateRoot);
     const waiting=target.execute(artifact,root,{notBeforeMs:1000});const rejected=assert.rejects(waiting,/RCL_REALTIME_CANCELLED/u);await target.dispose();target=null;await rejected;
