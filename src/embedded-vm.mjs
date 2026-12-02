@@ -25,7 +25,10 @@ export class EmbeddedNativeVm {
         this.bytecodePath = path.join(this.tempDir, 'program.rbc');
         fs.writeFileSync(this.bytecodePath, bytecodeOrPath);
       } else this.bytecodePath = bytecodeOrPath;
-      this.process = spawn(this.daemonPath, [this.bytecodePath], { stdio: ['pipe', 'pipe', 'pipe'] });
+      this.process = spawn(this.daemonPath, [this.bytecodePath], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: { ...process.env, ...options.env },
+      });
     } catch (error) {
       this.#removeTempDir();
       throw error;

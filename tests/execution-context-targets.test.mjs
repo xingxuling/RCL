@@ -6,19 +6,55 @@ import path from 'node:path';
 import {createExecutionContextTarget} from '../src/execution-context-targets.mjs';
 import {compileReality} from '../src/compiler.mjs';
 const source='reality ContextControl {\n  facet value : Number = 7 * 7\n}\n';
+const linuxEmbedded = process.platform === 'linux' && process.arch === 'x64';
+const embeddedOptions = linuxEmbedded ? { host: 'linux' } : undefined;
+const embeddedSupported = process.platform === 'win32' || linuxEmbedded;
 const removeOwnedTemporary=directory=>{
   const resolved=path.resolve(directory);assert.equal(path.dirname(resolved),path.resolve(os.tmpdir()));assert.ok(path.basename(resolved).startsWith('rcl-context-test-'));
   fs.rmSync(resolved,{recursive:true,force:true});
 };
-test('embedded C ABI instance resets deterministically and rejects a mismatched program root',async()=>{
-  const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-context-test-')),target=createExecutionContextTarget('embedded-runtime');
+test('embedded C ABI instance resets deterministically and rejects a mismatched program root', { skip: !embeddedSupported }, async()=>{
+  const target=createExecutionContextTarget('embedded-runtime', embeddedOptions);
+  const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-context-test-'));
   try{
     const input=path.join(temporary,'program.rcl'),output=input+'.rbc';fs.writeFileSync(input,source);await target.compile(input,output);
     const control=await target.verifyReset(output,compileReality(source).programRoot);assert.equal(control.sameInstance,true);assert.equal(control.nextRun,control.firstRun+1);
     assert.equal((await target.execute(output,compileReality(source).programRoot)).result.state.value,49);
     await assert.rejects(target.execute(output,'0'.repeat(64)),/SOURCE_ROOT_MISMATCH/u);
+    if (linuxEmbedded) {
+      assert.equal(target.binding.binary.path, 'native/linux/rclvmd');
+      assert.match(target.binding.binary.sourceRoot, /^[0-9a-f]{64}$/u);
+    }
   }finally{await target.dispose();removeOwnedTemporary(temporary);}
 });
+
+test('embedded execution keeps queued bytecode bound to the submitted bytes', { skip: !embeddedSupported }, async () => {
+  const target = createExecutionContextTarget('embedded-runtime', embeddedOptions);
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-context-test-'));
+  try {
+    const otherSource = source.replace('7 * 7', '3 * 3');
+    const input = path.join(temporary, 'program.rcl');
+    const original = path.join(temporary, 'first.rbc');
+    const other = path.join(temporary, 'other.rbc');
+    fs.writeFileSync(input, source);
+    target.compile(input, original);
+    fs.writeFileSync(input, otherSource);
+    target.compile(input, other);
+
+    const earlier = target.execute(other, compileReality(otherSource).programRoot);
+    fs.copyFileSync(original, other);
+    const later = target.execute(other, compileReality(source).programRoot);
+    const disposal = target.dispose();
+    const [first, second] = await Promise.all([earlier, later]);
+    assert.equal(first.result.state.value, 9);
+    assert.equal(second.result.state.value, 49);
+    assert.notEqual(first.instancePid, second.instancePid);
+    assert.equal(second.instanceRun, first.instanceRun + 1);
+    await disposal;
+    assert.equal(target.inspectInstance().live, false);
+  } finally { await target.dispose(); removeOwnedTemporary(temporary); }
+});
+
 test('two real HTTP workers recover a terminated peer with a fresh identity',async()=>{
   const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-context-test-')),target=createExecutionContextTarget('distributed-runtime');
   try{
