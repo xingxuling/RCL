@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import childProcess, {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import workerThreads, {Worker} from 'node:worker_threads';
 import {syncBuiltinESMExports} from 'node:module';
 import {createCompilerDataflowTarget,compileReality,compileRealityToBytecode} from '../src/index.mjs';
@@ -530,6 +531,29 @@ test('dataflow startup timeout reaps its native build process', { skip: !linuxHo
     }
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('dataflow startup timeout stops build tools after their driver exits', { skip: !linuxHost }, t => {
+  // Adopt and reap the fixture's orphan so the test also works under a minimal container init.
+  const subreaper = `
+import ctypes, os, subprocess, sys
+PR_SET_CHILD_SUBREAPER = 36
+if ctypes.CDLL(None).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+    sys.exit('cannot register the Linux probe as a child subreaper')
+probe = subprocess.run(sys.argv[1:], timeout=13)
+try:
+    while True:
+        os.waitpid(-1, 0)
+except ChildProcessError:
+    pass
+sys.exit(probe.returncode)
+`;
+  const fixture = fileURLToPath(new URL('./fixtures/dataflow-build-group-probe.mjs', import.meta.url));
+  const probe = spawnSync(process.env.RCL_PYTHON ?? 'python3', ['-c', subreaper, process.execPath, fixture],
+    { encoding: 'utf8', timeout: 15_000 });
+  if (probe.error?.code === 'ENOENT') return t.skip('Python is unavailable for the Linux child-reaping fixture');
+  assert.ifError(probe.error);
+  assert.equal(probe.status, 0, probe.stderr);
 });
 
 test('dataflow startup times out an unresponsive worker and shuts down its ready peer', { skip: !linuxHost }, async t => {

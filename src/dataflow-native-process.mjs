@@ -101,7 +101,56 @@ export function dataflowCompilerSpawn(port) {
   };
 }
 
-function hostBufferedProcess(port, operation, bindingErrorCode, prepare) {
+function launchBufferedProcess({ program, args, options }, callback) {
+  const child = execFile(program, args, options, callback);
+  return { child, stop() {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  } };
+}
+
+function launchLinuxBuild({ program, args, options: { cwd, env, timeout } }, callback) {
+  // Compiler drivers can leave a tool running with the output pipes open after they exit.
+  const child = spawn(program, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const output = { stdout: [], stderr: [] };
+  const maxBuffer = 1024 * 1024;
+  let failure, stopping = false;
+  function stop() {
+    if (stopping || !child.pid) return;
+    stopping = true;
+    try { process.kill(-child.pid, 'SIGKILL'); }
+    catch (error) {
+      if (error.code !== 'ESRCH') failure ??= error;
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
+  }
+  for (const [name, chunks] of Object.entries(output)) {
+    let remaining = maxBuffer;
+    child[name].on('data', bytes => {
+      if (remaining > 0) chunks.push(bytes.subarray(0, remaining));
+      remaining -= bytes.length;
+      if (remaining >= 0 || failure) return;
+      failure = Object.assign(new Error(`${name} maxBuffer length exceeded`), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
+      stop();
+    });
+  }
+  const timer = setTimeout(() => {
+    failure ??= Object.assign(new Error(`C compiler exceeded its ${timeout}ms build deadline`), { code: 'ETIMEDOUT' });
+    stop();
+  }, timeout);
+  child.on('error', error => { failure ??= error; });
+  child.once('close', (code, signal) => {
+    clearTimeout(timer);
+    const stdout = Buffer.concat(output.stdout).toString('utf8');
+    const stderr = Buffer.concat(output.stderr).toString('utf8');
+    if (!failure && code !== 0) {
+      failure = Object.assign(new Error(`Command failed: ${program} ${args.join(' ')}\n${stderr}`), { code, signal });
+    }
+    callback(failure, stdout, stderr);
+  });
+  return { child, stop };
+}
+
+function hostBufferedProcess(port, operation, bindingErrorCode, prepare, launch = launchBufferedProcess) {
   let active, closing;
   const send = (type, id, details = {}) => port.postMessage({ type, id, ...details });
 
@@ -109,7 +158,7 @@ function hostBufferedProcess(port, operation, bindingErrorCode, prepare) {
     if (closing) return;
     const { type, id } = message;
     if (type === 'kill') {
-      if (active?.id === id && message.signal === 'SIGKILL') active.child.kill('SIGKILL');
+      if (active?.id === id && message.signal === 'SIGKILL') active.stop();
       return;
     }
     if (type !== operation) return;
@@ -122,16 +171,16 @@ function hostBufferedProcess(port, operation, bindingErrorCode, prepare) {
 
     let output;
     const received = new Promise(resolve => { output = resolve; });
-    let child;
+    let child, stop;
     try {
-      child = execFile(command.program, command.args, command.options,
-        (error, stdout, stderr) => output({ error: error ? packError(error) : null, stdout, stderr }));
+      ({ child, stop } = launch(command,
+        (error, stdout, stderr) => output({ error: error ? packError(error) : null, stdout, stderr })));
     } catch (error) {
       send('result', id, { error: packError(error) });
       return;
     }
     const exited = new Promise(resolve => child.once('close', (code, signal) => resolve({ pid: child.pid, code, signal })));
-    active = { id, child, exited };
+    active = { id, stop, exited };
     send('started', id, { pid: child.pid });
     Promise.all([received, exited]).then(([result]) => {
       active = undefined;
@@ -145,7 +194,7 @@ function hostBufferedProcess(port, operation, bindingErrorCode, prepare) {
         try {
           const running = active;
           if (!running) return;
-          if (running.child.exitCode === null && running.child.signalCode === null) running.child.kill('SIGKILL');
+          running.stop();
           return await running.exited;
         } finally { port.close(); }
       })();
@@ -175,7 +224,7 @@ export function hostDataflowBuild(port, directory) {
     if (message.program !== 'cc' || path.dirname(workspace) !== directory || !path.basename(workspace).startsWith('rcl-linux-resident-')
       || path.basename(cwd) !== 'build' || !isDeepStrictEqual(message.args, LINUX_RESIDENT_BUILD_ARGS)) return null;
     return { program: 'cc', args: LINUX_RESIDENT_BUILD_ARGS, options: { cwd, env, timeout: 120_000 } };
-  });
+  }, launchLinuxBuild);
 }
 
 const unpackOutput = data => typeof data === 'string' ? data : data && Buffer.from(data);
