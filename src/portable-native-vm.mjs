@@ -162,10 +162,15 @@ export function createPortableNativeTarget(environment, options = {}) {
     const binary = path.join(ROOT, 'native/linux/rclvm'), nativeCompiler = path.join(ROOT, 'native/linux/rclc');
     const remoteVm = remote('rclvm'), remoteCompiler = remote('rclc'), remoteArtifact = remote('compiler.rbc');
     const push = (local, target) => run(['push', local, target]);
+    const remoteDigest = target => run(['shell', 'sha256sum', target]).stdout.slice(0, 64);
+    const pushInput = (local, target, digest) => {
+      push(local, target);
+      if (remoteDigest(target) !== digest) throw new Error('RCL_ANDROID_ARTIFACT_UPLOAD_MISMATCH');
+    };
     try {
       for (const [local, target] of [[binary, remoteVm], [nativeCompiler, remoteCompiler], [compilerArtifact, remoteArtifact]]) {
         push(local, target);
-        if (run(['shell', 'sha256sum', target]).stdout.slice(0, 64) !== sha(fs.readFileSync(local))) throw new Error('RCL_ANDROID_TARGET_BINARY_DRIFT');
+        if (remoteDigest(target) !== sha(fs.readFileSync(local))) throw new Error('RCL_ANDROID_TARGET_BINARY_DRIFT');
       }
       run(['shell', 'chmod', '755', remoteVm, remoteCompiler]);
     } catch (error) {
@@ -189,13 +194,14 @@ export function createPortableNativeTarget(environment, options = {}) {
         const nonce = randomUUID();
         const remoteSource = remote(nonce + '.rcl'), remoteOutput = remote(nonce + '.rbc');
         try {
-          fs.writeFileSync(localSource, fs.readFileSync(source));
-          push(localSource, remoteSource);
+          const sourceBytes = fs.readFileSync(source);
+          fs.writeFileSync(localSource, sourceBytes);
+          pushInput(localSource, remoteSource, sha(sourceBytes));
           const receipt = JSON.parse(run(['shell', remoteCompiler, remoteArtifact, remoteSource, remoteOutput]).stdout);
           if (receipt?.status !== 'ok' || receipt.output !== remoteOutput || !Number.isSafeInteger(receipt.bytes) || receipt.bytes <= 0) {
             throw new Error('RCL_ANDROID_COMPILER_RECEIPT_INVALID');
           }
-          const digest = run(['shell', 'sha256sum', remoteOutput]).stdout.slice(0, 64);
+          const digest = remoteDigest(remoteOutput);
           run(['pull', remoteOutput, localOutput]);
           const bytecode = fs.readFileSync(localOutput);
           if (bytecode.length !== receipt.bytes || sha(bytecode) !== digest) throw new Error('RCL_ANDROID_ARTIFACT_TRANSFER_MISMATCH');
@@ -209,10 +215,20 @@ export function createPortableNativeTarget(environment, options = {}) {
         }
       },
       execute(file, expectedSourceRoot) {
-        const started = performance.now(), target = remote(sha(fs.readFileSync(file)) + '.rbc');
-        push(file, target);
-        const output = run(['shell', 'env', 'RCL_SEMANTIC_STATE_ROOT_ALGORITHM=' + ALGORITHM, remoteVm, target]);
-        return { result: decode(output.stdout, expectedSourceRoot), ms: performance.now() - started };
+        const started = performance.now();
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-android-execute-'));
+        const staged = path.join(directory, 'program.rbc');
+        const target = remote(randomUUID() + '.rbc');
+        try {
+          const bytecode = fs.readFileSync(file);
+          fs.writeFileSync(staged, bytecode);
+          pushInput(staged, target, sha(bytecode));
+          const output = run(['shell', 'env', 'RCL_SEMANTIC_STATE_ROOT_ALGORITHM=' + ALGORITHM, remoteVm, target]);
+          return { result: decode(output.stdout, expectedSourceRoot), ms: performance.now() - started };
+        } finally {
+          removeFiles([target]);
+          fs.rmSync(directory, { recursive: true, force: true });
+        }
       },
       dispose() {
         // Only individually tracked files in this newly created directory are removed.

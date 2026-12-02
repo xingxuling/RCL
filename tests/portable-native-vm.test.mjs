@@ -65,6 +65,7 @@ test('Android compiler preserves local bytecode across failed or damaged ADB tra
   const remote = path.join(directory, 'device');
   const adb = path.join(directory, 'fixture-adb');
   const mode = path.join(directory, 'transfer-mode');
+  const alternate = path.join(directory, 'alternate.rbc');
   const sourcePath = path.join(directory, 'source.rcl');
   const outputPath = path.join(directory, 'output.rbc');
   const source = 'reality Transfer { facet value : Number = 19 }';
@@ -73,6 +74,8 @@ test('Android compiler preserves local bytecode across failed or damaged ADB tra
   fs.writeFileSync(sourcePath, source);
   fs.writeFileSync(outputPath, previous);
   fs.chmodSync(outputPath, 0o640);
+  fs.writeFileSync(alternate, compileRealityToBytecode('reality Unrelated { facet value : Number = 29 }'));
+  fs.writeFileSync(mode, 'complete');
   fs.writeFileSync(adb, `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
@@ -81,11 +84,21 @@ const { spawnSync } = require('node:child_process');
 const remotePath = file => path.join(${JSON.stringify(remote)}, file.slice('/data/local/tmp/'.length));
 const [flag, serial, command, ...args] = process.argv.slice(2);
 if (flag !== '-s' || serial !== 'fixture-device') process.exit(3);
+const mode = fs.readFileSync(${JSON.stringify(mode)}, 'utf8');
 if (command === 'get-state') console.log('device');
-else if (command === 'push') fs.copyFileSync(args[0], remotePath(args[1]));
+else if (command === 'push') {
+  const destination = remotePath(args[1]);
+  if (mode === 'altered-source-upload' && destination.endsWith('.rcl')) {
+    fs.writeFileSync(destination, fs.readFileSync(args[0], 'utf8').replace('19', '29'));
+  } else if (mode === 'altered-program-upload' && destination.endsWith('.rbc')) {
+    fs.copyFileSync(${JSON.stringify(alternate)}, destination);
+  } else {
+    if (mode === 'concurrent-host-edit') fs.copyFileSync(${JSON.stringify(alternate)}, ${JSON.stringify(outputPath)});
+    fs.copyFileSync(args[0], destination);
+  }
+}
 else if (command === 'pull') {
   const bytes = fs.readFileSync(remotePath(args[0]));
-  const mode = fs.readFileSync(${JSON.stringify(mode)}, 'utf8');
   if (mode === 'short' || mode === 'interrupted') fs.writeFileSync(args[1], bytes.subarray(0, 4));
   else if (mode === 'altered') { bytes[bytes.length - 1] ^= 1; fs.writeFileSync(args[1], bytes); }
   else fs.writeFileSync(args[1], bytes);
@@ -99,6 +112,15 @@ else if (command === 'pull') {
   else if (subcommand === 'rm') for (const file of operands.slice(1)) fs.rmSync(remotePath(file), { force: true });
   else if (subcommand === 'chmod') for (const file of operands.slice(1)) fs.chmodSync(remotePath(file), 0o755);
   else if (subcommand === 'sha256sum') console.log(createHash('sha256').update(fs.readFileSync(remotePath(operands[0]))).digest('hex') + '  ' + operands[0]);
+  else if (subcommand === 'env') {
+    const [algorithm, executable, input] = operands;
+    const child = spawnSync(remotePath(executable), [remotePath(input)], {
+      encoding: 'utf8', env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: algorithm.split('=')[1] },
+    });
+    process.stdout.write(child.stdout);
+    process.stderr.write(child.stderr);
+    process.exitCode = child.status;
+  }
   else if (subcommand.endsWith('/rclc')) {
     const child = spawnSync(remotePath(subcommand), operands.map(remotePath), { encoding: 'utf8' });
     const metadata = JSON.parse(child.stdout);
@@ -122,6 +144,15 @@ else if (command === 'pull') {
     assert.deepEqual(result.bytecode, compileRealityToBytecode(source));
     assert.deepEqual(fs.readFileSync(outputPath), result.bytecode);
     assert.equal(fs.statSync(outputPath).mode & 0o777, 0o640);
+    fs.writeFileSync(mode, 'altered-source-upload');
+    assert.throws(() => target.compile(sourcePath, outputPath), /RCL_ANDROID_ARTIFACT_UPLOAD_MISMATCH/u);
+    assert.deepEqual(fs.readFileSync(outputPath), result.bytecode);
+    fs.writeFileSync(mode, 'altered-program-upload');
+    assert.throws(() => target.execute(outputPath), /RCL_ANDROID_ARTIFACT_UPLOAD_MISMATCH/u);
+    fs.writeFileSync(mode, 'concurrent-host-edit');
+    const executed = target.execute(outputPath, compileReality(source).programRoot);
+    assert.equal(executed.result.state.value, 19);
+    assert.deepEqual(fs.readFileSync(outputPath), fs.readFileSync(alternate));
     const [workspace] = fs.readdirSync(remote);
     assert.deepEqual(fs.readdirSync(path.join(remote, workspace)).sort(), ['compiler.rbc', 'rclc', 'rclvm']);
   } finally { target.dispose(); }
