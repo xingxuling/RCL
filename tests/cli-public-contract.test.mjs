@@ -47,6 +47,14 @@ test('doctor reports runtime and explicit compiler boundaries', () => {
   assert.equal(payload.summary.fail, 0);
   assert.equal(payload.researchReadiness.versionPromotionFrozen, true);
   assert.equal(payload.checks.find(check => check.id === 'research-maturity').status, 'warn');
+  if (process.platform === 'linux' && process.arch === 'x64') {
+    const native = payload.checks.find(check => check.id === 'host-native-tools');
+    assert.equal(native.status, 'pass');
+    for (const name of ['rclvm', 'rclc']) {
+      const expected = fs.existsSync(path.join(ROOT, 'native', name)) ? `native/${name}` : `native/linux/${name}`;
+      assert.ok(native.detail.includes(expected));
+    }
+  }
 });
 
 test('check accepts the canonical hello-reality example without execution', () => {

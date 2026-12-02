@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { defaultNativeExecutablePath } from './native-vm-materialization.mjs';
 import { getResearchReadiness } from './research-readiness.mjs';
 import { readUtf8File } from './utf8-file.mjs';
 
@@ -19,10 +20,8 @@ function packageMetadata() {
 }
 
 function nativeCandidates() {
-  if (process.platform === 'win32') {
-    return ['native/rclvm.exe', 'native/rclc.exe', 'native/rclfoundation.exe'];
-  }
-  return ['native/rclvm', 'native/rclc', 'native/rclfoundation'];
+  return ['rclvm', 'rclc', 'rclfoundation'].map(name =>
+    path.relative(PACKAGE_ROOT, defaultNativeExecutablePath(PACKAGE_ROOT, name)).split(path.sep).join('/'));
 }
 
 function checkRecord(id, status, detail, evidence = null) {
