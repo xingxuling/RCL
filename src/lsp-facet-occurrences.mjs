@@ -22,13 +22,19 @@ export function buildFacetOccurrences(source, facets, uri) {
     return result;
   };
   const names = new Set(facets.map(facet => facet.path));
-  const qualified = [...names].sort((a, b) => b.length - a.length);
   const declarations = {}, occurrences = [];
   const resolve = (path, locals) => {
     if (locals.has(path)) return null;
     if (names.has(path)) return path;
-    if (locals.has(path.split('.')[0])) return null;
-    return qualified.find(name => path.startsWith(name + '.')) ?? null;
+    const firstDot = path.indexOf('.');
+    if (firstDot === -1 || locals.has(path.slice(0, firstDot))) return null;
+    let dot = path.lastIndexOf('.');
+    while (dot > 0) {
+      const prefix = path.slice(0, dot);
+      if (names.has(prefix)) return prefix;
+      dot = path.lastIndexOf('.', dot - 1);
+    }
+    return null;
   };
   const occurrence = (facet, node, kind) => {
     const range = locations.get(node);

@@ -76,14 +76,17 @@ test('match bindings and qualified record fields obey the existing facet/local r
     facet x : Number = 1
     facet x.value : Number = 2
     facet record : core.Record = { value: 1 }
+    facet nested : core.Record = { value: 1 }
+    facet nested.record : core.Record = { value: 2 }
     reckon f(x : Number, item : core.Option) -> Number = match item {
       Some(record) -> x.value
-      None -> record.value + x
+      None -> record.value + x + nested.record.value + nested.value
     }
   }`;
-  const { occurrences } = buildFacetOccurrences(text, [{ path: 'x' }, { path: 'x.value' }, { path: 'record' }], 'rcl://scope');
+  const facets = ['x', 'x.value', 'record', 'nested.record', 'nested'].map(path => ({ path }));
+  const { occurrences } = buildFacetOccurrences(text, facets, 'rcl://scope');
   const refs = occurrences.filter(item => item.kind !== 'declaration');
-  assert.deepEqual(refs.map(item => item.facet), ['x.value', 'record']);
+  assert.deepEqual(refs.map(item => item.facet), ['x.value', 'record', 'nested.record', 'nested']);
 });
 
 test('UI-local state does not become a canonical facet reference', () => {
