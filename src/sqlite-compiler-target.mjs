@@ -118,7 +118,25 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
     hostRuntime:{path:process.execPath,sha256:sha(fs.readFileSync(process.execPath)),version:process.version},
     transport:'SQL_SCALAR_FUNCTION_NATIVE_COMPILER_AND_VM',referenceCompilationUsed:false,referenceExecutionUsed:false,opaqueSqlSemanticDelegation:false,cloudDeploymentClaimed:false,securitySandboxClaimed:false};
   function stats(){return{...db.prepare('SELECT (SELECT count(*) FROM artifacts) AS artifacts,(SELECT count(*) FROM sources) AS sources,(SELECT count(*) FROM jobs) AS jobs').get(),isTransaction:db.isTransaction};}
-  function putArtifact(bytes){db.prepare('INSERT OR IGNORE INTO artifacts(hash,bytecode) VALUES (?,?)').run(sha(bytes),bytes);}
+  function putArtifact(bytes) {
+    const hash = sha(bytes);
+    const inserted = db.prepare('INSERT OR IGNORE INTO artifacts(hash,bytecode) VALUES (?,?)').run(hash, bytes);
+    if (inserted.changes) return;
+    const stored = db.prepare('SELECT bytecode FROM artifacts WHERE hash=?').get(hash);
+    if (!stored || !Buffer.from(stored.bytecode).equals(bytes)) {
+      const code = 'RCLC_SQLITE_ARTIFACT_HASH_MISMATCH';
+      throw Object.assign(new Error(code), { code });
+    }
+  }
+  function putSource(hash, source) {
+    const inserted = db.prepare('INSERT OR IGNORE INTO sources(hash,source) VALUES (?,?)').run(hash, source);
+    if (inserted.changes) return;
+    const stored = db.prepare('SELECT source FROM sources WHERE hash=?').get(hash);
+    if (stored?.source !== source) {
+      const code = 'RCLC_SQLITE_SOURCE_HASH_MISMATCH';
+      throw Object.assign(new Error(code), { code });
+    }
+  }
   function row(id){const r=db.prepare('SELECT * FROM jobs WHERE id=?').get(id);if(!r)return null;return JSON.parse(JSON.stringify(r));}
   function persisted(r){
     const input=db.prepare('SELECT bytecode FROM artifacts WHERE hash=?').get(r.input_hash),source=r.source_hash?db.prepare('SELECT source FROM sources WHERE hash=?').get(r.source_hash):null,output=r.output_hash?db.prepare('SELECT bytecode FROM artifacts WHERE hash=?').get(r.output_hash):null;
@@ -131,7 +149,7 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
     try{
       putArtifact(input);let output,resultText;
       if(kind==='compile'){
-        db.prepare('INSERT OR IGNORE INTO sources(hash,source) VALUES (?,?)').run(sourceHash,source);
+        putSource(sourceHash, source);
         output=Buffer.from(db.prepare(COMPILE_SQL).get(sourceHash,inputHash).bytecode);putArtifact(output);
         if(expectedArtifactHash&&sha(output)!==expectedArtifactHash)throw new Error('RCLC_SQLITE_EXPECTED_ARTIFACT_MISMATCH');
         resultText=JSON.stringify({artifactHash:sha(output),bytes:output.length});

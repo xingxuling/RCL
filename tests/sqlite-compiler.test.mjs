@@ -8,7 +8,7 @@ import {createHash} from 'node:crypto';
 import {syncBuiltinESMExports} from 'node:module';
 import {createSqliteCompilerTarget} from '../src/index.mjs';
 import {compileReality} from '../src/compiler.mjs';
-import {compileRealityToBytecode} from '../src/bytecode.mjs';
+import {compileRealityToBytecode, decodeBytecode} from '../src/bytecode.mjs';
 import {DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,readSelfHostedCompilerSource} from '../src/selfhost-compiler.mjs';
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
 test('SQLite functions self-compile supplied generations, persist jobs, rollback failures and recover after reopen',{skip:process.platform!=='win32'&&!linuxHost},async()=>{
@@ -52,6 +52,70 @@ test('SQLite functions self-compile supplied generations, persist jobs, rollback
     const recovered=target.compile(seed,source);committed(recovered);assert.deepEqual(recovered.bytecode,first.bytecode);
     target.dispose();assert.throws(()=>target.inspectCounts(),/RCLC_SQLITE_CLOSED/u);
   }finally{target.dispose();assert.equal(path.dirname(path.resolve(directory)),path.resolve(os.tmpdir()));assert.ok(path.basename(directory).startsWith('rcl-sqlite-compiler-test-'));fs.rmSync(directory,{recursive:true,force:true});}
+});
+
+test('SQLite verifies stored artifacts and source text before using their hash keys', { skip: !linuxHost }, async t => {
+  const target = await createSqliteCompilerTarget({ host: 'linux' });
+  const { DatabaseSync } = await import('node:sqlite');
+  const database = new DatabaseSync(target.binding.database);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-sqlite-stored-values-'));
+  t.after(() => {
+    database.close();
+    target.dispose();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const source = 'reality StoredValues { facet value : Number = 5 }';
+  const file = path.join(directory, 'source.rcl');
+  const artifact = path.join(directory, 'input.rbc');
+  const output = path.join(directory, 'out.rbc');
+  const previous = Buffer.from('previous output');
+  const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+  fs.writeFileSync(file, source);
+  const compile = dest => target.compile(DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH, file, dest);
+  const { bytecode } = compile(artifact);
+  const decoded = decodeBytecode(bytecode);
+  const mutated = Buffer.from(bytecode);
+  const numbersOffset = mutated.length - decoded.instructions.length * 16 - decoded.numbers.length * 8;
+  assert.deepEqual(decoded.numbers, [5]);
+  mutated.writeDoubleLE(99, numbersOffset);
+  const storeArtifact = bytes => database.prepare('UPDATE artifacts SET bytecode=? WHERE hash=?').run(bytes, digest(bytecode));
+  const storeSource = text => database.prepare('UPDATE sources SET source=? WHERE hash=?').run(text, digest(source));
+  const before = target.inspectCounts();
+  const rejects = (code, dispatched) => error => {
+    assert.equal(error.code, code);
+    assert.equal(error.transaction.completion, 'ROLLBACK');
+    assert.equal(error.transaction.persisted, null);
+    if (dispatched) assert.equal(error.nativeTrace.status, 0);
+    else assert.equal(error.nativeTrace, null);
+    return true;
+  };
+  await t.test('rejects an altered program before native execution', () => {
+    storeArtifact(mutated);
+    try {
+      assert.throws(() => target.execute(artifact, decoded.sourceRoot), rejects('RCLC_SQLITE_ARTIFACT_HASH_MISMATCH', false));
+      assert.deepEqual(target.inspectCounts(), before);
+    } finally { storeArtifact(bytecode); }
+  });
+  await t.test('rejects altered source text before native compilation', () => {
+    fs.writeFileSync(output, previous);
+    storeSource(source.replace('5', '99'));
+    try {
+      assert.throws(() => compile(output), rejects('RCLC_SQLITE_SOURCE_HASH_MISMATCH', false));
+      assert.deepEqual(target.inspectCounts(), before);
+      assert.deepEqual(fs.readFileSync(output), previous);
+    } finally { storeSource(source); }
+  });
+  await t.test('rejects an altered stored result after native compilation', () => {
+    fs.writeFileSync(output, previous);
+    storeArtifact(mutated);
+    try {
+      assert.throws(() => compile(output), rejects('RCLC_SQLITE_ARTIFACT_HASH_MISMATCH', true));
+      assert.deepEqual(target.inspectCounts(), before);
+      assert.deepEqual(fs.readFileSync(output), previous);
+    } finally { storeArtifact(bytecode); }
+  });
+  assert.deepEqual(compile(output).bytecode, bytecode);
+  assert.equal(target.execute(artifact, decoded.sourceRoot).result.state.value, 5);
 });
 
 test('SQLite rolls back invalid native receipts, bytecode and executable bindings', { skip: !linuxHost }, async t => {
