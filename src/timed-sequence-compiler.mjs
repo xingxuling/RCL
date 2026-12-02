@@ -37,13 +37,20 @@ export async function createTimedSequenceCompiler({host='windows'}={}){
   async function run(compilerFile,sourceFile,{deadline,signal}={}){
     if(!Number.isFinite(deadline))throw failure('RCLC_TIMED_DEADLINE_REQUIRED');const seed=fs.readFileSync(compilerFile),source=fs.readFileSync(sourceFile),compilerHash=sha(seed),sourceHash=sha(source),token=randomUUID(),directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-compiler-timed-'));
     if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-compiler-timed-'))throw failure('RCLC_TIMED_TEMP_SCOPE');const outputName=randomUUID()+'.rbc',outputFile=path.join(directory,outputName),frame='COMPILE\t'+compilerHash+'.rbc\t'+sourceHash+'.rcl\t'+outputName;
-    let child,lines,timer,pending,abort,closed=false,stdout='',stderr='',reason=null,stopRequestedAt=null,stopSignalSent=false,readyReply=null,replyLine=null,frameSentAt=null,nativeTrace,compiled;
+    let child,lines,timer,pending,abort,closed=false,stdout='',stderr='',stdoutBytes=0,reason=null,stopRequestedAt=null,stopSignalSent=false,readyReply=null,replyLine=null,frameSentAt=null,nativeTrace,compiled;
     function cleanup(){fs.rmSync(directory,{recursive:true,force:true});}
     try{
       fs.writeFileSync(path.join(directory,compilerHash+'.rbc'),seed);fs.writeFileSync(path.join(directory,sourceHash+'.rcl'),source);const started=performance.now();child=spawn(binary,[directory,token],{windowsHide:true,stdio:['pipe','pipe','pipe']});
       const stop=code=>{if(reason||closed)return;reason=code;stopRequestedAt=performance.now();stopSignalSent=child.kill('SIGTERM');};abort=()=>stop('RCL_REALTIME_CANCELLED');signal?.addEventListener('abort',abort,{once:true});
       const exit=new Promise(resolve=>{child.once('close',(code,signalCode)=>{closed=true;if(pending){pending.reject(failure(reason??'RCLC_TIMED_EXIT',reason??stderr));pending=null;}resolve({code,signal:signalCode,pid:child.pid});});});
-      child.on('error',error=>{if(pending){pending.reject(error);pending=null;}});child.stdin.on('error',error=>{if(pending){pending.reject(error);pending=null;}});child.stdout.on('data',bytes=>{stdout+=bytes.toString();if(Buffer.byteLength(stdout)>1024*1024)stop('RCLC_TIMED_OUTPUT_LIMIT');});child.stderr.on('data',bytes=>{stderr=(stderr+bytes.toString()).slice(-16384);});
+      child.on('error',error=>{if(pending){pending.reject(error);pending=null;}});child.stdin.on('error',error=>{if(pending){pending.reject(error);pending=null;}});
+      child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');
+      child.stdout.on('data',text=>{
+        stdoutBytes+=Buffer.byteLength(text);
+        if(stdoutBytes>1024*1024)stop('RCLC_TIMED_OUTPUT_LIMIT');
+        else stdout+=text;
+      });
+      child.stderr.on('data',text=>{stderr=(stderr+text).slice(-16384);});
       lines=readline.createInterface({input:child.stdout});lines.on('line',line=>{if(!pending){stop('RCLC_TIMED_UNEXPECTED_REPLY');return;}const item=pending;pending=null;item.resolve(line);});
       const next=()=>closed?Promise.reject(failure(reason??'RCLC_TIMED_EXIT')):new Promise((resolve,reject)=>{if(pending)return reject(failure('RCLC_TIMED_OVERLAP'));pending={resolve,reject};});
       const expire=()=>{const remaining=deadline-performance.now();if(remaining>0)timer=setTimeout(expire,Math.max(1,remaining));else stop('RCL_REALTIME_DEADLINE_EXPIRED');};timer=setTimeout(expire,Math.max(1,deadline-performance.now()));if(signal?.aborted)abort();

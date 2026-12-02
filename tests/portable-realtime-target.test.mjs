@@ -29,6 +29,11 @@ test('real monotonic release, child deadlines/cancellation, source-owned publica
     });
     await assert.rejects(target.execute(artifact,'0'.repeat(64)),/SOURCE_ROOT_MISMATCH/u);assert.equal(target.snapshotController().state['job.active'],false);
     assert.equal((await target.execute(artifact,root)).result.stateRoot,first.result.stateRoot);
+    const largeText='🧪中国😀𐐷'.repeat(30_000),largeSource=`reality TimedUnicode { facet text : Text = "${largeText}" }`;
+    const largeArtifact=path.join(directory,'unicode.rbc');fs.writeFileSync(largeArtifact,compileRealityToBytecode(largeSource));
+    const unicode=await target.execute(largeArtifact,compileReality(largeSource).programRoot,{deadlineMs:8000});
+    assert.equal(unicode.result.state.text,largeText);
+    assert.equal(unicode.result.stateRootVerified,true);
     const waiting=target.execute(artifact,root,{notBeforeMs:1000});const rejected=assert.rejects(waiting,/RCL_REALTIME_CANCELLED/u);await target.dispose();target=null;await rejected;
   }finally{
     await target?.dispose();assert.equal(path.dirname(path.resolve(directory)),path.resolve(os.tmpdir()));assert.ok(path.basename(directory).startsWith('rcl-realtime-test-'));

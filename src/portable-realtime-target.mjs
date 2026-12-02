@@ -45,15 +45,20 @@ export async function createPortableRealtimeTarget({host='windows'}={}){
   }
   async function childExecution(file,sourceRoot,deadline,signal){
     const started=performance.now(),child=spawn(binary,[file],{windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}});
-    let stdout='',stderr='',reason=null,stopRequestedAt=null,stopSignalSent=false,exitObserved=false;
+    let stdout='',stderr='',stdoutBytes=0,reason=null,stopRequestedAt=null,stopSignalSent=false,exitObserved=false;
     const stop=code=>{if(reason)return;reason=code;stopRequestedAt=performance.now();stopSignalSent=child.kill('SIGTERM');};currentStop=()=>stop('RCL_REALTIME_CANCELLED');
     const onAbort=()=>stop('RCL_REALTIME_CANCELLED');signal?.addEventListener('abort',onAbort,{once:true});
     if(signal?.aborted)onAbort();
     let timer;
     const expire=()=>{const remaining=deadline-performance.now();if(remaining>0)timer=setTimeout(expire,Math.max(1,remaining));else stop('RCL_REALTIME_DEADLINE_EXPIRED');};
     timer=setTimeout(expire,Math.max(1,deadline-performance.now()));
-    child.stdout.on('data',bytes=>{stdout+=bytes;if(Buffer.byteLength(stdout)>16*1024*1024)stop('RCL_REALTIME_OUTPUT_LIMIT');});
-    child.stderr.on('data',bytes=>{stderr=(stderr+bytes).slice(-8192);});
+    child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');
+    child.stdout.on('data',text=>{
+      stdoutBytes+=Buffer.byteLength(text);
+      if(stdoutBytes>16*1024*1024)stop('RCL_REALTIME_OUTPUT_LIMIT');
+      else stdout+=text;
+    });
+    child.stderr.on('data',text=>{stderr=(stderr+text).slice(-8192);});
     let exit;
     try{
       exit=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signalCode)=>{exitObserved=true;resolve({code,signal:signalCode});});});

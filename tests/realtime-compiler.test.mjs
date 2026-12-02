@@ -29,6 +29,11 @@ test('actual supplied complete compiler obeys native RCL soft scheduling, deadli
     const paused=target.snapshotController();const rejected=error=>{assert.equal(error.code,'RCL_AUTHORITY_DENIED');assert.equal(error.realtimeFailure.nativeCalled,false);assert.equal(error.realtimeFailure.nativeTrace,null);return true;};await assert.rejects(()=>target.compile(compiler,source,denied),rejected);await assert.rejects(()=>target.execute(file+'.rbc',compileReality(text).programRoot),rejected);assert.equal(target.snapshotController().stateRoot,paused.stateRoot);await target.resume();
     fs.writeFileSync(file,'realty Invalid {}');await assert.rejects(()=>target.compile(compiler,file,denied),error=>{assert.equal(error.realtimeFailure.nativeTrace.code,0);assert.equal(error.realtimeFailure.settlement.status,'realized');return /RCL_SEMANTIC_ASSERT/u.test(error.message);});fs.writeFileSync(file,text);await assert.rejects(()=>target.execute(file+'.rbc','0'.repeat(64)),/SOURCE_ROOT_MISMATCH/u);assert.equal(target.snapshotController().state['job.active'],false);
     const recovered=await target.compile(compiler,source);assert.deepEqual(recovered.bytecode,first.bytecode);assert.notEqual(recovered.nativeTrace.processPid,timeout.nativeTrace.processPid);assert.notEqual(recovered.nativeTrace.processPid,cancelled.nativeTrace.processPid);const replay=await target.execute(file+'.rbc',compileReality(text).programRoot);assert.deepEqual(replay.result,executed.result);
+    const largeText='🧪中国😀𐐷'.repeat(30_000),largeSource=`reality TimedUnicode { facet text : Text = "${largeText}" }`;
+    const largeArtifact=path.join(directory,'unicode.rbc');fs.writeFileSync(largeArtifact,compileRealityToBytecode(largeSource));
+    const unicode=await target.execute(largeArtifact,compileReality(largeSource).programRoot,{deadlineMs:8000});
+    assert.equal(unicode.result.state.text,largeText);
+    assert.equal(unicode.result.stateRootVerified,true);
     const waiting=target.compile(compiler,source,denied,{notBeforeMs:1000});
     const stopped=assert.rejects(waiting,{code:'RCL_REALTIME_CANCELLED'}),closing=target.dispose();
     assert.equal(target.dispose(),closing);
