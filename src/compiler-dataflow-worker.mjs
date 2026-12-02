@@ -8,7 +8,8 @@ import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 import {createLinuxResidentCompiler} from './linux-resident-compiler.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {createResidentSequenceCompiler} from './resident-sequence-compiler.mjs';
-import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
+import {RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
+import {decodeUtf8} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex'),{role,session,host='windows'}=workerData;
 if(!['compile','execute'].includes(role)||!/^[0-9a-f-]{36}$/u.test(session))throw new Error('RCLC_FLOW_WORKER_SCOPE');
 const relativeVm=host==='linux'?'native/linux/rclvm':'native/rclvm.exe';
@@ -55,14 +56,20 @@ parentPort.on('message',async message=>{
     }
     if(message.fromCompile&&message.fromCompile.artifactHash!==message.inputHash)throw new Error('RCLC_FLOW_EDGE_BINDING');
     if(!/^[0-9a-f]{64}$/u.test(message.sourceRoot??''))throw new Error('RCLC_FLOW_SOURCE_ROOT');
-    const native=await withCompilerRequestFiles(directory,[[message.inputHash+'.rbc',bytes]],file=>new Promise(resolve=>{
+    const { stdoutBytes, stderrBytes, ...execution } = await withCompilerRequestFiles(directory, [[message.inputHash+'.rbc', bytes]], file => new Promise(resolve => {
       trace.nativeCalled=true;
-      const child=execFile(vm,[file],{encoding:'utf8',windowsHide:true,timeout:300000,maxBuffer:32*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}},
-        (error,stdout,stderr)=>resolve({pid:child.pid,command:vm,args:[file],status:error?(Number.isInteger(error.code)?error.code:null):0,signal:error?.signal??null,stdout,stderr}));
+      const child = execFile(vm, [file], { encoding: 'buffer', windowsHide: true, timeout: 300000, maxBuffer: 32 * 1024 * 1024,
+        env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: RCL_SEMANTIC_STATE_ROOT_V2 } },
+      (error, stdout, stderr) => resolve({ pid: child.pid, command: vm, args: [file], status: error ? (Number.isInteger(error.code) ? error.code : null) : 0,
+        signal: error?.signal ?? null, stdoutBytes: stdout ?? Buffer.alloc(0), stderrBytes: stderr ?? Buffer.alloc(0) }));
     }));
-    native.stdoutHash=sha(native.stdout);native.stderrHash=sha(native.stderr);trace.nativeExecutionTrace=native;
-    if(native.status!==0||native.signal!==null)throw new Error(native.stdout+'\n'+native.stderr);
-    const result=verifyNativeSemanticStateRoot(JSON.parse(native.stdout),{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});if(result.sourceRoot!==message.sourceRoot)throw new Error('RCLC_FLOW_SOURCE_ROOT_MISMATCH');
+    const succeeded = execution.status === 0 && execution.signal === null;
+    const stdout = succeeded ? decodeUtf8(stdoutBytes, 'RCLC_FLOW_VM_UTF8_INVALID') : stdoutBytes.toString('utf8');
+    const stderr = succeeded ? decodeUtf8(stderrBytes, 'RCLC_FLOW_VM_UTF8_INVALID') : stderrBytes.toString('utf8');
+    trace.nativeExecutionTrace = { ...execution, stdout, stderr, stdoutHash: sha(stdoutBytes), stderrHash: sha(stderrBytes) };
+    if (!succeeded) throw new Error(stdout+'\n'+stderr);
+    const result = verifyNativeSemanticStateRoot(JSON.parse(stdout), { requireNativeRoot: true, expectedAlgorithm: RCL_SEMANTIC_STATE_ROOT_V2 });
+    if (result.sourceRoot !== message.sourceRoot) throw new Error('RCLC_FLOW_SOURCE_ROOT_MISMATCH');
     parentPort.postMessage({ok:true,id:message.id,trace,result});
   }catch(error){if(error.compilerTrace)trace.nativeCompilerTrace=error.compilerTrace;parentPort.postMessage({ok:false,id:message.id,code:error.code??null,message:error.message,trace});}
   finally{busy=false;}

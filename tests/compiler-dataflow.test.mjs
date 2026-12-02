@@ -5,12 +5,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {Worker} from 'node:worker_threads';
 import {createCompilerDataflowTarget,compileReality,compileRealityToBytecode} from '../src/index.mjs';
 import {DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,readSelfHostedCompilerSource} from '../src/selfhost-compiler.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
-test('actual compiler and VM workers transfer complete generations and linked programs with bounded recovery and graceful exits',{skip:process.platform!=='win32'&&!linuxHost},async()=>{
+test('actual compiler and VM workers transfer complete generations and linked programs with bounded recovery and graceful exits',{skip:process.platform!=='win32'&&!linuxHost},async t=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-flow-compiler-test-'));let target,exited;
+  let changeNextState = false;
+  const on = Worker.prototype.on;
+  t.mock.method(Worker.prototype, 'on', function (event, listener) {
+    if (event !== 'message') return on.call(this, event, listener);
+    return on.call(this, event, message => {
+      if (changeNextState && message.ok && message.trace?.operation === 'execute') {
+        changeNextState = false;
+        message.result.state.value = 12;
+      }
+      listener(message);
+    });
+  });
   const previousTmp=process.env.TMPDIR;
   if(linuxHost)process.env.TMPDIR=directory;
   function checkRequestCleanup(){
@@ -36,6 +49,13 @@ test('actual compiler and VM workers transfer complete generations and linked pr
     const linked=await target.compileAndExecute(path.join(directory,'c1.rbc'),file,compileReality(text).programRoot);assert.deepEqual(linked.compiled.bytecode,compileRealityToBytecode(text));assert.equal(linked.executed.result.state.value,11);
     assert.equal(linked.compiled.stageTrace.sourceHash,sha(fs.readFileSync(file)));
     assert.equal(linked.executed.result.state.label,'中国😀');
+    const { stdout, stderr, stdoutHash, stderrHash } = linked.executed.stageTrace.nativeExecutionTrace;
+    assert.equal(stdoutHash, sha(Buffer.from(stdout, 'utf8')));
+    assert.equal(stderrHash, sha(Buffer.from(stderr, 'utf8')));
+    const published = path.join(directory, 'c1.rbc');
+    changeNextState = true;
+    await assert.rejects(() => target.compileAndExecute(seed, file, compileReality(text).programRoot, published), { code: 'RCL_NATIVE_STATE_ROOT_MISMATCH' });
+    assert.deepEqual(fs.readFileSync(published), first.bytecode);
     checkRequestCleanup();
     assert.notEqual(linked.compiled.stageTrace.threadId,linked.executed.stageTrace.threadId);assert.equal(linked.compiled.stageTrace.flowId,linked.executed.stageTrace.flowId);assert.deepEqual(linked.executed.stageTrace.fromCompile,linked.edge);assert.equal(linked.edge.artifactHash,sha(linked.compiled.bytecode));
     const rejection=await target.verifyInputRejection(seed,file);assert.equal(rejection.stageTrace.nativeCalled,false);

@@ -5,6 +5,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
+import {RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 
 /** Actual compiler and VM stage workers, linked artifacts, one bounded flow in flight. */
@@ -62,8 +63,12 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     return{bytecode,stageTrace:trace,ms:performance.now()-started};
   }
   async function executeStage(bytes,sourceRoot,flowId,fromCompile){
-    const started=performance.now(),reply=await execution.request('execute',{bytes,inputHash:sha(bytes),sourceRoot,fromCompile},flowId);
-    if(reply.trace.inputHash!==sha(bytes)||reply.result.sourceRoot!==sourceRoot)throw new Error('RCLC_FLOW_EXECUTE_BINDING');return{result:reply.result,stageTrace:reply.trace,ms:performance.now()-started};
+    const started = performance.now();
+    const inputHash = sha(bytes);
+    const reply = await execution.request('execute', { bytes, inputHash, sourceRoot, fromCompile }, flowId);
+    if (reply.trace.inputHash !== inputHash || reply.result.sourceRoot !== sourceRoot) throw new Error('RCLC_FLOW_EXECUTE_BINDING');
+    const result = verifyNativeSemanticStateRoot(reply.result, { requireNativeRoot: true, expectedAlgorithm: RCL_SEMANTIC_STATE_ROOT_V2 });
+    return { result, stageTrace: reply.trace, ms: performance.now() - started };
   }
   return{environment:'dataflow-runtime',binding,
     compile:(compilerFile,sourceFile,outputFile)=>flow(async id=>{
