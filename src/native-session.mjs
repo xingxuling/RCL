@@ -74,7 +74,7 @@ function verifySessionReply(program, payload, before, command, options = {}) {
 }
 
 function daemonBinding(daemonPath, custom) {
-  if (!custom && process.platform === 'linux' && daemonPath === path.join(ROOT, 'native', 'linux', 'rclvmd')) {
+  if (process.platform === 'linux' && daemonPath === path.join(ROOT, 'native', 'linux', 'rclvmd')) {
     try {
       const binding = nativeLinuxArtifactBinding(ROOT, 'daemon');
       return { daemonRoot: binding.binarySha256, sourceRoot: binding.sourceRoot, sourceBound: true };
