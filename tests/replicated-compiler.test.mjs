@@ -33,6 +33,17 @@ test('two actual HTTP/native peers self-compile, agree on execution and fail clo
     await assert.rejects(() => target.compile(seed, file, file), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
     assert.equal(fs.readFileSync(file, 'utf8'), text);
     const artifact=file+'.rbc',compiled=await target.compile(seed,file,artifact);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));const run=await target.execute(artifact,compileReality(text).programRoot);assert.equal(run.result.state.value,11);assert.deepEqual(run.replicaTrace.peers[0].result,run.replicaTrace.peers[1].result);
+    const unavailableOutput = path.join(directory, 'uncreated', 'output.rbc');
+    await assert.rejects(target.compile(seed, file, unavailableOutput), error => {
+      assert.equal(error.code, 'ENOENT');
+      const trace = error.replicaTrace;
+      assert.equal(trace.quorum, 2);
+      assert.deepEqual(trace.peers.map(peer => peer.status), ['OK', 'OK']);
+      assert.deepEqual(trace.peers.map(peer => peer.artifactHash), [sha(compiled.bytecode), sha(compiled.bytecode)]);
+      assert.notEqual(trace.peers[0].nativeCompilerTrace.nativePid, trace.peers[1].nativeCompilerTrace.nativePid);
+      return true;
+    });
+    assert.equal(fs.existsSync(unavailableOutput), false);
     checkRequestCleanup();
     fs.writeFileSync(file,Buffer.from([0xc0,0x80]));
     await assert.rejects(()=>target.compile(seed,file,artifact),/RCLC_HTTP_SOURCE_UTF8/u);

@@ -6,6 +6,7 @@ import {spawn} from 'node:child_process';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {publishBytecode} from './native-bytecode-output.mjs';
+import {bindFilePath} from './atomic-file-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 import {decodeUtf8} from './utf8-file.mjs';
@@ -24,9 +25,11 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   function cleanup(){if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-resident-http-'))throw new Error('RCLC_HTTP_CLEANUP_SCOPE');fs.rmSync(directory,{recursive:true,force:true});}
   let ready;
   try{ready=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('RCLC_HTTP_READY_TIMEOUT')),host==='linux'?135000:15000);lines.once('line',line=>{clearTimeout(timer);try{resolve(JSON.parse(line));}catch(e){reject(e);}});child.once('error',e=>{clearTimeout(timer);reject(e);});exit.then(e=>{clearTimeout(timer);reject(new Error('RCLC_HTTP_STARTUP_EXIT:'+e.code+':'+stderr));});});
-    if(ready.status!=='ready'||ready.pid!==child.pid||ready.binding?.serverPid!==child.pid||!Number.isInteger(ready.port)||ready.port<1||ready.port>65535)throw new Error('RCLC_HTTP_READY_BINDING');
+    if(ready?.status!=='ready'||ready.pid!==child.pid||ready.binding?.serverPid!==child.pid||!Number.isInteger(ready.port)||ready.port<1||ready.port>65535
+      ||!Number.isSafeInteger(ready.binding.compiler?.pid)||ready.binding.compiler.pid<1)throw new Error('RCLC_HTTP_READY_BINDING');
   }catch(error){child.kill();await exit;lines.close();cleanup();throw error;}
   const endpoint='http://127.0.0.1:'+ready.port;
+  const compilerPid = ready.binding.compiler.pid;
   const binding={...ready.binding,worker:{path:'src/resident-compiler-http-worker.mjs',sha256:sha(fs.readFileSync(worker))},endpoint,
     hostRuntime:{path:process.execPath,sha256:sha(fs.readFileSync(process.execPath)),version:process.version}};
   async function request(route,body,overrideToken=token){
@@ -50,17 +53,24 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   }
   return{environment:'server',binding,
     compile(compilerFile,sourceFile,outputFile){return exclusive(async()=>{
-      const inputs = [compilerFile, sourceFile];
-      if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-      const started=performance.now(),seed=fs.readFileSync(compilerFile),sourceBytes=fs.readFileSync(sourceFile);
+      const inputs = [compilerFile, sourceFile].map(bindFilePath);
+      const destination = bindFilePath(outputFile);
+      if (destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
+      const started=performance.now(),seed=fs.readFileSync(inputs[0]),sourceBytes=fs.readFileSync(inputs[1]);
       const source=sourceBytes.toString('utf8'),sourceHash=sha(sourceBytes),compilerHash=sha(seed);
       if(!Buffer.from(source,'utf8').equals(sourceBytes))throw new Error('RCLC_HTTP_SOURCE_UTF8');
       const {reply,trace}=await request('/compile',{compilerHash,compilerBase64:seed.toString('base64'),sourceHash,source});
       const bytecode=Buffer.from(reply.bytecodeBase64,'base64'),native=reply.nativeCompilerTrace;
-      if(reply.compilerHash!==compilerHash||reply.sourceHash!==sourceHash||reply.artifactHash!==sha(bytecode)||native.nativePid!==binding.compiler.pid||native.compilerHash!==compilerHash||native.sourceHash!==sourceHash||native.artifactHash!==reply.artifactHash)throw new Error('RCLC_HTTP_COMPILE_BINDING');
-      if (outputFile) {
-        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-        publishBytecode(outputFile, bytecode);
+      if(reply.compilerHash!==compilerHash||reply.sourceHash!==sourceHash||reply.artifactHash!==sha(bytecode)||native.nativePid!==compilerPid||native.compilerHash!==compilerHash||native.sourceHash!==sourceHash||native.artifactHash!==reply.artifactHash)throw new Error('RCLC_HTTP_COMPILE_BINDING');
+      if (destination) {
+        try {
+          ensureNativeCompilerOutputIsSeparate(destination, inputs);
+          publishBytecode(destination, bytecode);
+        } catch (error) {
+          error.httpTrace = trace;
+          error.nativeCompilerTrace = native;
+          throw error;
+        }
       }
       return{bytecode,ms:performance.now()-started,nativeCompilerTrace:native,httpTrace:trace};
     });},
@@ -80,7 +90,7 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
         finally{if(!closed){child.kill();await exit;}lines.close();cleanup();}
         if(result.code!==0||result.signal!==null)throw new Error('RCLC_HTTP_UNCLEAN_EXIT');
         const compilerExit=shutdown?.compilerExit;
-        if(compilerExit?.pid!==binding.compiler.pid||compilerExit.code!==0||compilerExit.signal!==null)throw new Error('RCLC_HTTP_COMPILER_EXIT_BINDING');
+        if(compilerExit?.pid!==compilerPid||compilerExit.code!==0||compilerExit.signal!==null)throw new Error('RCLC_HTTP_COMPILER_EXIT_BINDING');
         return{...result,compilerExit};
       })();
       return disposed;

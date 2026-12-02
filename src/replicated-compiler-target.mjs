@@ -6,6 +6,7 @@ import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
 import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
+import {bindFilePath} from './atomic-file-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {createResidentCompilerHttpTarget} from './resident-compiler-http-target.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -22,10 +23,11 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
     referenceCompilationUsed:false,referenceExecutionUsed:false,multiHostClaimed:false,independentImplementationClaimed:false,securitySandboxClaimed:false};
   async function flow(operation){if(closed)throw new Error('RCLC_REPLICA_CLOSED');if(busy)throw new Error('RCLC_REPLICA_BACKPRESSURE');busy=true;active=(async()=>{try{return await operation();}finally{busy=false;}})();return active;}
   async function broadcast(kind,compilerFile,sourceFile,artifactFile,sourceRoot,outputFile){
-    const inputs = [compilerFile, sourceFile];
-    if (kind === 'compile' && outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-    const started=performance.now(),id=randomUUID(),input=fs.readFileSync(kind==='compile'?compilerFile:artifactFile),inputHash=sha(input);
-    const source=kind==='compile'?fs.readFileSync(sourceFile):null,sourceHash=source===null?null:sha(source);
+    const inputs = [compilerFile, sourceFile].map(bindFilePath);
+    const destination = bindFilePath(outputFile);
+    if (kind === 'compile' && destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
+    const started=performance.now(),id=randomUUID(),input=fs.readFileSync(kind==='compile'?inputs[0]:artifactFile),inputHash=sha(input);
+    const source=kind==='compile'?fs.readFileSync(inputs[1]):null,sourceHash=source===null?null:sha(source);
     const files=[[id+'.rbc',input]];
     if(source!==null)files.push([id+'.rcl',source]);
     const outcomes=await withCompilerRequestFiles(directory,files,(ownedInput,ownedSource)=>
@@ -42,9 +44,14 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
     const [left,right]=outcomes.map(o=>o.value);
     if(kind==='compile'){
       if(!left.bytecode.equals(right.bytecode))throw Object.assign(new Error('RCLC_REPLICA_COMPILER_DISAGREEMENT'),{replicaTrace:trace});
-      if (outputFile) {
-        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-        publishBytecode(outputFile, left.bytecode);
+      if (destination) {
+        try {
+          ensureNativeCompilerOutputIsSeparate(destination, inputs);
+          publishBytecode(destination, left.bytecode);
+        } catch (error) {
+          error.replicaTrace = trace;
+          throw error;
+        }
       }
       return{bytecode:left.bytecode,replicaTrace:trace,ms:performance.now()-started};
     }

@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
 import {createResidentCompilerHttpTarget} from '../src/index.mjs';
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
@@ -15,6 +17,7 @@ test('authenticated HTTP worker self-compiles dynamic generations, owns native e
 },async(t)=>{
   const target=await createResidentCompilerHttpTarget({host:linuxHost?'linux':'windows'});
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-http-compiler-test-'));
+  const compilerPid = target.binding.compiler.pid;
   try{
     const seed=linuxHost?DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH:path.resolve('selfhost/variants/utf16-columns/compiler.rbc');
     const source=linuxHost?path.join(directory,'compiler.rcl'):path.resolve('selfhost/variants/utf16-columns/compiler.rcl');
@@ -36,6 +39,23 @@ test('authenticated HTTP worker self-compiles dynamic generations, owns native e
     }
     assert.equal(fs.readFileSync(file, 'utf8'), text);
     assert.deepEqual(fs.readFileSync(seedCopy), fs.readFileSync(seed));
+    const unavailableOutput = path.join(directory, 'uncreated', 'output.rbc');
+    target.binding.compiler.pid = compilerPid + 1;
+    try {
+      const recovered = await target.compile(seed, file);
+      assert.equal(recovered.nativeCompilerTrace.nativePid, compilerPid);
+      assert.deepEqual(recovered.bytecode, compileRealityToBytecode(text));
+      await assert.rejects(target.compile(seed, file, unavailableOutput), error => {
+        assert.equal(error.code, 'ENOENT');
+        assert.equal(error.httpTrace.route, '/compile');
+        assert.equal(error.httpTrace.status, 200);
+        assert.equal(error.nativeCompilerTrace.nativePid, compilerPid);
+        assert.equal(error.nativeCompilerTrace.metrics.status, 'ok');
+        assert.deepEqual(error.httpTrace.reply.nativeCompilerTrace, error.nativeCompilerTrace);
+        return true;
+      });
+      assert.equal(fs.existsSync(unavailableOutput), false);
+    } finally { target.binding.compiler.pid = compilerPid; }
     const artifact=file+'.rbc',compiled=await target.compile(seed,file,artifact);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));
     const executed=await target.execute(artifact,compileReality(text).programRoot);assert.equal(executed.result.state.value,11);assert.equal(executed.nativeExecutionTrace.status,0);
     const unicodeSource = 'reality Reply { facet value : Text = "\uFFFD" }';
@@ -76,16 +96,95 @@ test('authenticated HTTP worker self-compiles dynamic generations, owns native e
     fs.writeFileSync(file,text);assert.deepEqual((await target.compile(seed,file)).bytecode,compiled.bytecode);
     const corrupt=path.join(directory,'corrupt.rbc');fs.writeFileSync(corrupt,'RCLB');await assert.rejects(()=>target.compile(corrupt,file),/RCL_NATIVE_TRUNCATED/u);
     assert.deepEqual(fs.readdirSync(workspace),[]);
-    const accepted=target.compile(seed,file),closing=target.dispose();
-    assert.equal(target.dispose(),closing);
-    await assert.rejects(()=>target.compile(seed,file),/RCLC_HTTP_CLOSED/u);
-    assert.deepEqual((await accepted).bytecode,compiled.bytecode);
-    const exit=await closing;
-    assert.equal(exit.code,0);
-    assert.equal(exit.compilerExit.code,0);
-    assert.equal(exit.compilerExit.pid,target.binding.compiler.pid);
+    target.binding.compiler.pid = compilerPid + 1;
+    try {
+      const accepted=target.compile(seed,file),closing=target.dispose();
+      assert.equal(target.dispose(),closing);
+      await assert.rejects(()=>target.compile(seed,file),/RCLC_HTTP_CLOSED/u);
+      assert.deepEqual((await accepted).bytecode,compiled.bytecode);
+      const exit=await closing;
+      assert.equal(exit.code,0);
+      assert.equal(exit.compilerExit.code,0);
+      assert.equal(exit.compilerExit.pid,compilerPid);
+    } finally { target.binding.compiler.pid = compilerPid; }
   }finally{
     try{await target.dispose();}
     finally{fs.rmSync(directory,{recursive:true,force:true});}
+  }
+});
+
+test('resident HTTP worker checks its bound VM around real dispatch', { skip: !linuxHost }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-vm-binding-test-'));
+  const mode = path.join(directory, 'mode');
+  const dispatch = path.join(directory, 'dispatch');
+  const preload = path.join(directory, 'probe.mjs');
+  const bytecode = path.join(directory, 'program.rbc');
+  const nativeVm = path.resolve(import.meta.dirname, '../native/linux/rclvm');
+  const source = 'reality HttpBoundVm { facet value : Number = 17 }';
+  const root = compileReality(source).programRoot;
+  let target;
+  try {
+    fs.writeFileSync(mode, 'normal');
+    fs.writeFileSync(dispatch, '');
+    fs.writeFileSync(bytecode, compileRealityToBytecode(source));
+    fs.writeFileSync(preload, [
+      "import fs from 'node:fs';",
+      "import childProcess from 'node:child_process';",
+      "import { syncBuiltinESMExports } from 'node:module';",
+      'const vm = ' + JSON.stringify(nativeVm) + ';',
+      'const modeFile = ' + JSON.stringify(mode) + ';',
+      'const dispatchFile = ' + JSON.stringify(dispatch) + ';',
+      'const read = fs.readFileSync, exec = childProcess.execFile;',
+      "const mode = () => read(modeFile, 'utf8');",
+      'let finished = false;',
+      'fs.readFileSync = (file, ...args) => {',
+      "  if (file === vm && (mode() === 'before' || (mode() === 'after' && finished))) return Buffer.from('different VM bytes');",
+      '  return read(file, ...args);',
+      '};',
+      'childProcess.execFile = (command, args, options, callback) => {',
+      '  if (command !== vm) return exec(command, args, options, callback);',
+      "  fs.appendFileSync(dispatchFile, 'x');",
+      '  return exec(command, args, options, (...result) => {',
+      "    if (mode() === 'after') finished = true;",
+      '    callback(...result);',
+      '  });',
+      '};',
+      'syncBuiltinESMExports();',
+    ].join('\n'));
+    const spawn = childProcess.spawn;
+    t.mock.method(childProcess, 'spawn', (command, args, options) => {
+      const worker = Array.isArray(args) && path.basename(args[0] ?? '') === 'resident-compiler-http-worker.mjs';
+      return spawn(command, worker ? ['--import', preload, ...args] : args, options);
+    });
+    syncBuiltinESMExports();
+    target = await createResidentCompilerHttpTarget({ host: 'linux' });
+
+    fs.writeFileSync(mode, 'before');
+    await assert.rejects(target.execute(bytecode, root), error => {
+      assert.equal(error.code, 'RCLC_HTTP_VM_BINARY_BINDING');
+      assert.equal(error.httpTrace.reply.nativeExecutionTrace, null);
+      return true;
+    });
+    assert.equal(fs.readFileSync(dispatch, 'utf8'), '');
+
+    fs.writeFileSync(mode, 'after');
+    await assert.rejects(target.execute(bytecode, root), error => {
+      assert.equal(error.code, 'RCLC_HTTP_VM_BINARY_BINDING');
+      const trace = error.httpTrace.reply.nativeExecutionTrace;
+      assert.equal(trace.status, 0);
+      assert.match(trace.stdoutHash, /^[0-9a-f]{64}$/u);
+      assert.equal(fs.existsSync(trace.args[0]), false);
+      return true;
+    });
+    assert.equal(fs.readFileSync(dispatch, 'utf8'), 'x');
+
+    fs.writeFileSync(mode, 'normal');
+    assert.equal((await target.execute(bytecode, root)).result.state.value, 17);
+    assert.equal(fs.readFileSync(dispatch, 'utf8'), 'xx');
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await target?.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
   }
 });
