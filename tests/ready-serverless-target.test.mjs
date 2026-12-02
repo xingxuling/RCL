@@ -6,9 +6,10 @@ import assert from 'node:assert/strict';
 import {createReadyServerlessTarget} from '../src/ready-serverless-target.mjs';
 import {compileReality} from '../src/compiler.mjs';
 
-test('cold handlers use complete readiness publications and terminate after real native RCL requests',()=>{
+const linuxHost=process.platform==='linux'&&process.arch==='x64';
+test('cold handlers use complete readiness publications and terminate after real native RCL requests',{skip:process.platform!=='win32'&&!linuxHost},()=>{
+  const target=createReadyServerlessTarget(linuxHost?{host:'linux'}:undefined);
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-ready-serverless-test-'));
-  const target=createReadyServerlessTarget();
   try{
     const source='reality ColdHandler { facet result : Number = 9 + 2 }',input=path.join(directory,'input.rcl'),output=path.join(directory,'input.rbc');fs.writeFileSync(input,source);
     const compiled=target.compile(input,output),executed=target.execute(output,compileReality(source).programRoot);
