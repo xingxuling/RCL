@@ -131,6 +131,55 @@ test('typed package lock output cannot replace a compiler input', (t) => {
   assert.equal(verifyTypedPackageLock(dir).ok, true);
 });
 
+test('typed packages keep inputs and lock locations inside the physical package directory', (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-package-real-path-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const dir = path.join(base, 'package');
+  const sibling = path.join(base, 'sibling');
+  fs.mkdirSync(sibling);
+  writePackage(dir);
+  const manifestPath = path.join(dir, 'rcl.package.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  fs.copyFileSync(manifestPath, path.join(sibling, 'rcl.package.json'));
+  fs.copyFileSync(path.join(dir, 'types/core.rcltype'), path.join(sibling, 'core.rcltype'));
+  const shared = path.join(dir, 'shared');
+  fs.symlinkSync(sibling, shared, 'junction');
+
+  const built = compileTypedPackage(dir);
+  assert.equal(built.ok, true);
+  fs.copyFileSync(path.join(dir, 'rcl.package.lock.json'), path.join(sibling, 'existing.lock.json'));
+  for (const result of [
+    compileTypedPackage(dir, { manifestPath: 'shared/rcl.package.json' }),
+    compileTypedPackage(dir, { lockPath: 'shared/new/deeper.lock.json' }),
+    verifyTypedPackageLock(dir, { lockPath: 'shared/existing.lock.json' }),
+  ]) {
+    assert.equal(result.ok, false);
+    assert.equal(result.diagnostics[0].code, 'RCL_TYPED_PACKAGE_PATH_ESCAPE');
+  }
+  assert.equal(fs.existsSync(path.join(sibling, 'new')), false);
+
+  for (const types of [['shared/core.rcltype'], []]) {
+    fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, types }));
+    const result = compileTypedPackage(dir, { writeLock: false });
+    assert.equal(result.ok, false);
+    assert.equal(result.diagnostics[0].code, 'RCL_TYPED_PACKAGE_PATH_ESCAPE');
+  }
+
+  fs.rmSync(shared);
+  fs.symlinkSync(path.join(dir, 'types'), path.join(dir, 'internal'), 'junction');
+  const linkedRoot = path.join(base, 'linked-package');
+  fs.symlinkSync(dir, linkedRoot, 'junction');
+  fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, types: ['internal/core.rcltype'] }));
+  assert.equal(compileTypedPackage(linkedRoot, { lockPath: 'internal/nested.lock.json' }).ok, true);
+  assert.equal(verifyTypedPackageLock(linkedRoot, { lockPath: 'internal/nested.lock.json' }).ok, true);
+
+  fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, types: [] }));
+  fs.symlinkSync(dir, path.join(dir, 'types', 'cycle'), 'junction');
+  const cycle = compileTypedPackage(dir, { writeLock: false });
+  assert.equal(cycle.ok, false);
+  assert.equal(cycle.diagnostics[0].code, 'RCL_TYPED_PACKAGE_DIRECTORY_CYCLE');
+});
+
 test('typed package build rejects malformed source bytes and keeps the existing lock', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-package-utf8-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

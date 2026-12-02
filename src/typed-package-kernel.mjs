@@ -39,11 +39,39 @@ function normalizeRelativePath(input, label = 'path') {
   return collapsed;
 }
 
+function isInside(root, candidate) {
+  const relative = path.relative(root, candidate);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
 function resolveInside(root, relativePath, label = 'path') {
   const safe = normalizeRelativePath(relativePath, label);
   const full = path.resolve(root, safe);
-  const rootResolved = path.resolve(root);
-  if (full !== rootResolved && !full.startsWith(`${rootResolved}${path.sep}`)) throw new RCLTypedPackageError(`Typed package ${label} escapes package root`, [diagnostic('RCL_TYPED_PACKAGE_PATH_ESCAPE', `Typed package ${label} escapes package root`, { path: relativePath })]);
+  const message = `Typed package ${label} escapes package root`;
+  const escapeError = () => new RCLTypedPackageError(message, [diagnostic('RCL_TYPED_PACKAGE_PATH_ESCAPE', message, { path: relativePath })]);
+  if (!isInside(root, full)) throw escapeError();
+
+  let realRoot;
+  try {
+    realRoot = fs.realpathSync.native(root);
+  } catch (error) {
+    if (error.code === 'ENOENT') return { safe, full };
+    throw error;
+  }
+  // A new lock may have missing parent directories. Check its nearest existing ancestor.
+  for (let checked = full; checked !== root; checked = path.dirname(checked)) {
+    let resolved;
+    try {
+      resolved = fs.realpathSync.native(checked);
+    } catch (error) {
+      if (error.code === 'ENOTDIR') continue;
+      if (error.code !== 'ENOENT') throw error;
+      if (fs.lstatSync(checked, { throwIfNoEntry: false })?.isSymbolicLink()) throw escapeError();
+      continue;
+    }
+    if (!isInside(realRoot, resolved)) throw escapeError();
+    break;
+  }
   return { safe, full };
 }
 
@@ -89,17 +117,28 @@ function collectTypePaths(packageDir, manifest) {
   const explicit = manifest.types ?? [];
   if (explicit.length > 0) return explicit.map(item => normalizeRelativePath(item, 'types[]'));
   const result = [];
+  const ancestors = new Set();
   const walk = (dir) => {
+    const realDir = fs.realpathSync.native(dir);
+    if (ancestors.has(realDir)) {
+      const relative = path.relative(packageDir, dir).replaceAll(path.sep, '/');
+      const message = `Typed package type directory '${relative}' forms a cycle`;
+      throw new RCLTypedPackageError(message, [diagnostic('RCL_TYPED_PACKAGE_DIRECTORY_CYCLE', message, { path: relative })]);
+    }
+    ancestors.add(realDir);
     for (const name of fs.readdirSync(dir).sort()) {
       const full = path.join(dir, name);
+      if (name === 'node_modules' || name === '.git') continue;
       const stat = fs.statSync(full);
+      const relative = path.relative(packageDir, full);
       if (stat.isDirectory()) {
-        if (name === 'node_modules' || name === '.git') continue;
+        resolveInside(packageDir, relative, 'type directory');
         walk(full);
       } else if (name.endsWith('.rcltype')) {
-        result.push(path.relative(packageDir, full).replaceAll(path.sep, '/'));
+        result.push(relative.replaceAll(path.sep, '/'));
       }
     }
+    ancestors.delete(realDir);
   };
   walk(packageDir);
   return result.sort();
