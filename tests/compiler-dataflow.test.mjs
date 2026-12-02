@@ -15,6 +15,7 @@ test('actual compiler and VM workers transfer complete generations and linked pr
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-flow-compiler-test-'));let target,exited;
   let changeNextState = false;
   let changeNextTrace;
+  let omitNextTrace = false;
   const on = Worker.prototype.on;
   t.mock.method(Worker.prototype, 'on', function (event, listener) {
     if (event !== 'message') return on.call(this, event, listener);
@@ -27,6 +28,10 @@ test('actual compiler and VM workers transfer complete generations and linked pr
         const edit = changeNextTrace;
         changeNextTrace = undefined;
         edit(message.trace);
+      }
+      if (omitNextTrace && message.ok && message.trace?.operation === 'execute') {
+        omitNextTrace = false;
+        message.trace = null;
       }
       listener(message);
     });
@@ -133,6 +138,14 @@ test('actual compiler and VM workers transfer complete generations and linked pr
       assert.equal(changeNextTrace, undefined);
     }
     assert.deepEqual(fs.readFileSync(published), first.bytecode);
+    const replayArtifact = path.join(directory, 'replay.rbc');
+    fs.writeFileSync(replayArtifact, linked.compiled.bytecode);
+    await assert.rejects(target.execute(replayArtifact, Symbol('uncloneable')), { name: 'DataCloneError' });
+    assert.equal((await target.execute(replayArtifact, expectedSourceRoot)).result.state.value, 11);
+    omitNextTrace = true;
+    await assert.rejects(target.execute(replayArtifact, expectedSourceRoot), { code: 'RCLC_FLOW_REPLY_BINDING' });
+    assert.equal(omitNextTrace, false);
+    assert.equal((await target.execute(replayArtifact, expectedSourceRoot)).result.state.value, 11);
     checkRequestCleanup();
     assert.notEqual(linked.compiled.stageTrace.threadId,linked.executed.stageTrace.threadId);assert.equal(linked.compiled.stageTrace.flowId,linked.executed.stageTrace.flowId);assert.deepEqual(linked.executed.stageTrace.fromCompile,linked.edge);assert.equal(linked.edge.artifactHash,sha(linked.compiled.bytecode));
     const rejection=await target.verifyInputRejection(seed,file);assert.equal(rejection.stageTrace.nativeCalled,false);

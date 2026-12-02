@@ -28,19 +28,54 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
   function create(role){
     const worker=new Worker(new URL('./compiler-dataflow-worker.mjs',import.meta.url),{workerData:{role,session,host},execArgv:[]});let pending,sequence=0,readyResolve,readyReject,ended=false;
     const ready=new Promise((resolve,reject)=>{readyResolve=resolve;readyReject=reject;});
-    const exit=new Promise(resolve=>worker.once('exit',code=>{ended=true;readyReject(new Error('RCLC_FLOW_STARTUP_EXIT:'+code));if(pending){clearTimeout(pending.timer);pending.reject(new Error('RCLC_FLOW_WORKER_EXIT:'+code));pending=undefined;}resolve({role,threadId:peer.threadId,code});}));
+    function rejectPending(error) {
+      if (!pending) return;
+      const item = pending;
+      pending = undefined;
+      clearTimeout(item.timer);
+      item.reject(error);
+    }
+    const exit = new Promise(resolve => worker.once('exit', code => {
+      ended = true;
+      readyReject(new Error('RCLC_FLOW_STARTUP_EXIT:' + code));
+      rejectPending(new Error('RCLC_FLOW_WORKER_EXIT:' + code));
+      resolve({ role, threadId: peer.threadId, code });
+    }));
     const peer={role,threadId:worker.threadId,worker,ready,exit};peers.push(peer);
-    worker.on('error',error=>{readyReject(error);if(pending){clearTimeout(pending.timer);pending.reject(error);pending=undefined;}});
+    worker.on('error',error=>{readyReject(error);rejectPending(error);});
     worker.on('message',message=>{
-      if(message.ready){if(message.binding.role!==role||message.binding.session!==session||message.binding.threadId!==peer.threadId||message.binding.hostPid!==process.pid)return readyReject(new Error('RCLC_FLOW_READY_BINDING'));peer.binding=message.binding;readyResolve(message.binding);return;}
-      const item=pending;if(!item||item.id!==message.id){worker.terminate();return;}
+      if (message?.ready) {
+        const reported = message.binding;
+        if (reported?.role !== role || reported.session !== session || reported.threadId !== peer.threadId || reported.hostPid !== process.pid) {
+          readyReject(new Error('RCLC_FLOW_READY_BINDING'));
+          return;
+        }
+        peer.binding = reported;
+        readyResolve(reported);
+        return;
+      }
+      const item=pending;if(!item||item.id!==message?.id){worker.terminate();return;}
       pending=undefined;clearTimeout(item.timer);const t=message.trace;
-      if(t.role!==role||t.session!==session||t.threadId!==peer.threadId||t.hostPid!==process.pid||t.id!==item.id||t.flowId!==item.flowId||t.operation!==item.operation){item.reject(new Error('RCLC_FLOW_REPLY_BINDING'));return;}
+      if(t?.role!==role||t.session!==session||t.threadId!==peer.threadId||t.hostPid!==process.pid||t.id!==item.id||t.flowId!==item.flowId||t.operation!==item.operation){
+        const code = 'RCLC_FLOW_REPLY_BINDING';
+        item.reject(Object.assign(new Error(code), { code }));
+        return;
+      }
       if(!message.ok){const error=new Error(message.message);error.code=message.code;error.stageTrace=t;item.reject(error);}else item.resolve(message);
     });
     peer.request=(operation,body,flowId)=>{
       if(ended)return Promise.reject(new Error('RCLC_FLOW_WORKER_CLOSED'));if(pending)return Promise.reject(new Error('RCLC_FLOW_STAGE_BACKPRESSURE'));
-      const id=++sequence,promise=new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending=undefined;reject(new Error('RCLC_FLOW_STAGE_TIMEOUT'));worker.terminate();},300000);pending={id,flowId,operation,resolve,reject,timer};});worker.postMessage({id,flowId,operation,...body});return promise;
+      const id = ++sequence;
+      const promise = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          rejectPending(new Error('RCLC_FLOW_STAGE_TIMEOUT'));
+          worker.terminate();
+        }, 300000);
+        pending = { id, flowId, operation, resolve, reject, timer };
+      });
+      try { worker.postMessage({ id, flowId, operation, ...body }); }
+      catch (error) { rejectPending(error); }
+      return promise;
     };return peer;
   }
   let compiler,execution;
