@@ -12,8 +12,9 @@ import {createRealtimeCompilerTarget} from '../src/realtime-compiler-target.mjs'
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
+const realtimeTargets = [['portable', createPortableRealtimeTarget], ['complete compiler', createRealtimeCompilerTarget]];
 
-test('portable real-time VM binds the executable before dispatch and after exit', { skip: !linuxHost && process.platform !== 'win32' }, async t => {
+async function verifyExecutableBinding(t, createTarget) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-realtime-test-'));
   const source = 'reality TimedBinding { facet value : Number = 5 }';
   const artifact = path.join(directory, 'program.rbc');
@@ -21,8 +22,8 @@ test('portable real-time VM binds the executable before dispatch and after exit'
   let target;
   try {
     fs.writeFileSync(artifact, compileRealityToBytecode(source));
-    target = await createPortableRealtimeTarget({ host: linuxHost ? 'linux' : 'windows' });
-    const binding = target.binding.binary;
+    target = await createTarget({ host: linuxHost ? 'linux' : 'windows' });
+    const binding = (target.binding.runtimeOwner ?? target.binding).binary;
     const digest = binding.sha256;
     const binary = path.resolve(import.meta.dirname, '..', binding.path);
     const changed = Buffer.from('changed VM executable');
@@ -55,7 +56,7 @@ test('portable real-time VM binds the executable before dispatch and after exit'
             assert.equal(error.code, 'RCL_REALTIME_NATIVE_BINARY_BINDING');
             const trace = error.realtimeFailure.nativeTrace;
             if (phase === 'before dispatch') {
-              assert.equal(trace, undefined);
+              assert.equal(trace ?? null, null);
               assert.equal(dispatched, false);
             } else {
               assert.equal(trace.exitObserved, true);
@@ -78,9 +79,70 @@ test('portable real-time VM binds the executable before dispatch and after exit'
     try { await target?.dispose(); }
     finally { fs.rmSync(directory, { recursive: true, force: true }); }
   }
-});
+}
 
-for (const [name, createTarget] of [['portable', createPortableRealtimeTarget], ['complete compiler', createRealtimeCompilerTarget]]) {
+for (const [name, createTarget] of realtimeTargets) {
+  test(`${name} real-time VM binds the executable before dispatch and after exit`, { skip: !linuxHost && process.platform !== 'win32' }, t => verifyExecutableBinding(t, createTarget));
+
+  test(`${name} real-time VM preserves exit evidence for invalid results`, { skip: !linuxHost && process.platform !== 'win32' }, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-realtime-test-'));
+    const source = 'reality TimedRejectedReceipt { facet value : Number = 5 }';
+    const artifact = path.join(directory, 'program.rbc');
+    const root = compileReality(source).programRoot;
+    let target;
+    try {
+      fs.writeFileSync(artifact, compileRealityToBytecode(source));
+      target = await createTarget({ host: linuxHost ? 'linux' : 'windows' });
+      const binding = (target.binding.runtimeOwner ?? target.binding).binary;
+      const binary = path.resolve(import.meta.dirname, '..', binding.path);
+      const spawn = childProcess.spawn;
+      for (const [code, corrupt] of [
+        ['RCL_REALTIME_NATIVE_OUTPUT', () => null],
+        ['RCL_NATIVE_STATE_ROOT_MISMATCH', payload => ({ ...payload, stateRoot: '0'.repeat(64) })],
+      ]) {
+        await t.test(code, async subtest => {
+          const completed = target.snapshotController().state['job.completed'];
+          subtest.mock.method(childProcess, 'spawn', function (command, args, options) {
+            const child = spawn.call(this, command, args, options);
+            if (command !== binary) return child;
+            const chunks = [];
+            const push = child.stdout.push;
+            child.stdout.push = function (chunk, encoding) {
+              if (chunk !== null) {
+                chunks.push(chunk);
+                return true;
+              }
+              const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+              push.call(this, Buffer.from(JSON.stringify(corrupt(payload))));
+              return push.call(this, chunk, encoding);
+            };
+            return child;
+          });
+          syncBuiltinESMExports();
+          try {
+            await assert.rejects(target.execute(artifact, root), error => {
+              assert.equal(error.code, code);
+              const trace = error.realtimeFailure.nativeTrace;
+              assert.equal(trace.exitObserved, true);
+              assert.equal(trace.code, 0);
+              assert.match(trace.stdoutHash, /^[0-9a-f]{64}$/u);
+              return true;
+            });
+            assert.equal(target.snapshotController().state['job.active'], false);
+            assert.equal(target.snapshotController().state['job.completed'], completed);
+          } finally {
+            subtest.mock.restoreAll();
+            syncBuiltinESMExports();
+          }
+          assert.equal((await target.execute(artifact, root)).result.state.value, 5);
+        });
+      }
+    } finally {
+      try { await target?.dispose(); }
+      finally { fs.rmSync(directory, { recursive: true, force: true }); }
+    }
+  });
+
   test(`${name} real-time VM rejects a malformed byte where a valid replacement character is expected`, { skip: !linuxHost && process.platform !== 'win32' }, async t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-realtime-test-'));
     const source = 'reality TimedReceipt { facet text : Text = "�" }';

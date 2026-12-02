@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {compileReality} from './compiler.mjs';
@@ -9,8 +8,7 @@ import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
 import {recordNativeControllerInvocation} from './native-controller-ledger.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
-import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
-import {decodeUtf8} from './utf8-file.mjs';
+import {createRealtimeNativeVm} from './realtime-native-vm.mjs';
 import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),SOURCE='examples/runtime-hosts/realtime-gate.rcl';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex'),cache=new Map();
@@ -30,9 +28,9 @@ export async function createPortableRealtimeTarget({host='windows'}={}){
   let compiled=cache.get(key);if(!compiled){compiled=compileRealitySessionNative(source,{compilerPath});cache.set(key,compiled);}
   const controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode,daemonPath});
   const initial=controller.snapshot(),binary=path.join(ROOT,native.binding.binary.path);
-  const binaryDigest = native.binding.binary.sha256;
+  const executeNative = createRealtimeNativeVm({ binary, binaryDigest: native.binding.binary.sha256, error });
   if(!initial.native.sourceBound||(host==='linux'&&!initial.native.stateRootsIndependentlyVerified)){await controller.close();native.dispose();throw error('RCL_REALTIME_CONTROLLER_UNBOUND');}
-  let busy=false,disposed=false,sequence=0,currentStop=null,activeCancel=null;const ledger=[];
+  let busy=false,disposed=false,sequence=0,activeCancel=null;const ledger=[];
   const invoke = command => recordNativeControllerInvocation(controller, ledger, command);
   function ready(){if(disposed)throw error('RCL_REALTIME_CLOSED');if(busy)throw error('RCL_REALTIME_BACKPRESSURE');}
   async function control(rule){
@@ -43,64 +41,6 @@ export async function createPortableRealtimeTarget({host='windows'}={}){
     let timerCount=0;
     while(performance.now()<release){if(signal?.aborted)throw error('RCL_REALTIME_CANCELLED');await sleep(Math.min(10,Math.max(1,release-performance.now())));timerCount++;}
     if(signal?.aborted)throw error('RCL_REALTIME_CANCELLED');return timerCount;
-  }
-  function verifyBinary() {
-    let actual;
-    try { actual = sha(fs.readFileSync(binary)); }
-    catch (cause) { throw Object.assign(error('RCL_REALTIME_NATIVE_BINARY_BINDING'), { cause }); }
-    if (actual !== binaryDigest) throw error('RCL_REALTIME_NATIVE_BINARY_BINDING');
-  }
-  async function childExecution(file,sourceRoot,deadline,signal){
-    verifyBinary();
-    if (signal.aborted) throw error('RCL_REALTIME_CANCELLED');
-    if (deadline <= performance.now()) throw error('RCL_REALTIME_DEADLINE_EXPIRED');
-    const started=performance.now(),child=spawn(binary,[file],{windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}});
-    const stdoutChunks = [];
-    let stderr='',stdoutLength=0,reason=null,stopRequestedAt=null,stopSignalSent=false,exitObserved=false;
-    const stop=code=>{if(reason)return;reason=code;stopRequestedAt=performance.now();stopSignalSent=child.kill('SIGTERM');};currentStop=()=>stop('RCL_REALTIME_CANCELLED');
-    const onAbort=()=>stop('RCL_REALTIME_CANCELLED');signal?.addEventListener('abort',onAbort,{once:true});
-    if(signal?.aborted)onAbort();
-    let timer;
-    const expire=()=>{const remaining=deadline-performance.now();if(remaining>0)timer=setTimeout(expire,Math.max(1,remaining));else stop('RCL_REALTIME_DEADLINE_EXPIRED');};
-    timer=setTimeout(expire,Math.max(1,deadline-performance.now()));
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', chunk => {
-      stdoutLength += chunk.length;
-      if (stdoutLength > 16 * 1024 * 1024) stop('RCL_REALTIME_OUTPUT_LIMIT');
-      else stdoutChunks.push(chunk);
-    });
-    child.stderr.on('data',text=>{stderr=(stderr+text).slice(-8192);});
-    let exit;
-    try{
-      exit=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signalCode)=>{exitObserved=true;resolve({code,signal:signalCode});});});
-    }finally{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);currentStop=null;}
-    const ended = performance.now();
-    const stdoutBytes = Buffer.concat(stdoutChunks);
-    let stdout, encodingError;
-    try {
-      stdout = !reason && exit.code === 0 ? decodeUtf8(stdoutBytes, 'RCL_REALTIME_NATIVE_UTF8_INVALID') : stdoutBytes.toString('utf8');
-    } catch (caught) {
-      encodingError = caught;
-      stdout = stdoutBytes.toString('utf8');
-    }
-    const trace={processPid:child.pid,started,ended,exitObserved,...exit,stopRequestedAt,stopSignalSent,stopReason:reason,
-      stdoutHash:sha(stdoutBytes),stderrHash:sha(stderr)};
-    const transportError = reason ? error(reason) : encodingError;
-    if (transportError) {
-      transportError.nativeTrace = trace;
-      throw transportError;
-    }
-    let payload;try{payload=JSON.parse(stdout);}catch{
-      let rejected;try{rejected=JSON.parse(stderr);}catch{}
-      const caught=error(rejected?.status==='error'&&/^RCL_[A-Z0-9_]+$/u.test(rejected.code??'')?rejected.code:'RCL_REALTIME_NATIVE_OUTPUT',rejected?.message??stderr);
-      caught.nativeTrace=trace;throw caught;
-    }
-    if(exit.code!==0||payload.status!=='ok'){const caught=error(payload.code??/\b(RCL_[A-Z_]+)\b/u.exec(stderr)?.[1]??'RCL_REALTIME_NATIVE_REJECTED',payload.message??stderr);caught.nativeTrace=trace;throw caught;}
-    try { verifyBinary(); }
-    catch (caught) { throw Object.assign(caught, { nativeTrace: trace }); }
-    const result=verifyNativeSemanticStateRoot(payload,{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});
-    if(result.sourceRoot!==sourceRoot){const caught=error('RCL_REALTIME_SOURCE_ROOT_MISMATCH');caught.nativeTrace=trace;throw caught;}
-    return{result,nativeTrace:trace};
   }
   const target={environment:'realtime-runtime',binding:{...native.binding,context:'realtime-runtime',
       execution:'Actual monotonic timer release, asynchronous native C VM process, and source-owned soft deadline/publication',
@@ -127,7 +67,7 @@ export async function createPortableRealtimeTarget({host='windows'}={}){
         entry=await invoke({rule:'admit',inputs:{'event.root':sourceRoot,'event.now':admittedAt,'event.release':release,'event.deadline':deadline,'event.cancelled':signal.aborted}});
         if(entry.status!=='realized')throw error('RCL_REALTIME_NOT_RELEASED_OR_EXPIRED');admitted=true;
         const executed = await withCompilerRequestFiles(os.tmpdir(), [[artifactHash + '.rbc', bytes]],
-          snapshot => childExecution(snapshot, sourceRoot, deadline, signal));
+          snapshot => executeNative(snapshot, sourceRoot, deadline, signal));
         nativeTrace = executed.nativeTrace;
         const publishedAt=performance.now(),completion=await invoke({rule:'publish',inputs:{'event.now':publishedAt,'event.success':true,'event.cancelled':signal.aborted}});
         if(completion.status!=='realized')throw error('RCL_REALTIME_PUBLICATION_NOT_ADMITTED');
@@ -175,7 +115,7 @@ export async function createPortableRealtimeTarget({host='windows'}={}){
     },
     pause:()=>control('pause'),
     resume:()=>control('resume'),
-    async dispose(){disposed=true;activeCancel?.();currentStop?.();while(busy)await sleep(1);await controller.close();native.dispose();},
+    async dispose(){disposed=true;activeCancel?.();while(busy)await sleep(1);await controller.close();native.dispose();},
   };
   return target;
 }
