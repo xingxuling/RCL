@@ -162,6 +162,48 @@ test('debug UI binds verified trace evidence to its session before publishing a 
   assert.equal(fs.existsSync(output), false);
 });
 
+test('debug UI rejects stale or unrelated profiler and replay artifacts', t => {
+  const source = 'reality Sidecars { facet value : Number = 3 }';
+  const first = runDebugSession({ source, typeModuleSources: {} });
+  const second = runExecutionTrace({ source, typeModuleSources: {}, watchpoints: [{ facet: 'value' }] });
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  assert.equal(first.trace.programRoot, second.trace.programRoot);
+  assert.notEqual(first.trace.traceRoot, second.trace.traceRoot);
+  const profiler = buildProfilerReportFromTrace(first.trace);
+  const replayBundle = buildReplayInputBundle(first.trace);
+  const otherProfiler = buildProfilerReportFromTrace(second.trace);
+  const otherReplayBundle = buildReplayInputBundle(second.trace);
+  const options = { debugSession: first.session, profiler, replayBundle };
+  assert.equal(buildDebugUiProtocol(options).profilerRoot, profiler.profilerRoot);
+  assert.equal(buildDebugUiProtocol(options).replayBundleRoot, replayBundle.bundleRoot);
+  for (const rejected of [otherProfiler, { ...profiler, totalCostUnits: profiler.totalCostUnits + 1 }]) {
+    assert.throws(() => buildDebugUiProtocol({ ...options, profiler: rejected }), { code: 'RCL_DEBUG_UI_PROFILER_BINDING' });
+  }
+  for (const rejected of [otherReplayBundle, { ...replayBundle, eventCount: replayBundle.eventCount + 1 }]) {
+    assert.throws(() => buildDebugUiProtocol({ ...options, replayBundle: rejected }), { code: 'RCL_DEBUG_UI_REPLAY_BUNDLE_BINDING' });
+  }
+
+  const directory = tmpdir('debug-ui-related-reports');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const sessionPath = path.join(directory, 'debug-session.json');
+  const profilePath = path.join(directory, 'profiler-report.json');
+  const bundlePath = path.join(directory, 'replay-input-bundle.json');
+  const output = path.join(directory, 'reports');
+  fs.writeFileSync(sessionPath, JSON.stringify(first.session));
+  fs.writeFileSync(profilePath, JSON.stringify(profiler));
+  fs.writeFileSync(bundlePath, JSON.stringify(otherReplayBundle));
+  const args = [path.join(PACKAGE_ROOT, 'src', 'cli.mjs'), 'debug-ui-protocol', sessionPath, output];
+  const rejected = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /RCL_DEBUG_UI_REPLAY_BUNDLE_BINDING/u);
+  assert.equal(fs.existsSync(output), false);
+  fs.writeFileSync(bundlePath, JSON.stringify(replayBundle));
+  const accepted = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(JSON.parse(accepted.stdout).replayBundleRoot, replayBundle.bundleRoot);
+});
+
 test('P4.2 Profiler Debug UI integrated run links trace, session, profiler, bundle and protocol roots', () => {
   const result = runProfilerDebugUi({ source: DEFAULT_DEBUG_REPLAY_SOURCE, typeModuleSources: DEFAULT_DEBUG_REPLAY_TYPE_MODULES, debugConfig: DEBUG_CONFIG });
   assert.equal(result.ok, true);

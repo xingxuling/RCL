@@ -329,6 +329,17 @@ function compactFrame(frame) {
   };
 }
 
+function sameTraceRoots(left, right) {
+  return ['programRoot', 'traceRoot', 'summaryRoot', 'lockRoot', 'sourceMapRoot']
+    .every(key => (left[key] ?? null) === (right[key] ?? null));
+}
+
+function matchesDebugUiArtifact(artifact, format, rootKey, evidence) {
+  const { [rootKey]: root, ...content } = artifact;
+  return artifact.format === format && artifact.version === RCL_PROFILER_DEBUG_UI_VERSION
+    && sameTraceRoots(artifact, evidence) && root === sha256(content);
+}
+
 export function buildDebugUiProtocol({ trace, debugSession, profiler, replayBundle } = {}) {
   if (!trace && !debugSession) throw new TypeError('trace or debugSession is required');
   const session = debugSession ? verifyDebugSessionDocument(debugSession) : null;
@@ -336,9 +347,17 @@ export function buildDebugUiProtocol({ trace, debugSession, profiler, replayBund
   if (traceReplay && !traceReplay.deterministicReplay) {
     throw new RCLError(traceReplay.failureCode, 'Debug UI trace evidence failed replay verification');
   }
-  if (trace && session && ['programRoot', 'traceRoot', 'summaryRoot', 'lockRoot', 'sourceMapRoot']
-    .some(key => (trace[key] ?? null) !== (session[key] ?? null))) {
+  if (trace && session && !sameTraceRoots(trace, session)) {
     throw new RCLError('RCL_DEBUG_UI_SESSION_TRACE_BINDING', 'Debug UI trace does not match the debug session');
+  }
+  const evidence = trace ?? session;
+  if (profiler && (!Array.isArray(profiler.hotPath)
+    || !matchesDebugUiArtifact(profiler, RCL_PROFILER_REPORT_FORMAT, 'profilerRoot', evidence))) {
+    throw new RCLError('RCL_DEBUG_UI_PROFILER_BINDING', 'Profiler report does not match the debug UI trace evidence');
+  }
+  if (replayBundle && (replayBundle.deterministicReplay !== true
+    || !matchesDebugUiArtifact(replayBundle, RCL_REPLAY_INPUT_BUNDLE_FORMAT, 'bundleRoot', evidence))) {
+    throw new RCLError('RCL_DEBUG_UI_REPLAY_BUNDLE_BINDING', 'Replay input bundle does not match the debug UI trace evidence');
   }
   const frames = session?.frames ?? (trace?.events ?? []).map((event, index) => ({ frameIndex: index, seq: event.seq, eventKind: event.kind, facet: event.facet ?? null, source: event.source ?? null, rbc: event.rbc ?? null, stopKind: null, breakHits: [] }));
   const currentFrame = session?.cursor ? frames[session.cursor.frameIndex] : frames[0] ?? null;
