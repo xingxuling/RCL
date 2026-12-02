@@ -48,6 +48,43 @@ test('each game frame uses the submitted bytecode if the original changes during
   }
 });
 
+test('a malformed native game hook cannot load a scene', { skip: !linuxHost && process.platform !== 'win32' }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-game-test-'));
+  const artifact = path.join(directory, 'program.rbc');
+  const source = 'reality GameReceipt { facet label : Text = "�" }';
+  const root = compileReality(source).programRoot;
+  const replacement = Buffer.from('�');
+  let injected = false;
+  let target;
+  try {
+    fs.writeFileSync(artifact, compileRealityToBytecode(source));
+    target = await createPortableGameTarget({ host: linuxHost ? 'linux' : 'windows' });
+    const spawn = childProcess.spawnSync;
+    t.mock.method(childProcess, 'spawnSync', function (command, args, options) {
+      const child = spawn.call(this, command, args, options);
+      if (injected || !/^rclvm(?:\.exe)?$/iu.test(path.basename(command)) || args.length !== 1) return child;
+      const stdout = Buffer.from(child.stdout);
+      const index = stdout.indexOf(replacement);
+      if (index === -1) return child;
+      const corrupt = Buffer.concat([stdout.subarray(0, index), Buffer.from([0x80]), stdout.subarray(index + replacement.length)]);
+      child.stdout = typeof child.stdout === 'string' ? corrupt.toString('utf8') : corrupt;
+      injected = true;
+      return child;
+    });
+    syncBuiltinESMExports();
+
+    await assert.rejects(() => target.execute(artifact, root), { code: 'RCL_GAME_NATIVE_UTF8_INVALID' });
+    assert.equal(injected, true);
+    assert.equal(target.controllerLedger().length, 0);
+    assert.equal((await target.execute(artifact, root)).result.state.label, '�');
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await target?.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  }
+});
+
 test('actual native hook drives native RCL jump, motion, landing, authority rollback and process reset',{
   skip:!linuxHost&&process.platform!=='win32',
 },async()=>{

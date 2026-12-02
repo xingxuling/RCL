@@ -11,6 +11,7 @@ import {createPortableNativeTarget} from './portable-native-vm.mjs';
 import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 import {renderRcl2DGameFrame,normalizeRcl2DGameSpec} from './game-2d-compiler.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
+import {decodeUtf8} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),SOURCE='examples/runtime-hosts/game-frame.rcl';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex'),cache=new Map();
 const failure=code=>Object.assign(new Error(JSON.stringify({code})),{code});
@@ -58,13 +59,15 @@ export async function createPortableGameTarget({host='windows'}={}){
   }
   function ready(){if(closed)throw failure('RCL_GAME_CLOSED');if(busy)throw failure('RCL_GAME_BACKPRESSURE');}
   function executeHook(file,sourceRoot){
-    const started=performance.now(),processResult=spawnSync(binary,[file],{encoding:'utf8',windowsHide:true,timeout:8000,maxBuffer:16*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}}),ended=performance.now();
+    const started=performance.now(),processResult=spawnSync(binary,[file],{encoding:'buffer',windowsHide:true,timeout:8000,maxBuffer:16*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}}),ended=performance.now();
     if(processResult.error)throw processResult.error;
-    let payload;try{payload=JSON.parse(processResult.stdout);}catch{throw new Error(processResult.stderr);}
+    const { stdout, stderr } = processResult;
+    const output = processResult.status === 0 ? decodeUtf8(stdout, 'RCL_GAME_NATIVE_UTF8_INVALID') : stdout.toString('utf8');
+    let payload;try{payload=JSON.parse(output);}catch{throw new Error(stderr.toString('utf8'));}
     if(processResult.status!==0||payload.status!=='ok')throw new Error(JSON.stringify(payload));
     const result=verifyNativeSemanticStateRoot(payload,{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});
     if(result.sourceRoot!==sourceRoot)throw failure('RCL_GAME_SOURCE_ROOT_MISMATCH');
-    return{result,ms:ended-started,trace:{processPid:processResult.pid,status:processResult.status,signal:processResult.signal,started,ended,stdoutHash:sha(processResult.stdout),stderrHash:sha(processResult.stderr)}};
+    return{result,ms:ended-started,trace:{processPid:processResult.pid,status:processResult.status,signal:processResult.signal,started,ended,stdoutHash:sha(stdout),stderrHash:sha(stderr)}};
   }
   const binding={...native.binding,context:'game-runtime',execution:'Actual native RCL hook per fixed step, native RCL input/physics/collision commits and state-bound scene projection',
     stepMode:'deterministic-fixed-step',frameInputs:GAME_FRAME_INPUTS,physicalTimingClaimed:false,browserExecutionClaimed:false,externalEffectsClaimed:false,
