@@ -65,8 +65,10 @@ export async function createPortableAiTarget({host='windows'}={}){
     async function invoke(command){const index=ledger.length,before=controller.snapshot();try{const result=await controller.invoke(command);ledger.push({index,command,before,result,after:controller.snapshot()});return result;}catch(error){ledger.push({index,command,before,error:{code:error.code,message:error.message},after:controller.snapshot()});throw error;}}
     await invoke({rule:'installModel',inputs:{'event.model_root':training.modelRoot}});
     function ready(){if(closed)throw fail('RCL_AI_CLOSED');if(busy)throw fail('RCL_AI_BACKPRESSURE');}
-    async function infer(samples){
-      validateSamples(samples);const text=buildNativeInferenceSource(donor,training.model,samples),file=path.join(directory,randomUUID()+'.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,text);
+    async function infer(input){
+      validateSamples(input);
+      const samples = input.slice();
+      const text=buildNativeInferenceSource(donor,training.model,samples),file=path.join(directory,randomUUID()+'.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,text);
       const compiled=native.compile(file,artifact);if(!compiled.bytecode.equals(compileRealityToBytecode(text)))throw fail('RCL_AI_INFERENCE_PARITY');const observed=runNative(binary,artifact,compileReality(text).programRoot);
       if(!observed.result.state['inference.model_valid'])throw fail('RCL_AI_MODEL_SHAPE');
       return{samples,modelRoot:training.modelRoot,sourceHash:sha(text),sourceRoot:observed.result.sourceRoot,artifactHash:sha(compiled.bytecode),compileMs:compiled.ms,processTrace:observed.trace,result:observed.result,advisoryOnly:true,authorityGranted:false};

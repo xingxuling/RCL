@@ -18,6 +18,12 @@ test('real trained native MLP, exact forward inputs, immutable model data and de
     const execution=await target.execute(artifact,root);assert.equal(execution.result.state.value,49);assert.equal(execution.aiTrace.snapshot.state['result.authority_granted'],false);
     assert.equal(target.binding.training.result.state['evaluation.xor_accuracy'],1);assert.equal(target.binding.training.result.state['evaluation.majority_accuracy'],1);
     const positive=await target.infer([0,1]),negative=await target.infer([0,0]);assert.ok(positive.result.state['inference.output'][0]>.5);assert.ok(negative.result.state['inference.output'][0]<.5);
+    const input = [-0, 1];
+    const pending = target.infer(input);
+    input[1] = 0;
+    const snapshot = await pending;
+    assert.deepEqual(snapshot.samples, [-0, 1]);
+    assert.deepEqual(snapshot.result.state['inference.output'], positive.result.state['inference.output']);
     const maximum=await target.infer(Array.from({length:256},(_,i)=>i%2));assert.equal(maximum.samples.length,256);assert.equal(maximum.authorityGranted,false);
     // Public evidence copies cannot mutate the model actually used by inference.
     target.binding.training.model[1][4][1][0]=999;assert.deepEqual((await target.infer([0,1])).result.state['inference.output'],positive.result.state['inference.output']);

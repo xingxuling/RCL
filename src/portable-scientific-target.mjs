@@ -94,10 +94,13 @@ export async function createPortableScientificTarget(options={}){
       utf8ErrorCode: 'RCL_SCIENCE_NATIVE_UTF8_INVALID', sourceRootErrorCode: 'RCL_SCIENCE_SOURCE_ROOT_MISMATCH',
     });
   }
-  async function analyse(values,template=kernel){
-    validateVector(values);const text=bindScientificSamples(template,values),file=path.join(directory,randomUUID()+'.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,text);
+  async function analyse(input,template=kernel){
+    validateVector(input);
+    const values = input.slice();
+    const text=bindScientificSamples(template,values),file=path.join(directory,randomUUID()+'.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,text);
     const compilation=native.compile(file,artifact);if(!compilation.bytecode.equals(compileRealityToBytecode(text)))throw fail('RCL_SCIENCE_ANALYSIS_PARITY');
-    const execution=runNative(artifact,compileReality(text).programRoot),independent=await observer.observe(values);observerRecords.push(independent);
+    const execution=runNative(artifact,compileReality(text).programRoot),independent=await observer.observe(values);
+    observerRecords.push(structuredClone(independent));
     const expected=independent.result,errors={};for(const[key,value]of Object.entries(expected)){const measured=execution.result.state['result.'+key];if(!Number.isFinite(measured))throw fail('RCL_SCIENCE_ANALYSIS_VALUE');errors[key]=Math.abs(measured-value)/(1+Math.abs(value));}
     return{samples:values,vectorHash:scientificVectorHash(values),templateHash:sha(template),sourceHash:sha(text),sourceRoot:execution.result.sourceRoot,artifactHash:sha(compilation.bytecode),compileMs:compilation.ms,
       result:execution.result,processTrace:execution.trace,independent,errors,maxError:Math.max(...Object.values(errors))};
