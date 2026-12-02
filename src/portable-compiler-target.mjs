@@ -39,9 +39,16 @@ export function createPortableCompilerTarget({host='windows'}={}){
     record.rejection = code;
     return Object.assign(new Error(code, { cause }), { code, pipelineFailure: structuredClone(record) });
   }
+  function verifyBinary(binary, expected) {
+    const code = 'RCL_COMPILER_PIPELINE_BINARY_BINDING';
+    let actual;
+    try { actual = sha(fs.readFileSync(binary)); }
+    catch (cause) { throw Object.assign(new Error(code, { cause }), { code }); }
+    if (actual !== expected) throw Object.assign(new Error(code), { code });
+  }
   function invoke(kind,executable,args,fields){
     const binary=path.join(ROOT,executable.path);
-    if(sha(fs.readFileSync(binary))!==executable.sha256)throw new Error('RCL_COMPILER_PIPELINE_BINARY_BINDING');
+    verifyBinary(binary, executable.sha256);
     const started=performance.now();
     const child=spawnSync(binary,args,{windowsHide:true,maxBuffer:64*1024*1024,timeout:60000,
       env:{...process.env,RCLC_OUTPUT_STATE:'compiler.output',RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}});
@@ -62,6 +69,8 @@ export function createPortableCompilerTarget({host='windows'}={}){
     ledger.push(record);
     if (receiptError) throw rejectReceipt(record, receiptError.code, receiptError);
     if (!succeeded) throw Object.assign(new Error(record.stderr || record.stdout || child.error?.message), { pipelineFailure: structuredClone(record) });
+    try { verifyBinary(binary, executable.sha256); }
+    catch (error) { throw rejectReceipt(record, error.code, error); }
     return record;
   }
   return{environment:'compiler-runtime',binding,

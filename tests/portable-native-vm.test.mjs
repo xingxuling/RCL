@@ -102,6 +102,59 @@ test('portable compiler pipeline rejects malformed native stdout and RBC before 
   }
 });
 
+test('portable compiler pipeline verifies both executables after native dispatch', { skip: !linuxHost }, async t => {
+  const target = createPortableCompilerTarget({ host: 'linux' });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-pipeline-executables-'));
+  const source = 'reality PipelineExecutable { facet value : Number = 5 }';
+  const input = path.join(directory, 'source.rcl');
+  const artifact = path.join(directory, 'in.rbc');
+  const output = path.join(directory, 'out.rbc');
+  const bytecode = compileRealityToBytecode(source);
+  const root = compileReality(source).programRoot;
+  const previous = Buffer.from('previous output');
+  fs.writeFileSync(input, source);
+  fs.writeFileSync(artifact, bytecode);
+  fs.writeFileSync(output, previous);
+  const spawn = childProcess.spawnSync;
+  const readFile = fs.readFileSync;
+  let fault, observed;
+  t.mock.method(childProcess, 'spawnSync', (executable, args, options) => {
+    const result = spawn(executable, args, options);
+    if (fault === path.basename(executable) && result.status === 0) observed = executable;
+    return result;
+  });
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file !== observed) return readFile(file, ...args);
+    if (fault === 'rclvm') throw Object.assign(new Error('fixture executable disappeared'), { code: 'ENOENT' });
+    return Buffer.from('fixture executable changed');
+  });
+  syncBuiltinESMExports();
+  try {
+    for (const [mode, operation] of [['rclc', () => target.compile(input, output)], ['rclvm', () => target.execute(artifact, root)]]) {
+      await t.test(`rejects drift after ${mode} exits cleanly`, () => {
+        fault = mode;
+        observed = undefined;
+        assert.throws(operation, error => {
+          assert.equal(error.code, 'RCL_COMPILER_PIPELINE_BINARY_BINDING');
+          assert.equal(error.pipelineFailure.process.status, 0);
+          assert.equal(error.pipelineFailure.rejection, error.code);
+          return true;
+        });
+        assert.ok(observed);
+        assert.deepEqual(fs.readFileSync(output), previous);
+      });
+    }
+    fault = observed = undefined;
+    assert.deepEqual(target.compile(input, output).bytecode, bytecode);
+    assert.equal(target.execute(artifact, root).result.state.value, 5);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    target.dispose();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 for (const [environment, enabled] of [['linux', linuxHost], ['wasm-vm', linuxHost || process.platform === 'win32'], ['windows', process.platform === 'win32']]) {
   test(`portable ${environment} execution keeps the submitted bytecode when the public file changes`, { skip: !enabled }, t => {
     const target = createPortableNativeTarget(environment);
