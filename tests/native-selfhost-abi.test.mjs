@@ -18,6 +18,33 @@ import { runReality } from '../src/runtime.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
+test('the bytecode decoder rejects invalid envelopes and malformed pool text', () => {
+  const bytecode = compileRealityToBytecode('reality Framing { facet value : Text = "\uFFFD" }');
+  const decoded = decodeBytecode(bytecode);
+  assert.ok(decoded.strings.includes('\uFFFD'));
+
+  const trailing = Buffer.concat([bytecode, Buffer.from([0xFF])]);
+  assert.throws(() => decodeBytecode(trailing), /do not consume the complete file/);
+  assert.throws(() => decodeBytecode(bytecode.subarray(0, -1)), /truncated|exceed the file length/);
+  for (const field of [12, 16]) {
+    const badIndex = Buffer.from(bytecode);
+    badIndex.writeUInt32LE(0xFFFFFFFF, field);
+    assert.throws(() => decodeBytecode(badIndex), /string index is out of range/);
+  }
+  const reserved = Buffer.from(bytecode);
+  reserved.writeUInt32LE(1, 32);
+  assert.throws(() => decodeBytecode(reserved), /reserved header field/);
+  const length = Buffer.from(bytecode);
+  length.writeUInt32LE(0xFFFFFFFF, 36);
+  assert.throws(() => decodeBytecode(length), /string data is truncated/);
+  const malformed = Buffer.from(bytecode);
+  const replacement = Buffer.from('\uFFFD');
+  const offset = malformed.indexOf(replacement);
+  assert.ok(offset >= 0);
+  malformed.fill(0x80, offset, offset + replacement.length);
+  assert.throws(() => decodeBytecode(malformed), { code: 'RCL_BYTECODE_STRING_UTF8_INVALID' });
+});
+
 test('a native compiler exit without a fresh artifact cannot report a retained output as success', { skip: process.platform === 'win32' }, () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-stale-output-test-'));
   try {

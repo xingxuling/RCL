@@ -3,7 +3,7 @@ reality RCLSourceSelfHostStage0 {
   facet source.parser_sha : Text = "c7394b4fcc238af631932fc21ce90fb5cccdbebf3282cdfd39862ef952212a9c"
   facet source.compiler_sha : Text = "4beeb668104e6901bbde8e256950293233cab74bbb4970cf3ba250c011a10a6d"
   facet source.runtime_sha : Text = "01ffb15459e1694b03caa5fd0d0e56c6b5697a20056740f0482742c31685fc31"
-  facet source.bytecode_sha : Text = "82d5eac43b27ed0ce8469e57b06155c7f30e709a17183a9771ab2e5c2fe5bb32"
+  facet source.bytecode_sha : Text = "af9f1e2ee1fc98e3be628237b44bd42da19fc50485fa3f9b775cdcc26f9100c4"
   facet source.bootstrap_sha : Text = "b0fa390362597c7fdc90e987f3271bac24ea71327886fe21ea2982a57ef92877"
   facet source.native_vm_sha : Text = "90313e40c9b26a617794ebbc6781da2765e8e94e9a2b928e3ce2ed9aa9aeeac3"
   facet source.v094_file_emission_sha : Text = "ef5198d23beeb143b18535043f279227cf7ab26fbb66ad8d2b0026d381463fdb"
