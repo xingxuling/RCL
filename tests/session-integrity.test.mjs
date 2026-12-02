@@ -33,9 +33,9 @@ test.before(() => {
   const compiler = candidates.find(candidate => spawnSync(candidate, [process.platform === 'win32' ? 'version' : '--version'], { windowsHide: true }).status === 0);
   assert.ok(compiler, 'A local C compiler is required for the real-VM fault harness');
   const args = process.platform === 'win32'
-    ? ['cc', '-target', 'x86_64-windows-gnu', '-DRCLVM_USE_DLL'] : [];
+    ? ['cc', '-target', 'x86_64-windows-gnu', '-DRCLVM_USE_DLL'] : ['-DRCLVM_EMBEDDED_ONLY'];
   args.push('-std=c11', `-I${path.join(ROOT, 'native')}`, path.join(ROOT, 'tests/fixtures/session-fault-daemon.c'),
-    path.join(ROOT, process.platform === 'win32' ? 'native/rclvm.lib' : 'native/librclvm.a'));
+    path.join(ROOT, process.platform === 'win32' ? 'native/rclvm.lib' : 'native/rclvm.c'));
   if (process.platform !== 'win32') args.push('-lcrypto', '-lm');
   args.push('-o', daemonPath);
   const build = spawnSync(compiler, args, { encoding: 'utf8', timeout: 60_000, windowsHide: true, env: {
