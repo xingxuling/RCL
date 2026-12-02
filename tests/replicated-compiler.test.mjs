@@ -30,6 +30,8 @@ test('two actual HTTP/native peers self-compile, agree on execution and fail clo
     const first=await pending;assert.deepEqual(first.bytecode,fs.readFileSync(seed));assert.deepEqual(first.replicaTrace.peers.map(p=>p.artifactHash),[sha(first.bytecode),sha(first.bytecode)]);
     const second=await target.compile(path.join(directory,'c1.rbc'),source);assert.deepEqual(second.bytecode,first.bytecode);
     const file=path.join(directory,'case.rcl'),text='reality ReplicaCompiler { facet value : Number = 9 + 2 }';fs.writeFileSync(file,text);
+    await assert.rejects(() => target.compile(seed, file, file), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
     const artifact=file+'.rbc',compiled=await target.compile(seed,file,artifact);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));const run=await target.execute(artifact,compileReality(text).programRoot);assert.equal(run.result.state.value,11);assert.deepEqual(run.replicaTrace.peers[0].result,run.replicaTrace.peers[1].result);
     checkRequestCleanup();
     fs.writeFileSync(file,Buffer.from([0xc0,0x80]));

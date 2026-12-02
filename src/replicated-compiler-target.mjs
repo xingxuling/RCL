@@ -6,6 +6,7 @@ import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
 import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
+import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {createResidentCompilerHttpTarget} from './resident-compiler-http-target.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 
@@ -21,6 +22,8 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
     referenceCompilationUsed:false,referenceExecutionUsed:false,multiHostClaimed:false,independentImplementationClaimed:false,securitySandboxClaimed:false};
   async function flow(operation){if(closed)throw new Error('RCLC_REPLICA_CLOSED');if(busy)throw new Error('RCLC_REPLICA_BACKPRESSURE');busy=true;active=(async()=>{try{return await operation();}finally{busy=false;}})();return active;}
   async function broadcast(kind,compilerFile,sourceFile,artifactFile,sourceRoot,outputFile){
+    const inputs = [compilerFile, sourceFile];
+    if (kind === 'compile' && outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
     const started=performance.now(),id=randomUUID(),input=fs.readFileSync(kind==='compile'?compilerFile:artifactFile),inputHash=sha(input);
     const source=kind==='compile'?fs.readFileSync(sourceFile):null,sourceHash=source===null?null:sha(source);
     const files=[[id+'.rbc',input]];
@@ -39,7 +42,11 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
     const [left,right]=outcomes.map(o=>o.value);
     if(kind==='compile'){
       if(!left.bytecode.equals(right.bytecode))throw Object.assign(new Error('RCLC_REPLICA_COMPILER_DISAGREEMENT'),{replicaTrace:trace});
-      if(outputFile)publishBytecode(outputFile,left.bytecode);return{bytecode:left.bytecode,replicaTrace:trace,ms:performance.now()-started};
+      if (outputFile) {
+        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+        publishBytecode(outputFile, left.bytecode);
+      }
+      return{bytecode:left.bytecode,replicaTrace:trace,ms:performance.now()-started};
     }
     if(!isDeepStrictEqual(left.result,right.result))throw Object.assign(new Error('RCLC_REPLICA_EXECUTION_DISAGREEMENT'),{replicaTrace:trace});return{result:left.result,replicaTrace:trace,ms:performance.now()-started};
   }

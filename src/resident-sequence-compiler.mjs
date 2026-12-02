@@ -5,6 +5,8 @@ import readline from 'node:readline';
 import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
+import {publishBytecode} from './native-bytecode-output.mjs';
+import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 
 export async function createResidentSequenceCompiler(){
@@ -29,12 +31,18 @@ export async function createResidentSequenceCompiler(){
   async function compile(compilerFile,sourceFile,outputFile){
     if(closed)throw new Error('RCLC_RESIDENT_CLOSED');if(busy)throw new Error('RCLC_RESIDENT_BACKPRESSURE');busy=true;const started=performance.now();
     try{
+      const inputs = [compilerFile, sourceFile, binary];
+      if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
       const compiler=fs.readFileSync(compilerFile),source=fs.readFileSync(sourceFile),compilerHash=sha(compiler),sourceHash=sha(source),compilerName=compilerHash+'.rbc',sourceName=sourceHash+'.rcl',outputName=randomUUID()+'.rbc';
       fs.writeFileSync(path.join(directory,compilerName),compiler);fs.writeFileSync(path.join(directory,sourceName),source);
       const frame='COMPILE\t'+compilerName+'\t'+sourceName+'\t'+outputName,metrics=await command(frame);
       if(metrics.status!=='ok'){const error=new Error(metrics.code+':'+metrics.message);error.code=metrics.code;error.compilerTrace={frame,replyLine:metrics.wireLine,metrics,compilerHash,sourceHash};throw error;}
       if(metrics.output!==directory+'/'+outputName||metrics.instructionBudget!==300000000||!(metrics.executedInstructions>0)||!(metrics.instance>0))throw new Error('RCLC_RESIDENT_METRICS_BINDING');
-      const bytecode=fs.readFileSync(path.join(directory,outputName));if(bytecode.length!==metrics.bytes)throw new Error('RCLC_RESIDENT_OUTPUT_LENGTH');if(outputFile)fs.writeFileSync(outputFile,bytecode);
+      const bytecode=fs.readFileSync(path.join(directory,outputName));if(bytecode.length!==metrics.bytes)throw new Error('RCLC_RESIDENT_OUTPUT_LENGTH');
+      if (outputFile) {
+        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+        publishBytecode(outputFile, bytecode);
+      }
       return{bytecode,ms:performance.now()-started,compilerTrace:{frame,replyLine:metrics.wireLine,metrics,compilerHash,sourceHash,artifactHash:sha(bytecode),nativePid:child.pid,contextToken:token,instance:metrics.instance,request:metrics.request}};
     }finally{busy=false;}
   }

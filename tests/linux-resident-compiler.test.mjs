@@ -52,6 +52,9 @@ test('Linux resident compiler self-hosts and recovers while keeping one native p
     const source = 'reality ResidentLinux { facet result : Number = 9 + 33 }';
     fs.writeFileSync(sourcePath, source);
     const programRoot = compileReality(source).programRoot;
+    await assert.rejects(() => compiler.compile(seed, sourcePath, sourcePath), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    await assert.rejects(() => compiler.compileAndExecute(seed, sourcePath, programRoot, sourcePath), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    assert.equal(fs.readFileSync(sourcePath, 'utf8'), source);
     await assert.rejects(() => compiler.compileAndExecute(seed, sourcePath, '0'.repeat(64), c1), {
       code: 'RCLC_RESIDENT_SOURCE_ROOT_MISMATCH',
     });

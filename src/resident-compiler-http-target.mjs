@@ -6,6 +6,7 @@ import {spawn} from 'node:child_process';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {publishBytecode} from './native-bytecode-output.mjs';
+import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 
 /** Dynamic compiler generations through a separate authenticated HTTP worker. */
@@ -45,13 +46,19 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   }
   return{environment:'server',binding,
     compile(compilerFile,sourceFile,outputFile){return exclusive(async()=>{
+      const inputs = [compilerFile, sourceFile];
+      if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
       const started=performance.now(),seed=fs.readFileSync(compilerFile),sourceBytes=fs.readFileSync(sourceFile);
       const source=sourceBytes.toString('utf8'),sourceHash=sha(sourceBytes),compilerHash=sha(seed);
       if(!Buffer.from(source,'utf8').equals(sourceBytes))throw new Error('RCLC_HTTP_SOURCE_UTF8');
       const {reply,trace}=await request('/compile',{compilerHash,compilerBase64:seed.toString('base64'),sourceHash,source});
       const bytecode=Buffer.from(reply.bytecodeBase64,'base64'),native=reply.nativeCompilerTrace;
       if(reply.compilerHash!==compilerHash||reply.sourceHash!==sourceHash||reply.artifactHash!==sha(bytecode)||native.nativePid!==binding.compiler.pid||native.compilerHash!==compilerHash||native.sourceHash!==sourceHash||native.artifactHash!==reply.artifactHash)throw new Error('RCLC_HTTP_COMPILE_BINDING');
-      if(outputFile)publishBytecode(outputFile,bytecode);return{bytecode,ms:performance.now()-started,nativeCompilerTrace:native,httpTrace:trace};
+      if (outputFile) {
+        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+        publishBytecode(outputFile, bytecode);
+      }
+      return{bytecode,ms:performance.now()-started,nativeCompilerTrace:native,httpTrace:trace};
     });},
     execute(file,sourceRoot){return exclusive(async()=>{
       const started=performance.now(),bytecode=fs.readFileSync(file),{reply,trace}=await request('/execute',{artifactHash:sha(bytecode),bytecodeBase64:bytecode.toString('base64'),sourceRoot});

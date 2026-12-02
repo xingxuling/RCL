@@ -29,6 +29,13 @@ test('authenticated HTTP worker self-compiles dynamic generations, owns native e
     const second=await target.compile(path.join(directory,'c1.rbc'),source);assert.deepEqual(second.bytecode,first.bytecode);assert.equal(second.nativeCompilerTrace.nativePid,first.nativeCompilerTrace.nativePid);assert.equal(second.nativeCompilerTrace.instance,first.nativeCompilerTrace.instance);
     const denied=await target.verifyUnauthorizedRejection();assert.equal(denied.status,403);
     const file=path.join(directory,'case.rcl'),text='reality HttpCompiler { facet value : Number = 9 + 2 }';fs.writeFileSync(file,text);
+    const seedCopy = path.join(directory, 'seed.rbc');
+    fs.copyFileSync(seed, seedCopy);
+    for (const output of [file, seedCopy]) {
+      await assert.rejects(() => target.compile(seedCopy, file, output), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
+    assert.deepEqual(fs.readFileSync(seedCopy), fs.readFileSync(seed));
     const artifact=file+'.rbc',compiled=await target.compile(seed,file,artifact);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));
     const executed=await target.execute(artifact,compileReality(text).programRoot);assert.equal(executed.result.state.value,11);assert.equal(executed.nativeExecutionTrace.status,0);
     const staged=executed.nativeExecutionTrace.args[0],workspace=path.dirname(path.dirname(staged));

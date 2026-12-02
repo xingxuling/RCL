@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import { decodeBytecode } from './bytecode.mjs';
 import { buildLinuxResidentCompiler } from './linux-resident-compiler-build.mjs';
 import { publishBytecode } from './native-bytecode-output.mjs';
-import { RCLNativeVMError, runNativeBytecode } from './native-vm.mjs';
+import { ensureNativeCompilerOutputIsSeparate, RCLNativeVMError, runNativeBytecode } from './native-vm.mjs';
 import { RCL_SEMANTIC_STATE_ROOT_V2 } from './semantic-state-root.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -88,6 +88,7 @@ async function openCompiler(directory, build, cleanup) {
   };
   const output = path.join(directory, 'output.rbc');
   const frame = 'COMPILE\tcompiler.rbc\tsource.rcl\toutput.rbc';
+  const executables = bundledVmPath ? [build.executable, bundledVmPath] : [build.executable];
 
   async function command(line) {
     const id = ++request;
@@ -104,6 +105,8 @@ async function openCompiler(directory, build, cleanup) {
   }
 
   async function compileOnce(compilerPath, sourcePath, outputPath) {
+    const inputs = [compilerPath, sourcePath, ...executables];
+    if (outputPath !== undefined) ensureNativeCompilerOutputIsSeparate(outputPath, inputs);
     const started = performance.now();
     const compiler = fs.readFileSync(compilerPath);
     const source = fs.readFileSync(sourcePath);
@@ -125,7 +128,10 @@ async function openCompiler(directory, build, cleanup) {
     }
     const bytecode = fs.readFileSync(output);
     if (bytecode.length !== metrics.bytes) throw errorWithCode('RCLC_RESIDENT_OUTPUT_LENGTH');
-    if (outputPath !== undefined) publishBytecode(outputPath, bytecode);
+    if (outputPath !== undefined) {
+      ensureNativeCompilerOutputIsSeparate(outputPath, inputs);
+      publishBytecode(outputPath, bytecode);
+    }
     compilerTrace.artifactHash = sha256(bytecode);
     return { bytecode, ms: performance.now() - started, compilerTrace };
   }
@@ -145,6 +151,8 @@ async function openCompiler(directory, build, cleanup) {
     },
     compileAndExecute(compilerPath, sourcePath, expectedSourceRoot, outputPath) {
       return runExclusive(async () => {
+        const inputs = [compilerPath, sourcePath, ...executables];
+        if (outputPath !== undefined) ensureNativeCompilerOutputIsSeparate(outputPath, inputs);
         const compiled = await compileOnce(compilerPath, sourcePath);
         const { sourceRoot } = decodeBytecode(compiled.bytecode);
         if (!/^[0-9a-f]{64}$/u.test(sourceRoot ?? '') || (expectedSourceRoot !== undefined && sourceRoot !== expectedSourceRoot)) {
@@ -157,7 +165,10 @@ async function openCompiler(directory, build, cleanup) {
         });
         if (executed.status !== 'ok') throw new RCLNativeVMError(executed);
         if (executed.sourceRoot !== sourceRoot) throw errorWithCode('RCLC_RESIDENT_SOURCE_ROOT_MISMATCH');
-        if (outputPath !== undefined) publishBytecode(outputPath, compiled.bytecode);
+        if (outputPath !== undefined) {
+          ensureNativeCompilerOutputIsSeparate(outputPath, inputs);
+          publishBytecode(outputPath, compiled.bytecode);
+        }
         return { compiled, executed };
       });
     },
