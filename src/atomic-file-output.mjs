@@ -2,6 +2,20 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+export function findOutputInputAlias(outputPath, inputPaths) {
+  if (inputPaths.includes(outputPath)) return outputPath;
+
+  const statOptions = { bigint: true, throwIfNoEntry: false };
+  const output = fs.statSync(outputPath, statOptions);
+  if (!output?.isFile()) return undefined;
+  return inputPaths.find(inputPath => {
+    const input = fs.statSync(inputPath, statOptions);
+    if (!input?.isFile()) return false;
+    if (output.ino !== 0n && input.ino !== 0n) return input.dev === output.dev && input.ino === output.ino;
+    return fs.realpathSync.native(inputPath) === fs.realpathSync.native(outputPath);
+  });
+}
+
 export function publishFile(outputPath, content) {
   const temporary = path.join(path.dirname(outputPath), `.rcl-output-${randomUUID()}.tmp`);
   let mode;

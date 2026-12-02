@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compileRealityToBytecode, decodeBytecode, RCL_BYTECODE_VERSION, RCL_BYTECODE_SESSION_FEATURE_VERSION } from './bytecode.mjs';
+import { findOutputInputAlias } from './atomic-file-output.mjs';
 import { publishBytecode } from './native-bytecode-output.mjs';
 import { defaultNativeExecutablePath, defaultNativeVmPath, materializeNativeVm } from './native-vm-materialization.mjs';
 import { nativeLinuxArtifactBinding } from './native-linux-build-contract.mjs';
@@ -184,6 +185,13 @@ function validateNativeCompilerArtifact(bytecode) {
   if (unsupported) throw new Error(`Unknown RBC opcode ${unsupported.op} at instruction ${unsupported.index}`);
 }
 
+function ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths) {
+  const inputPath = findOutputInputAlias(outputPath, inputPaths);
+  if (inputPath !== undefined) {
+    throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION', message: `Compiler output '${outputPath}' would replace input '${inputPath}'` }, { outputPath, inputPath });
+  }
+}
+
 export function runNativeCompiler(compilerBytecodePath, sourcePath, outputPath, options = {}) {
   const compilerPath = options.compilerPath ?? DEFAULT_NATIVE_COMPILER_PATH;
   if (!fs.existsSync(compilerPath)) {
@@ -192,6 +200,8 @@ export function runNativeCompiler(compilerBytecodePath, sourcePath, outputPath, 
   for (const [name, value] of Object.entries({ compilerBytecodePath, sourcePath, outputPath })) {
     if (typeof value !== 'string' || value.length === 0) throw new TypeError(`${name} must be a non-empty path`);
   }
+  const inputPaths = [sourcePath, compilerBytecodePath, compilerPath];
+  ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths);
   let nativeCompilerBinding;
   if (process.platform === 'linux' && compilerPath === path.join(ROOT, 'native', 'linux', 'rclc')) {
     try { nativeCompilerBinding = nativeLinuxArtifactBinding(ROOT, 'compiler'); }
@@ -232,6 +242,7 @@ export function runNativeCompiler(compilerBytecodePath, sourcePath, outputPath, 
       throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_OUTPUT', message: `Invalid native compiler artifact: ${error.message}` }, { result });
     }
     if (directory) {
+      ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths);
       publishBytecode(outputPath, bytecode);
       if (payload?.output === nativeOutput) payload.output = outputPath;
     }

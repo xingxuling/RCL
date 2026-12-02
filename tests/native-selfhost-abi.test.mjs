@@ -108,6 +108,55 @@ test('native compiler publication retains prior bytes when a zero exit produces 
   assert.equal(fs.statSync(outputPath).mode & 0o777, 0o640);
 });
 
+test('native compiler output cannot replace source, compiler bytecode, or the executable', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-compiler-output-alias-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sourcePath = path.join(dir, 'source.rcl');
+  const compilerBytecode = path.join(dir, 'compiler.rbc');
+  const compilerPath = path.join(dir, path.basename(DEFAULT_NATIVE_COMPILER_PATH));
+  const hardLink = path.join(dir, 'source-hard-link.rbc');
+  const directoryLink = path.join(dir, 'linked');
+  const source = 'reality Aliases { facet value : Truth = true }';
+  fs.writeFileSync(sourcePath, source);
+  fs.copyFileSync(path.join(ROOT, 'selfhost/compiler.rbc'), compilerBytecode);
+  fs.copyFileSync(DEFAULT_NATIVE_COMPILER_PATH, compilerPath);
+  fs.chmodSync(compilerPath, 0o755);
+  fs.linkSync(sourcePath, hardLink);
+  fs.symlinkSync(dir, directoryLink, 'junction');
+
+  const options = { compilerPath };
+  for (const [output, input] of [
+    [dir + path.sep + '.' + path.sep + 'source.rcl', sourcePath],
+    [path.join(directoryLink, 'compiler.rbc'), compilerBytecode],
+    [hardLink, sourcePath],
+    [compilerPath, compilerPath],
+  ]) {
+    const original = fs.readFileSync(input);
+    assert.throws(() => runNativeCompiler(compilerBytecode, sourcePath, output, options), {
+      code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION', details: { outputPath: output, inputPath: input },
+    });
+    assert.deepEqual(fs.readFileSync(input), original);
+    assert.deepEqual(fs.readFileSync(output), original);
+  }
+  const target = path.join(dir, 'fresh.rbc');
+  assert.deepEqual(runNativeCompiler(compilerBytecode, sourcePath, target, options).bytecode, compileRealityToBytecode(source));
+});
+
+test('staged native compilation rechecks input aliases before publication', { skip: process.platform === 'win32' }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-compiler-late-alias-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sourcePath = path.join(dir, 'source.rcl');
+  const outputPath = path.join(dir, 'output.rbc');
+  const compilerPath = path.join(dir, 'test-compiler');
+  const source = 'reality Aliases { facet value : Truth = true }';
+  fs.writeFileSync(sourcePath, source);
+  fs.writeFileSync(compilerPath, '#!/bin/sh\n"$RCL_TEST_COMPILER" "$@" && ln "$2" "$RCL_TEST_OUTPUT"\n', { mode: 0o700 });
+  const options = { compilerPath, env: { RCL_TEST_COMPILER: DEFAULT_NATIVE_COMPILER_PATH, RCL_TEST_OUTPUT: outputPath } };
+  assert.throws(() => runNativeCompiler(path.join(ROOT, 'selfhost/compiler.rbc'), sourcePath, outputPath, options), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+  assert.equal(fs.readFileSync(sourcePath, 'utf8'), source);
+  assert.equal(fs.statSync(sourcePath, { bigint: true }).ino, fs.statSync(outputPath, { bigint: true }).ino);
+});
+
 function assemblePushStressBytecode(pushCount) {
   const strings = ['NativeStackLimitStress', 'native:stack-limit'];
   const stringBytes = strings.map(value => Buffer.from(value));
