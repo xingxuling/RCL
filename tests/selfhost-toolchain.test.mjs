@@ -84,6 +84,32 @@ test('the Linux bytecode CLI preserves output permissions and retained bytes on 
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('the source CLI rejects invalid UTF-8 without compiling a substituted character', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-cli-source-utf8-'));
+  const input = path.join(directory, 'source.rcl'), output = path.join(directory, 'program.rbc');
+  const run = command => spawnSync(process.execPath, [path.join(ROOT, 'src/cli.mjs'), command, input, output], {
+    encoding: 'utf8', timeout: 15_000,
+  });
+  try {
+    const prefix = '\uFEFFreality CliUnicode { facet text : Text = "x';
+    const suffix = '" }';
+    fs.writeFileSync(input, Buffer.concat([Buffer.from(prefix), Buffer.from([0x80]), Buffer.from(suffix)]));
+    for (const command of ['compile', 'compile-typed', 'run', 'native', 'bytecode']) {
+      const rejected = run(command);
+      assert.ifError(rejected.error);
+      assert.equal(rejected.status, 1, command);
+      assert.match(rejected.stderr, /RCL_SOURCE_UTF8_INVALID/u);
+      assert.equal(rejected.stdout, '');
+    }
+    assert.equal(fs.existsSync(output), false);
+    fs.writeFileSync(input, prefix + '\uFFFD' + suffix);
+    const accepted = run('native');
+    assert.ifError(accepted.error);
+    assert.equal(accepted.status, 0, accepted.stderr);
+    assert.equal(JSON.parse(accepted.stdout).state.text, 'x\uFFFD');
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('production self-hosted compiler selects RBC 1.2 only for feature instructions', { timeout: 120_000 }, () => {
   const dynamic = decodeBytecode(compileSourceSelfHosted(fs.readFileSync(path.join(ROOT, 'examples/selfhost-core/dynamic-provider-v12.rcl'), 'utf8')));
   assert.equal(dynamic.version.minor, 2);

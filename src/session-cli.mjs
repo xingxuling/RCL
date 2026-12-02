@@ -4,6 +4,7 @@ import { openDurableRealitySession, verifyDurableRealitySession, verifyDurableRe
 import { compileRealitySessionBytecode } from './bytecode.mjs';
 import { compileRealitySessionNative } from './session-compiler.mjs';
 import { sessionError } from './session-contract.mjs';
+import { readUtf8File } from './utf8-file.mjs';
 import { RCL_SEMANTIC_STATE_ROOT_V3_CANDIDATE } from './semantic-state-root.mjs';
 
 const USAGE = 'Usage: rcl session init <source.rcl> <directory> | invoke <directory> <command.json> | inspect <directory> | history <directory> [--from-revision <integer>] [--limit <1..1000>] | history-verify <page-or-pages.json> [--expected-root <sha256>] [--expected-page-root <sha256>] [--expected-previous-root <sha256>] | verify <directory> [--reference] | backup <directory> <new-directory> | backup-verify <directory> [--expected-backup-root <sha256>] | checkpoint <directory> <new-directory> --expected-root <sha256> | recover <directory> --repair-incomplete-tail | compile <source.rcl> <output.rbc> [--bootstrap]. Session commands that execute native replay accept --reject-projected-ast and --state-root-v3-candidate. Existing-session commands accept --expected-root <sha256> and --minimum-revision <integer>. Opening a checkpoint continuation requires --expected-checkpoint-root <sha256>.';
@@ -59,7 +60,7 @@ export async function runSessionCli(args) {
       return Array.isArray(captured) ? verifyDurableRealitySessionHistoryPages(captured, options) : verifyDurableRealitySessionHistoryPage(captured, options);
     }
     if (operation === 'compile') {
-      const source = fs.readFileSync(path.resolve(first), 'utf8');
+      const source = readUtf8File(path.resolve(first));
       const compiled = options.bootstrap ? { bytecode: compileRealitySessionBytecode(source), evidence: { compilerOwner: 'JavaScript bootstrap' } }
         : compileRealitySessionNative(source);
       fs.writeFileSync(path.resolve(second), compiled.bytecode, { flag: 'wx' });
@@ -67,7 +68,7 @@ export async function runSessionCli(args) {
     }
     if (operation === 'verify') return await verifyDurableRealitySession(first, options);
     if (operation === 'backup-verify') return await verifyDurableRealitySessionBackup(first, options);
-    if (operation === 'init') options.source = fs.readFileSync(path.resolve(first), 'utf8');
+    if (operation === 'init') options.source = readUtf8File(path.resolve(first));
     else options.requireExisting = true;
     const directory = operation === 'init' ? second : first;
     const session = await openDurableRealitySession(directory, options);
@@ -75,7 +76,7 @@ export async function runSessionCli(args) {
       if (operation === 'history') return { ok: true, ...await session.history({ fromRevision: options.fromRevision, limit: options.limit, expectedJournalRoot: options.expectedJournalRoot }) };
       if (operation === 'backup') return { ok: true, ...await session.backup(second) };
       if (operation === 'checkpoint') return { ok: true, ...await session.checkpoint(second, options.expectedJournalRoot) };
-      if (operation === 'invoke') return { ok: true, ...await session.invoke(JSON.parse(fs.readFileSync(path.resolve(second), 'utf8'))) };
+      if (operation === 'invoke') return { ok: true, ...await session.invoke(JSON.parse(readUtf8File(path.resolve(second), 'RCL_SESSION_COMMAND_UTF8_INVALID'))) };
       return { ok: true, ...session.snapshot() };
     } finally { await session.close(); }
   } catch (error) {

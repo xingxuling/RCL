@@ -14,6 +14,7 @@ import { runAutonomousSandboxFileEmissionDemo, writeAutonomousSandboxFileEmissio
 import { decodeBytecode } from './bytecode.mjs';
 import { verifyContentAddressedCache, materializeContentAddressedCache } from './package-ecosystem-runtime.mjs';
 import { runNativeBytecode } from './native-vm.mjs';
+import { readUtf8File } from './utf8-file.mjs';
 import {
   DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,
   compileSourceFileSelfHosted,
@@ -689,7 +690,7 @@ try {
   } else if (command === 'type-package-verify') {
     console.log(JSON.stringify(verifyTypedPackageLock(file, { lockPath: output }), null, 2));
   } else if (command === 'compile-typed') {
-    const source = fs.readFileSync(file, 'utf8');
+    const source = readUtf8File(file);
     const result = tryCompileReality(source, { typeModuleDir: output });
     const payload = result.ok ? {
       ok: true,
@@ -2015,7 +2016,7 @@ try {
       boundary: result.boundary,
     }, null, 2));
   } else {
-    const source = fs.readFileSync(file, 'utf8');
+    const source = readUtf8File(file);
     if (command === 'compile') console.log(JSON.stringify(compileReality(source), null, 2));
     else if (command === 'run') console.log(JSON.stringify(await runReality(source, { stateRootAlgorithm: process.env.RCL_SEMANTIC_STATE_ROOT_ALGORITHM ?? RCL_DEFAULT_NATIVE_STATE_ROOT_ALGORITHM }), null, 2));
     else if (command === 'absorb') console.log(JSON.stringify(materializeRclAbsorptionKernel(source), null, 2));

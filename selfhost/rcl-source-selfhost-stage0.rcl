@@ -26,7 +26,7 @@ reality RCLSourceSelfHostStage0 {
 
   facet source.session_compiler_sha : Text = "ef275894b006ccefc1bfbb68ba45535b72d35889dfa53ce42dec2075334ec155"
 
-  facet source.session_cli_sha : Text = "6511c1e66ed768f7b051dae7a6b3f41f747c80695a579e57074201eafc4a29da"
+  facet source.session_cli_sha : Text = "5ebbf28c2db65011ee091fbc71164293fe4eae43a37861e049945ab81d3b8a97"
 
   facet source.core_module_count : Number = 18
   facet source.bootstrap_stage_count : Number = 9

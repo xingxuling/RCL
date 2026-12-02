@@ -105,3 +105,19 @@ test('portable-run rejects unknown targets, surplus flags and invalid source wit
     assert.equal(result.status, 1); assert.equal(JSON.parse(result.stdout).ok, false);
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('check and portable-run reject invalid UTF-8 source with structured diagnostics', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-cli-public-utf8-'));
+  const file = path.join(directory, 'source.rcl');
+  try {
+    fs.writeFileSync(file, Buffer.concat([
+      Buffer.from('reality InvalidEncoding { facet text : Text = "'), Buffer.from([0x80]), Buffer.from('" }'),
+    ]));
+    const check = invoke(['check', file]);
+    assert.equal(check.status, 1);
+    assert.equal(JSON.parse(check.stdout).diagnostics[0].code, 'RCL_SOURCE_UTF8_INVALID');
+    const run = invoke(['portable-run', 'wasm-vm', file]);
+    assert.equal(run.status, 1);
+    assert.equal(JSON.parse(run.stdout).code, 'RCL_SOURCE_UTF8_INVALID');
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});

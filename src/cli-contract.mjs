@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getResearchReadiness } from './research-readiness.mjs';
+import { readUtf8File } from './utf8-file.mjs';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PACKAGE_ROOT = path.resolve(MODULE_DIR, '..');
@@ -198,7 +199,17 @@ export function checkSourceFile(file, tryCompileReality) {
     };
   }
 
-  const source = fs.readFileSync(absolute, 'utf8');
+  let source;
+  try { source = readUtf8File(absolute); }
+  catch (error) {
+    if (error.code !== 'RCL_SOURCE_UTF8_INVALID') throw error;
+    return {
+      ok: false,
+      command: 'check',
+      file: absolute,
+      diagnostics: [{ code: error.code, severity: 'error', message: 'RCL source is not valid UTF-8' }],
+    };
+  }
   const startedAt = performance.now();
   const result = tryCompileReality(source);
   const durationMs = Number((performance.now() - startedAt).toFixed(3));
