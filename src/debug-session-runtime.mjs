@@ -8,8 +8,6 @@ import {
   DEFAULT_DEBUG_REPLAY_TYPE_MODULES,
   runExecutionTrace,
   replayTrace,
-  RCL_EXECUTION_TRACE_FORMAT,
-  RCL_DEBUG_REPLAY_VERSION,
 } from './debug-replay-runtime.mjs';
 
 export const RCL_STEP_DEBUG_VERSION = '0.39.0-alpha.1';
@@ -42,16 +40,8 @@ function requireDebugEvidence(condition, code) {
 }
 
 function admitDebugTrace(trace) {
-  requireDebugEvidence(trace?.format === RCL_EXECUTION_TRACE_FORMAT && trace.version === RCL_DEBUG_REPLAY_VERSION && Array.isArray(trace.events), 'RCL_DEBUG_TRACE_INVALID');
-  let previous = 0;
-  for (const event of trace.events) {
-    requireDebugEvidence(event && Number.isSafeInteger(event.seq) && event.seq > previous && typeof event.kind === 'string' && event.kind.length > 0, 'RCL_DEBUG_TRACE_SEQUENCE_INVALID');
-    previous = event.seq;
-  }
   const replay = replayTrace(trace);
-  requireDebugEvidence(replay.deterministicReplay, 'RCL_DEBUG_TRACE_ROOT_MISMATCH');
-  requireDebugEvidence(trace.eventCount === trace.events.length && trace.eventKindCounts && typeof trace.eventKindCounts === 'object'
-    && !Array.isArray(trace.eventKindCounts) && sha256(trace.eventKindCounts) === sha256(replay.eventKindCounts), 'RCL_DEBUG_TRACE_COUNTS_MISMATCH');
+  requireDebugEvidence(replay.deterministicReplay, replay.failureCode);
 }
 
 function readJson(pathname, fallback = {}) {

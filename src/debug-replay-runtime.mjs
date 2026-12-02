@@ -364,9 +364,9 @@ function collectExpressionDebugNodes(expr, facetPath, sourceMapRuntime, state, n
 }
 
 function eventKindCounts(events) {
-  const counts = {};
-  for (const event of events) counts[event.kind] = (counts[event.kind] ?? 0) + 1;
-  return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)));
+  const counts = new Map();
+  for (const { kind } of events) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  return Object.fromEntries([...counts].sort(([a], [b]) => a.localeCompare(b)));
 }
 
 function computeTraceRoots(traceLike) {
@@ -674,9 +674,34 @@ export function runExecutionTrace(input = {}, options = {}) {
   return runtime.run();
 }
 
+function validateTraceEvents(trace) {
+  if (trace?.format !== RCL_EXECUTION_TRACE_FORMAT || trace.version !== RCL_DEBUG_REPLAY_VERSION || !Array.isArray(trace.events)) {
+    const code = 'RCL_DEBUG_TRACE_INVALID';
+    throw Object.assign(new Error(code), { code });
+  }
+  let previous = 0;
+  for (const event of trace.events) {
+    if (!event || !Number.isSafeInteger(event.seq) || event.seq <= previous || typeof event.kind !== 'string' || !event.kind) {
+      const code = 'RCL_DEBUG_TRACE_SEQUENCE_INVALID';
+      throw Object.assign(new Error(code), { code });
+    }
+    previous = event.seq;
+  }
+}
+
+function traceRootDiagnostic(trace, roots) {
+  if (roots.summaryRoot !== trace.summaryRoot || roots.traceRoot !== trace.traceRoot) return 'RCL_DEBUG_TRACE_ROOT_MISMATCH';
+  const counts = trace.eventKindCounts;
+  if (trace.eventCount !== trace.events.length || !counts || typeof counts !== 'object' || Array.isArray(counts)
+    || sha256(counts) !== sha256(roots.summarySeed.eventKindCounts)) return 'RCL_DEBUG_TRACE_COUNTS_MISMATCH';
+  return null;
+}
+
 export function replayTrace(traceOrPath, options = {}) {
   const trace = typeof traceOrPath === 'string' ? readUtf8JsonFile(traceOrPath) : traceOrPath;
+  validateTraceEvents(trace);
   const roots = computeTraceRoots(trace);
+  const failureCode = traceRootDiagnostic(trace, roots);
   const replay = {
     format: RCL_TRACE_REPLAY_FORMAT,
     version: RCL_DEBUG_REPLAY_VERSION,
@@ -695,7 +720,8 @@ export function replayTrace(traceOrPath, options = {}) {
     recomputedTraceRoot: roots.traceRoot,
     originalSummaryRoot: trace.summaryRoot ?? null,
     originalTraceRoot: trace.traceRoot ?? null,
-    deterministicReplay: roots.summaryRoot === trace.summaryRoot && roots.traceRoot === trace.traceRoot,
+    deterministicReplay: failureCode === null,
+    ...(failureCode ? { failureCode } : {}),
     boundary: 'Single-process deterministic replay seed: replays serialized trace evidence and verifies stable summary roots; it does not re-call external providers or distributed actors.',
   };
   replay.replayRoot = sha256({

@@ -166,15 +166,20 @@ test('P4 trace-run and replay-trace CLI write verifiable JSON reports', () => {
   assert.equal(replayPayload.deterministicReplay, true);
   assert.equal(fs.existsSync(path.join(replayDir, 'replay-report.json')), true);
 
-  const tampered = JSON.parse(fs.readFileSync(path.join(out, 'trace.json'), 'utf8'));
-  tampered.traceRoot = '0'.repeat(64);
+  const original = JSON.parse(fs.readFileSync(path.join(out, 'trace.json'), 'utf8'));
   const tamperedFile = path.join(out, 'tampered-trace.json');
-  fs.writeFileSync(tamperedFile, JSON.stringify(tampered));
-  const rejected = spawnSync(process.execPath, [path.join(PACKAGE_ROOT, 'src', 'cli.mjs'), 'replay-trace', tamperedFile, replayDir], { encoding: 'utf8' });
-  assert.equal(rejected.status, 1, rejected.stderr);
-  const rejectedReport = JSON.parse(rejected.stdout);
-  assert.equal(rejectedReport.deterministicReplay, false);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(replayDir, 'replay-report.json'), 'utf8')), rejectedReport);
+  for (const [change, code] of [
+    [{ traceRoot: '0'.repeat(64) }, 'RCL_DEBUG_TRACE_ROOT_MISMATCH'],
+    [{ eventCount: 0 }, 'RCL_DEBUG_TRACE_COUNTS_MISMATCH'],
+  ]) {
+    fs.writeFileSync(tamperedFile, JSON.stringify({ ...original, ...change }));
+    const rejected = spawnSync(process.execPath, [path.join(PACKAGE_ROOT, 'src', 'cli.mjs'), 'replay-trace', tamperedFile, replayDir], { encoding: 'utf8' });
+    assert.equal(rejected.status, 1, rejected.stderr);
+    const rejectedReport = JSON.parse(rejected.stdout);
+    assert.equal(rejectedReport.deterministicReplay, false);
+    assert.equal(rejectedReport.failureCode, code);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(replayDir, 'replay-report.json'), 'utf8')), rejectedReport);
+  }
 });
 
 test('debugging commands return failure for semantic diagnostics without creating output directories', (t) => {

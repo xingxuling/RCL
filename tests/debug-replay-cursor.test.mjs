@@ -54,11 +54,28 @@ test('admission checks external root pins before creating output files', () => {
 
 test('unsupported trace versions and stale informational counts cannot seed a cursor', () => {
   const version = clone(trace); version.version = 'unsupported';
+  assert.throws(() => replayTrace(version), { code: 'RCL_DEBUG_TRACE_INVALID' });
   assert.throws(() => debug.buildDebugSessionFromTrace(version), /RCL_DEBUG_TRACE_INVALID/);
   for (const counts of [null, [], {}, { invented: 1 }]) {
     const altered = clone(trace); altered.eventKindCounts = counts;
+    const replay = replayTrace(altered);
+    assert.equal(replay.deterministicReplay, false);
+    assert.equal(replay.failureCode, 'RCL_DEBUG_TRACE_COUNTS_MISMATCH');
     assert.throws(() => debug.buildDebugSessionFromTrace(altered), /RCL_DEBUG_TRACE_COUNTS_MISMATCH/);
   }
+  const reordered = { ...trace, events: [trace.events[1], trace.events[0], ...trace.events.slice(2)] };
+  assert.throws(() => replayTrace(reordered), { code: 'RCL_DEBUG_TRACE_SEQUENCE_INVALID' });
+  assert.throws(() => debug.buildDebugSessionFromTrace(reordered), { code: 'RCL_DEBUG_TRACE_SEQUENCE_INVALID' });
+});
+
+test('replay recomputes event kind counts as ordinary keys', () => {
+  const events = [{ ...trace.events[0], kind: '__proto__' }, { ...trace.events[1], kind: 'constructor' }];
+  const counts = Object.fromEntries(events.map(event => [event.kind, 1]));
+  const reduced = { ...trace, events, eventCount: events.length, eventKindCounts: counts };
+  const replay = replayTrace(reduced);
+  assert.deepEqual(replay.eventKindCounts, counts);
+  const rooted = { ...reduced, summaryRoot: replay.recomputedSummaryRoot, traceRoot: replay.recomputedTraceRoot };
+  assert.equal(replayTrace(rooted).deterministicReplay, true);
 });
 
 test('absent prototype-like watch names remain unavailable and do not invent variables', () => {
