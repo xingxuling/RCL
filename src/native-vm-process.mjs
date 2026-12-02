@@ -31,7 +31,7 @@ export function runBoundNativeProcess(binary, file, sourceRoot, { timeout = 8000
 }
 
 export async function runBoundNativeProcessAsync(binary, file, sourceRoot, {
-  binaryDigest, binaryErrorCode, utf8ErrorCode, sourceRootErrorMessage, onDispatch, abortSignal,
+  binaryDigest, binaryErrorCode, utf8ErrorCode, sourceRootErrorMessage, onDispatch, abortSignal, executeFile = execFile,
 }) {
   function verifyBinary() {
     let actual;
@@ -43,7 +43,7 @@ export async function runBoundNativeProcessAsync(binary, file, sourceRoot, {
   onDispatch?.();
   const args = [file];
   const { stdoutBytes, stderrBytes, pid, status, signal } = await new Promise(resolve => {
-    const child = execFile(binary, args, {
+    const child = executeFile(binary, args, {
       encoding: 'buffer', windowsHide: true, timeout: 300000, maxBuffer: 32 * 1024 * 1024,
       env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: RCL_SEMANTIC_STATE_ROOT_V2 },
     }, (error, stdout, stderr) => {

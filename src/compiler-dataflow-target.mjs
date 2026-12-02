@@ -7,7 +7,7 @@ import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
-import {hostDataflowCompiler} from './dataflow-resident-process.mjs';
+import {hostDataflowCompiler,hostDataflowVm} from './dataflow-native-process.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
@@ -43,14 +43,14 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
       if (compilerRoot) fs.rmSync(compilerRoot, { recursive: true, force: true });
     }
     try {
+      channel = new MessageChannel();
       if (role === 'compile') {
         compilerRoot = fs.mkdtempSync(path.join(stageRoot, 'rcl-flow-native-'));
-        channel = new MessageChannel();
         processHost = hostDataflowCompiler(channel.port1, compilerRoot, host);
-      }
+      } else processHost = hostDataflowVm(channel.port1, directory, host);
       worker = new Worker(new URL('./compiler-dataflow-worker.mjs', import.meta.url), {
-        workerData: { role, session, host, directory, stageRoot, compilerPort: channel?.port2 },
-        transferList: channel ? [channel.port2] : [],
+        workerData: { role, session, host, directory, stageRoot, nativePort: channel.port2 },
+        transferList: [channel.port2],
         ...(compilerRoot ? { env: { ...process.env, TMPDIR: compilerRoot, TEMP: compilerRoot, TMP: compilerRoot } } : {}),
         execArgv: [],
       });
@@ -80,8 +80,8 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
       rejectPending(new Error('RCLC_FLOW_WORKER_EXIT:' + code));
       const outcome = { role, threadId: peer.threadId, code };
       try {
-        const compilerExit = await processHost?.close();
-        if (code !== 0 && compilerExit) outcome.compilerExit = compilerExit;
+        const nativeExit = await processHost.close();
+        if (code !== 0 && nativeExit) outcome[role === 'compile' ? 'compilerExit' : 'vmExit'] = nativeExit;
         removeWorkspaces();
       } catch (error) { outcome.cleanupError = error; }
       resolve(outcome);

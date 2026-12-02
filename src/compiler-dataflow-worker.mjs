@@ -7,8 +7,8 @@ import {createLinuxResidentCompiler} from './linux-resident-compiler.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {createResidentSequenceCompiler} from './resident-sequence-compiler.mjs';
 import {runBoundNativeProcessAsync} from './native-vm-process.mjs';
-import {dataflowCompilerSpawn} from './dataflow-resident-process.mjs';
-const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex'),{role,session,host='windows',directory,stageRoot,compilerPort}=workerData;
+import {dataflowCompilerSpawn,dataflowVmExecFile} from './dataflow-native-process.mjs';
+const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex'),{role,session,host='windows',directory,stageRoot,nativePort}=workerData;
 if(!['compile','execute'].includes(role)||!/^[0-9a-f-]{36}$/u.test(session))throw new Error('RCLC_FLOW_WORKER_SCOPE');
 const relativeVm=host==='linux'?'native/linux/rclvm':'native/rclvm.exe';
 const vm=path.join(ROOT,relativeVm);
@@ -26,12 +26,13 @@ let compiler,active,closing=false,sequence=0;
 function cleanup(){fs.rmSync(directory,{recursive:true,force:true});}
 try{
   if (role === 'compile') {
-    const spawnProcess = dataflowCompilerSpawn(compilerPort);
+    const spawnProcess = dataflowCompilerSpawn(nativePort);
     compiler = await (host === 'linux' ? createLinuxResidentCompiler({ spawnProcess }) : createResidentSequenceCompiler({ spawnProcess }));
   }
 }catch(error){cleanup();throw error;}
 const binding={role,session,threadId,hostPid:process.pid,compiler:compiler?.binding??null,
   vm:vmBinding};
+const executeFile = role === 'execute' ? dataflowVmExecFile(nativePort) : undefined;
 parentPort.postMessage({ready:true,binding});
 function replyFailure(message, trace, error) {
   if (error.compilerTrace) trace.nativeCompilerTrace = error.compilerTrace;
@@ -52,7 +53,7 @@ async function shutdown(message, trace) {
     } finally { cleanup(); }
     parentPort.postMessage({ ok: true, id: message.id, trace });
   } catch (error) { replyFailure(message, trace, error); }
-  finally { parentPort.close(); }
+  finally { nativePort.close(); parentPort.close(); }
 }
 
 async function runStage(message, trace, abortSignal) {
@@ -80,6 +81,7 @@ async function runStage(message, trace, abortSignal) {
         sourceRootErrorMessage: 'RCLC_FLOW_SOURCE_ROOT_MISMATCH',
         onDispatch: () => { trace.nativeCalled = true; },
         abortSignal,
+        executeFile,
       }));
     trace.nativeExecutionTrace = executed.trace;
     parentPort.postMessage({ok:true,id:message.id,trace,result:executed.result});
