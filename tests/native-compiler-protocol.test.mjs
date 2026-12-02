@@ -146,3 +146,58 @@ test('Linux resident compiler cannot use prior bytecode for a receipt with no ne
     finally { fs.rmSync(directory, { recursive: true, force: true }); }
   }
 });
+
+test('timed compiler rejects already-cancelled, expired and non-UTF-8 jobs before dispatch', {
+  skip: process.platform !== 'linux' || process.arch !== 'x64',
+}, async t => {
+  const target = await createTimedSequenceCompiler({ host: 'linux' });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-timed-preflight-test-'));
+  const source = 'reality TimedPreflight { facet value : Text = "�" }\n';
+  const input = path.join(directory, 'source.rcl');
+  const absent = path.join(directory, 'absent.rcl');
+  const spawn = childProcess.spawn;
+  const writeFile = fs.writeFileSync;
+  let dispatched = 0, abortDuringStaging, stagedDirectory;
+  t.mock.method(childProcess, 'spawn', (executable, args, options) => {
+    if (path.basename(executable) === 'rclcd') dispatched += 1;
+    return spawn(executable, args, options);
+  });
+  t.mock.method(fs, 'writeFileSync', (file, ...args) => {
+    const result = writeFile(file, ...args);
+    if (abortDuringStaging && typeof file === 'string' && file.endsWith('.rcl') && file !== input) {
+      stagedDirectory = path.dirname(file);
+      abortDuringStaging.abort();
+    }
+    return result;
+  });
+  syncBuiltinESMExports();
+  t.after(async () => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await target.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  const seed = DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH;
+  const cancelled = new AbortController();
+  cancelled.abort();
+  await assert.rejects(() => target.compile(seed, absent, { deadline: performance.now() + 10_000, signal: cancelled.signal }), {
+    code: 'RCL_REALTIME_CANCELLED',
+  });
+  await assert.rejects(() => target.compile(seed, absent, { deadline: performance.now() - 1 }), { code: 'RCL_REALTIME_DEADLINE_EXPIRED' });
+  fs.writeFileSync(input, Buffer.concat([Buffer.from(source + '# bytes '), Buffer.from([0x80])]));
+  await assert.rejects(() => target.compile(seed, input, { deadline: performance.now() + 10_000 }), {
+    code: 'RCLC_TIMED_SOURCE_UTF8', filePath: input,
+  });
+  fs.writeFileSync(input, source);
+  abortDuringStaging = new AbortController();
+  await assert.rejects(() => target.compile(seed, input, { deadline: performance.now() + 10_000, signal: abortDuringStaging.signal }), {
+    code: 'RCL_REALTIME_CANCELLED',
+  });
+  assert.ok(stagedDirectory);
+  assert.equal(fs.existsSync(stagedDirectory), false);
+  assert.equal(dispatched, 0);
+  abortDuringStaging = undefined;
+  assert.deepEqual((await target.compile(seed, input, { deadline: performance.now() + 10_000 })).bytecode, compileRealityToBytecode(source));
+  assert.equal(dispatched, 1);
+});

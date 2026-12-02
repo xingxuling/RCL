@@ -7,6 +7,7 @@ import {performance} from 'node:perf_hooks';
 import {buildLinuxResidentCompiler} from './linux-resident-compiler-build.mjs';
 import {validateNativeCompilerArtifact} from './native-vm.mjs';
 import {readNativeUtf8Lines} from './native-utf8-lines.mjs';
+import {decodeUtf8} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex'),failure=(code,message=code)=>Object.assign(new Error(message),{code});
 
 async function loadCompiler(host){
@@ -35,14 +36,26 @@ export async function createTimedSequenceCompiler({host='windows'}={}){
   const build=await loadCompiler(host),binary=build.executable;
   const binding={owner:'RCL_TIMED_NATIVE_COMPILER_C_ABI',protocol:'RCL_COMPILER_ABI_FILES_V1',binary:build.artifact,sourceBindings:build.sourceBindings,processMode:'FRESH_NATIVE_COMPILER_PER_JOB',referenceCompilationUsed:false,securitySandboxClaimed:false};
   const jobs=new Set();let disposed;
+  function requireActiveJob(deadline, signal) {
+    if (signal?.aborted) throw failure('RCL_REALTIME_CANCELLED');
+    if (deadline <= performance.now()) throw failure('RCL_REALTIME_DEADLINE_EXPIRED');
+  }
   async function run(compilerFile,sourceFile,{deadline,signal}={}){
-    if(!Number.isFinite(deadline))throw failure('RCLC_TIMED_DEADLINE_REQUIRED');const seed=fs.readFileSync(compilerFile),source=fs.readFileSync(sourceFile),compilerHash=sha(seed),sourceHash=sha(source),token=randomUUID(),directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-compiler-timed-'));
+    if (!Number.isFinite(deadline)) throw failure('RCLC_TIMED_DEADLINE_REQUIRED');
+    requireActiveJob(deadline, signal);
+    const seed = fs.readFileSync(compilerFile), source = fs.readFileSync(sourceFile);
+    decodeUtf8(source, 'RCLC_TIMED_SOURCE_UTF8', sourceFile);
+    const compilerHash = sha(seed), sourceHash = sha(source), token = randomUUID();
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-compiler-timed-'));
     if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-compiler-timed-'))throw failure('RCLC_TIMED_TEMP_SCOPE');const outputName=randomUUID()+'.rbc',outputFile=path.join(directory,outputName),frame='COMPILE\t'+compilerHash+'.rbc\t'+sourceHash+'.rcl\t'+outputName;
     const stdoutChunks = [];
     let child,lines,timer,pending,abort,closed=false,stderr='',stdoutBytes=0,reason=null,stopRequestedAt=null,stopSignalSent=false,readyReply=null,replyLine=null,frameSentAt=null,nativeTrace,compiled;
     function cleanup(){fs.rmSync(directory,{recursive:true,force:true});}
     try{
-      fs.writeFileSync(path.join(directory,compilerHash+'.rbc'),seed);fs.writeFileSync(path.join(directory,sourceHash+'.rcl'),source);const started=performance.now();child=spawn(binary,[directory,token],{windowsHide:true,stdio:['pipe','pipe','pipe']});
+      fs.writeFileSync(path.join(directory, compilerHash + '.rbc'), seed);
+      fs.writeFileSync(path.join(directory, sourceHash + '.rcl'), source);
+      requireActiveJob(deadline, signal);
+      const started=performance.now();child=spawn(binary,[directory,token],{windowsHide:true,stdio:['pipe','pipe','pipe']});
       const stop=code=>{if(reason||closed)return;reason=code;stopRequestedAt=performance.now();stopSignalSent=child.kill('SIGTERM');};abort=()=>stop('RCL_REALTIME_CANCELLED');signal?.addEventListener('abort',abort,{once:true});
       const exit=new Promise(resolve=>{child.once('close',(code,signalCode)=>{closed=true;if(pending){pending.reject(failure(reason??'RCLC_TIMED_EXIT',reason??stderr));pending=null;}resolve({code,signal:signalCode,pid:child.pid});});});
       child.on('error',error=>{if(pending){pending.reject(error);pending=null;}});child.stdin.on('error',error=>{if(pending){pending.reject(error);pending=null;}});
