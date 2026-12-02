@@ -104,6 +104,33 @@ test('a partial package lock write preserves the previous lock and permits retry
   assert.deepEqual(fs.readFileSync(path.join(dir, freshPath)), lock);
 });
 
+test('typed package lock output cannot replace a compiler input', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-package-lock-alias-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writePackage(dir);
+  const cases = [
+    ['./rcl.package.json', 'rcl.package.json'],
+    ['src/./app.rcl', 'src/app.rcl'],
+    ['types/../types/core.rcltype', 'types/core.rcltype'],
+  ];
+  const alias = 'aliased.lock.json';
+  fs.linkSync(path.join(dir, 'src/app.rcl'), path.join(dir, alias));
+  cases.push([alias, 'src/app.rcl']);
+
+  for (const [lockPath, inputPath] of cases) {
+    const input = path.join(dir, inputPath);
+    const bytes = fs.readFileSync(input);
+    const build = compileTypedPackage(dir, { lockPath });
+    assert.equal(build.ok, false);
+    assert.equal(build.diagnostics[0].code, 'RCL_TYPED_PACKAGE_LOCK_INPUT_COLLISION');
+    assert.equal(build.diagnostics[0].path, inputPath);
+    assert.deepEqual(fs.readFileSync(input), bytes);
+    assert.deepEqual(fs.readFileSync(path.join(dir, lockPath)), bytes);
+  }
+  assert.equal(compileTypedPackage(dir).ok, true);
+  assert.equal(verifyTypedPackageLock(dir).ok, true);
+});
+
 test('typed package build rejects malformed source bytes and keeps the existing lock', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-package-utf8-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

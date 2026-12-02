@@ -202,6 +202,19 @@ function buildSources(packageDir, manifest, manifestEntry) {
   };
 }
 
+function ensureLockDoesNotReplaceInput(packageDir, lockPath, fullLockPath, fileEntries) {
+  const lockStat = fs.statSync(fullLockPath, { bigint: true, throwIfNoEntry: false });
+  const input = fileEntries.find(entry => {
+    if (entry.path === lockPath) return true;
+    if (!lockStat?.isFile()) return false;
+    const inputStat = fs.statSync(path.join(packageDir, entry.path), { bigint: true, throwIfNoEntry: false });
+    return inputStat?.dev === lockStat.dev && inputStat.ino === lockStat.ino;
+  });
+  if (!input) return;
+  const message = `Typed package lock '${lockPath}' would replace the ${input.role} '${input.path}'`;
+  throw new RCLTypedPackageError(message, [diagnostic('RCL_TYPED_PACKAGE_LOCK_INPUT_COLLISION', message, { lockPath, path: input.path, role: input.role })]);
+}
+
 export function compileTypedPackage(packageDir, options = {}) {
   const manifestPath = options.manifestPath ?? DEFAULT_TYPED_PACKAGE_MANIFEST;
   const lockPath = options.lockPath ?? DEFAULT_TYPED_PACKAGE_LOCK;
@@ -231,6 +244,7 @@ export function compileTypedPackage(packageDir, options = {}) {
     };
     if (options.writeLock !== false) {
       const { safe, full } = resolveInside(root, lockPath, 'lockPath');
+      ensureLockDoesNotReplaceInput(root, safe, full, fileEntries);
       fs.mkdirSync(path.dirname(full), { recursive: true });
       publishFile(full, `${JSON.stringify(lock, null, 2)}\n`);
       payload.lockPath = safe;
