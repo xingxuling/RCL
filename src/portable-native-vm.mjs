@@ -3,6 +3,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { nativeLinuxArtifactBinding } from './native-linux-build-contract.mjs';
 import { compileSourceFileSelfHosted } from './selfhost-compiler.mjs';
 import { verifyNativeSemanticStateRoot } from './semantic-state-root.mjs';
 
@@ -94,10 +95,20 @@ export function createPortableNativeTarget(environment, options = {}) {
     for (const file of [binary, nativeCompiler, compilerArtifact]) {
       if (run('sha256sum', [toTarget(file)]).stdout.slice(0, 64) !== sha(fs.readFileSync(file))) throw new Error('RCL_LINUX_TARGET_BINARY_DRIFT');
     }
+    const binaryBinding = binding(binary), compilerBindingRecord = binding(nativeCompiler);
+    let nativeSourceRoot;
+    if (options.requireSourceBinding === true) {
+      const vm = nativeLinuxArtifactBinding(ROOT, 'binary'), compiler = nativeLinuxArtifactBinding(ROOT, 'compiler');
+      if (vm.sourceRoot !== compiler.sourceRoot || vm.binarySha256 !== binaryBinding.sha256 || compiler.binarySha256 !== compilerBindingRecord.sha256) {
+        throw new Error('RCL_LINUX_TARGET_SOURCE_BINDING_MISMATCH');
+      }
+      nativeSourceRoot = vm.sourceRoot;
+    }
     return {
       environment, binding: { execution: useWsl ? 'Linux WSL2 native C process' : 'Linux native C process', os: 'Linux', arch: 'x86_64', identity,
         distribution: run('cat', ['/etc/os-release']).stdout.trim(), compilerLocation: 'Linux target executing RCL compiler RBC',
-        binary: binding(binary), compilerBinary: binding(nativeCompiler), compilerArtifact: compilerBinding },
+        binary: binaryBinding, compilerBinary: compilerBindingRecord, compilerArtifact: compilerBinding,
+        ...(nativeSourceRoot ? { nativeSourceRoot } : {}) },
       compile(source, output) {
         const execution = run(toTarget(nativeCompiler), [toTarget(compilerArtifact), toTarget(source), toTarget(output)], { timeout: 60_000 });
         return { bytecode: fs.readFileSync(output), ms: execution.elapsedMs };
