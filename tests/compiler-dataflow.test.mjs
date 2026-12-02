@@ -49,6 +49,33 @@ test('actual compiler and VM workers transfer complete generations and linked pr
     const linked=await target.compileAndExecute(path.join(directory,'c1.rbc'),file,compileReality(text).programRoot);assert.deepEqual(linked.compiled.bytecode,compileRealityToBytecode(text));assert.equal(linked.executed.result.state.value,11);
     assert.equal(linked.compiled.stageTrace.sourceHash,sha(fs.readFileSync(file)));
     assert.equal(linked.executed.result.state.label,'中国😀');
+    const missingOutput = path.join(directory, 'uncreated', 'result.rbc');
+    await assert.rejects(target.compile(seed, file, missingOutput), error => {
+      assert.equal(error.code, 'ENOENT');
+      assert.equal(error.stageTrace.outputHash, sha(linked.compiled.bytecode));
+      assert.equal(error.stageTrace.nativeCompilerTrace.metrics.status, 'ok');
+      return true;
+    });
+    assert.equal(fs.existsSync(missingOutput), false);
+    const failedOutput = path.join(directory, 'c1.rbc');
+    const rename = fs.renameSync;
+    const failRename = t.mock.method(fs, 'renameSync', function (from, to) {
+      if (to === failedOutput) throw Object.assign(new Error('output replacement failed'), { code: 'EIO' });
+      return rename.call(this, from, to);
+    });
+    try {
+      await assert.rejects(target.compileAndExecute(seed, file, compileReality(text).programRoot, failedOutput), error => {
+        assert.equal(error.code, 'EIO');
+        assert.equal(error.stageTrace.outputHash, error.edge.artifactHash);
+        assert.equal(error.stageTrace.flowId, error.edge.flowId);
+        assert.equal(error.executionStageTrace.inputHash, error.edge.artifactHash);
+        assert.deepEqual(error.executionStageTrace.fromCompile, error.edge);
+        assert.equal(error.executionStageTrace.nativeExecutionTrace.status, 0);
+        return true;
+      });
+    } finally { failRename.mock.restore(); }
+    assert.deepEqual(fs.readFileSync(failedOutput), first.bytecode);
+    assert.ok(fs.readdirSync(directory).every(name => !name.startsWith('.rcl-output-')));
     const { stdout, stderr, stdoutHash, stderrHash } = linked.executed.stageTrace.nativeExecutionTrace;
     assert.equal(stdoutHash, sha(Buffer.from(stdout, 'utf8')));
     assert.equal(stderrHash, sha(Buffer.from(stderr, 'utf8')));

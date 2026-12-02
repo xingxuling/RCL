@@ -4,9 +4,19 @@ import {Worker} from 'node:worker_threads';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {publishBytecode} from './native-bytecode-output.mjs';
+import {bindFilePath} from './atomic-file-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
+
+function publishFlowOutput(destination, inputs, bytecode, evidence) {
+  try {
+    ensureNativeCompilerOutputIsSeparate(destination, inputs);
+    publishBytecode(destination, bytecode);
+  } catch (error) {
+    throw Object.assign(error, evidence);
+  }
+}
 
 /** Actual compiler and VM stage workers, linked artifacts, one bounded flow in flight. */
 export async function createCompilerDataflowTarget({host='windows'}={}){
@@ -72,24 +82,26 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
   }
   return{environment:'dataflow-runtime',binding,
     compile:(compilerFile,sourceFile,outputFile)=>flow(async id=>{
-      const inputs = [compilerFile, sourceFile];
-      if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-      const result = await compileStage(compilerFile, sourceFile, id);
-      if (outputFile) {
-        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-        publishBytecode(outputFile, result.bytecode);
+      const inputs = [compilerFile, sourceFile].map(bindFilePath);
+      const destination = bindFilePath(outputFile);
+      if (destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
+      const result = await compileStage(...inputs, id);
+      if (destination) {
+        publishFlowOutput(destination, inputs, result.bytecode, { stageTrace: result.stageTrace });
       }
       return result;
     }),
     execute:(file,sourceRoot)=>flow(id=>executeStage(fs.readFileSync(file),sourceRoot,id,null)),
     compileAndExecute:(compilerFile,sourceFile,sourceRoot,outputFile)=>flow(async id=>{
-      const inputs = [compilerFile, sourceFile];
-      if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-      const compiled=await compileStage(compilerFile,sourceFile,id),edge={flowId:id,threadId:compiler.threadId,id:compiled.stageTrace.id,artifactHash:sha(compiled.bytecode)};
+      const inputs = [compilerFile, sourceFile].map(bindFilePath);
+      const destination = bindFilePath(outputFile);
+      if (destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
+      const compiled=await compileStage(...inputs,id),edge={flowId:id,threadId:compiler.threadId,id:compiled.stageTrace.id,artifactHash:sha(compiled.bytecode)};
       const executed = await executeStage(compiled.bytecode, sourceRoot, id, edge);
-      if (outputFile) {
-        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-        publishBytecode(outputFile, compiled.bytecode);
+      if (destination) {
+        publishFlowOutput(destination, inputs, compiled.bytecode, {
+          stageTrace: compiled.stageTrace, executionStageTrace: executed.stageTrace, edge,
+        });
       }
       return { compiled, executed, edge };
     }),
