@@ -118,8 +118,13 @@ test('an incomplete tail requires explicit recovery and its bytes are retained s
     assert.ok(fs.readFileSync(journal).equals(Buffer.concat([bytes, tail])));
     session = await openDurableRealitySession(directory, { repairIncompleteTail: true, expectedJournalRoot: snapshot.journalRoot });
     assert.equal(session.snapshot().stateRoot, snapshot.stateRoot);
-    assert.equal(session.snapshot().recovery.discardedIncompleteBytes, tail.length);
-    assert.ok(fs.readFileSync(session.snapshot().recovery.backupPath).equals(tail));
+    const recovery = session.snapshot().recovery;
+    const originalRecovery = { ...recovery };
+    assert.equal(recovery.discardedIncompleteBytes, tail.length);
+    assert.ok(fs.readFileSync(recovery.backupPath).equals(tail));
+    recovery.discardedIncompleteBytes = 0;
+    recovery.backupPath = journal;
+    assert.deepEqual(session.snapshot().recovery, originalRecovery);
     assert.ok(fs.readFileSync(journal).equals(bytes));
   } finally { await session?.close(); fs.rmSync(directory, { recursive: true, force: true }); }
 });

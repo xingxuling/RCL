@@ -25,6 +25,7 @@ test('queued backup captures one committed prefix and restores exact roots and i
     assert.equal(manifest.revision, 1);
     assert.equal(live.snapshot().revision, 2);
     assert.equal(manifest.journalRoot, saved.receipt.root);
+    assert.equal(manifest.stateRoot, saved.receipt.afterStateRoot);
     assert.equal(manifest.nativeReplayVerified, false);
     assert.deepEqual(fs.readdirSync(backup).sort(), ['backup.json', 'journal.jsonl', 'session.rbc', 'source.rcl']);
     const verified = await verifyDurableRealitySessionBackup(backup, { expectedBackupRoot: manifest.backupRoot, expectedJournalRoot: manifest.journalRoot, verifyReference: true });

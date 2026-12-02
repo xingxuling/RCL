@@ -646,7 +646,8 @@ async function openDurableSession(directory, options, backupFiles) {
       nativeSnapshot.stateRoot = stateBeforeCommit.stateRoot;
     }
     return {
-      ...nativeSnapshot, revision, journalRoot: head.root, sessionId, directory: storage, recovery,
+      ...nativeSnapshot, revision, journalRoot: head.root, sessionId, directory: storage,
+      recovery: recovery ? { ...recovery } : null,
       ...(checkpoint ? {
         checkpointRoot: checkpoint.root, checkpointRevision: baseRevision,
         checkpointArchiveSegments: checkpoint.archives.length, checkpointRestored: restored !== null,
@@ -717,13 +718,12 @@ async function openDurableSession(directory, options, backupFiles) {
       catch (error) { return Promise.reject(error); }
       const operation = pending.then(() => {
         if (poisoned) throw sessionError('RCL_SESSION_DURABILITY_UNCERTAIN');
-        const captured = engine.snapshot();
         const { assets, files } = captureExport();
         const core = {
           format: checkpoint?.chained ? RCL_SESSION_CHECKPOINT_CHAIN_BACKUP_FORMAT
             : checkpoint ? RCL_SESSION_CHECKPOINT_BACKUP_FORMAT : candidate ? RCL_SESSION_BACKUP_V3_CANDIDATE_FORMAT : RCL_SESSION_BACKUP_FORMAT,
           sessionId, revision, programRoot: program.programRoot,
-          journalRoot: head.root, stateRoot: captured.stateRoot, stateRootAlgorithm: captured.stateRootAlgorithm,
+          journalRoot: head.root, stateRoot: committedStateRoot(), stateRootAlgorithm: algorithm,
           files,
           ...(checkpoint ? { checkpointRoot: checkpoint.root, checkpointRevision: baseRevision } : {}),
           ...(checkpoint?.chained ? { checkpointArchiveSegments: checkpoint.archives.length } : {}),
