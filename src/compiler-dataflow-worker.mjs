@@ -4,15 +4,30 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {parentPort,threadId,workerData} from 'node:worker_threads';
 import {createHash} from 'node:crypto';
+import {createLinuxResidentCompiler} from './linux-resident-compiler.mjs';
+import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {createResidentSequenceCompiler} from './resident-sequence-compiler.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
-const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex'),{role,session}=workerData;
+const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex'),{role,session,host='windows'}=workerData;
 if(!['compile','execute'].includes(role)||!/^[0-9a-f-]{36}$/u.test(session))throw new Error('RCLC_FLOW_WORKER_SCOPE');
-const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-compiler-flow-')),vm=path.join(ROOT,'native/rclvm.exe');let compiler,busy=false,sequence=0;
+const relativeVm=host==='linux'?'native/linux/rclvm':'native/rclvm.exe';
+const vm=path.join(ROOT,relativeVm);
+let vmBinding=null;
+if(role==='execute'){
+  vmBinding={path:relativeVm,sha256:sha(fs.readFileSync(vm)),bytes:fs.statSync(vm).size};
+  if(host==='linux'){
+    const proof=nativeLinuxArtifactBinding(ROOT,'binary');
+    if(vmBinding.sha256!==proof.binarySha256)throw new Error('RCLC_FLOW_VM_BINARY_BINDING');
+    vmBinding.sourceRoot=proof.sourceRoot;
+  }
+}
+const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-compiler-flow-'));let compiler,busy=false,sequence=0;
 function cleanup(){if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-compiler-flow-'))throw new Error('RCLC_FLOW_CLEANUP_SCOPE');fs.rmSync(directory,{recursive:true,force:true});}
-try{if(role==='compile')compiler=await createResidentSequenceCompiler();}catch(error){cleanup();throw error;}
+try{
+  if(role==='compile')compiler=await (host==='linux'?createLinuxResidentCompiler():createResidentSequenceCompiler());
+}catch(error){cleanup();throw error;}
 const binding={role,session,threadId,hostPid:process.pid,compiler:compiler?.binding??null,
-  vm:role==='execute'?{path:'native/rclvm.exe',sha256:sha(fs.readFileSync(vm)),bytes:fs.statSync(vm).size}:null};
+  vm:vmBinding};
 parentPort.postMessage({ready:true,binding});
 parentPort.on('message',async message=>{
   const trace={role,session,threadId,hostPid:process.pid,id:message.id,flowId:message.flowId,sequence:++sequence,operation:message.operation,

@@ -3,14 +3,17 @@ import path from 'node:path';
 import {Worker} from 'node:worker_threads';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
+import {publishBytecode} from './native-bytecode-output.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 
 /** Actual compiler and VM stage workers, linked artifacts, one bounded flow in flight. */
-export async function createCompilerDataflowTarget(){
-  if(process.platform!=='win32')throw new Error('RCLC_FLOW_WINDOWS_REQUIRED');
+export async function createCompilerDataflowTarget({host='windows'}={}){
+  if(host!=='windows'&&host!=='linux')throw new Error('RCLC_FLOW_HOST_UNSUPPORTED');
+  if(host==='windows'&&process.platform!=='win32')throw new Error('RCLC_FLOW_WINDOWS_REQUIRED');
+  if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw new Error('RCLC_FLOW_LINUX_X64_REQUIRED');
   const session=randomUUID(),peers=[],workerFile='src/compiler-dataflow-worker.mjs';let busy=false,closed=false,active,disposed;
   function create(role){
-    const worker=new Worker(new URL('./compiler-dataflow-worker.mjs',import.meta.url),{workerData:{role,session},execArgv:[]});let pending,sequence=0,readyResolve,readyReject,ended=false;
+    const worker=new Worker(new URL('./compiler-dataflow-worker.mjs',import.meta.url),{workerData:{role,session,host},execArgv:[]});let pending,sequence=0,readyResolve,readyReject,ended=false;
     const ready=new Promise((resolve,reject)=>{readyResolve=resolve;readyReject=reject;});
     const exit=new Promise(resolve=>worker.once('exit',code=>{ended=true;readyReject(new Error('RCLC_FLOW_STARTUP_EXIT:'+code));if(pending){clearTimeout(pending.timer);pending.reject(new Error('RCLC_FLOW_WORKER_EXIT:'+code));pending=undefined;}resolve({role,threadId:peer.threadId,code});}));
     const peer={role,threadId:worker.threadId,worker,ready,exit};peers.push(peer);
@@ -27,9 +30,18 @@ export async function createCompilerDataflowTarget(){
       const id=++sequence,promise=new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending=undefined;reject(new Error('RCLC_FLOW_STAGE_TIMEOUT'));worker.terminate();},300000);pending={id,flowId,operation,resolve,reject,timer};});worker.postMessage({id,flowId,operation,...body});return promise;
     };return peer;
   }
-  const compiler=create('compile'),execution=create('execute');
-  try{await Promise.all([compiler.ready,execution.ready]);}catch(error){await Promise.all(peers.map(p=>p.worker.terminate()));throw error;}
-  if(compiler.threadId===execution.threadId)throw new Error('RCLC_FLOW_DISTINCT_WORKERS_REQUIRED');
+  let compiler,execution;
+  try{
+    compiler=create('compile');execution=create('execute');
+    await Promise.all([compiler.ready,execution.ready]);
+    if(compiler.threadId===execution.threadId)throw new Error('RCLC_FLOW_DISTINCT_WORKERS_REQUIRED');
+  }catch(error){
+    await Promise.allSettled(peers.map(async peer=>{
+      try{await peer.ready;await peer.request('shutdown',{},randomUUID());await peer.exit;}
+      catch{await peer.worker.terminate();}
+    }));
+    throw error;
+  }
   const binding={owner:'RCL_COMPLETE_COMPILER_DATAFLOW',environment:'dataflow-runtime',session,hostPid:process.pid,maxInFlight:1,
     stages:[compiler.binding,execution.binding],worker:{path:workerFile,sha256:sha(fs.readFileSync(path.join(ROOT,workerFile)))},
     hostRuntime:{path:process.execPath,sha256:sha(fs.readFileSync(process.execPath)),version:process.version},referenceCompilationUsed:false,referenceExecutionUsed:false,externalStreamClaimed:false,multiHostClaimed:false,securitySandboxClaimed:false};
@@ -38,9 +50,14 @@ export async function createCompilerDataflowTarget(){
     active=(async()=>{try{return await operation(randomUUID());}finally{busy=false;}})();return active;
   }
   async function compileStage(compilerFile,sourceFile,flowId,sourceHashOverride){
-    const started=performance.now(),bytes=fs.readFileSync(compilerFile),source=fs.readFileSync(sourceFile,'utf8');
-    const reply=await compiler.request('compile',{bytes,inputHash:sha(bytes),source,sourceHash:sourceHashOverride??sha(source)},flowId),bytecode=Buffer.from(reply.bytecode),trace=reply.trace;
-    if(trace.inputHash!==sha(bytes)||trace.sourceHash!==sha(source)||trace.outputHash!==sha(bytecode)||trace.nativeCompilerTrace.compilerHash!==sha(bytes)||trace.nativeCompilerTrace.sourceHash!==sha(source)||trace.nativeCompilerTrace.artifactHash!==sha(bytecode))throw new Error('RCLC_FLOW_COMPILE_BINDING');
+    const started=performance.now(),bytes=fs.readFileSync(compilerFile),sourceBytes=fs.readFileSync(sourceFile);
+    const source=sourceBytes.toString('utf8'),sourceHash=sha(sourceBytes),compilerHash=sha(bytes);
+    if(!Buffer.from(source,'utf8').equals(sourceBytes))throw new Error('RCLC_FLOW_SOURCE_UTF8');
+    const reply=await compiler.request('compile',{bytes,inputHash:compilerHash,source,sourceHash:sourceHashOverride??sourceHash},flowId);
+    const bytecode=Buffer.from(reply.bytecode),trace=reply.trace,native=trace.nativeCompilerTrace;
+    if(trace.inputHash!==compilerHash||trace.sourceHash!==sourceHash||trace.outputHash!==sha(bytecode)
+      ||native.compilerHash!==compilerHash||native.sourceHash!==sourceHash||native.artifactHash!==trace.outputHash
+      ||native.nativePid!==compiler.binding.compiler.pid)throw new Error('RCLC_FLOW_COMPILE_BINDING');
     return{bytecode,stageTrace:trace,ms:performance.now()-started};
   }
   async function executeStage(bytes,sourceRoot,flowId,fromCompile){
@@ -48,11 +65,11 @@ export async function createCompilerDataflowTarget(){
     if(reply.trace.inputHash!==sha(bytes)||reply.result.sourceRoot!==sourceRoot)throw new Error('RCLC_FLOW_EXECUTE_BINDING');return{result:reply.result,stageTrace:reply.trace,ms:performance.now()-started};
   }
   return{environment:'dataflow-runtime',binding,
-    compile:(compilerFile,sourceFile,outputFile)=>flow(async id=>{const result=await compileStage(compilerFile,sourceFile,id);if(outputFile)fs.writeFileSync(outputFile,result.bytecode);return result;}),
+    compile:(compilerFile,sourceFile,outputFile)=>flow(async id=>{const result=await compileStage(compilerFile,sourceFile,id);if(outputFile)publishBytecode(outputFile,result.bytecode);return result;}),
     execute:(file,sourceRoot)=>flow(id=>executeStage(fs.readFileSync(file),sourceRoot,id,null)),
     compileAndExecute:(compilerFile,sourceFile,sourceRoot,outputFile)=>flow(async id=>{
       const compiled=await compileStage(compilerFile,sourceFile,id),edge={flowId:id,threadId:compiler.threadId,id:compiled.stageTrace.id,artifactHash:sha(compiled.bytecode)};
-      const executed=await executeStage(compiled.bytecode,sourceRoot,id,edge);if(outputFile)fs.writeFileSync(outputFile,compiled.bytecode);return{compiled,executed,edge};
+      const executed=await executeStage(compiled.bytecode,sourceRoot,id,edge);if(outputFile)publishBytecode(outputFile,compiled.bytecode);return{compiled,executed,edge};
     }),
     verifyInputRejection:(compilerFile,sourceFile)=>flow(async id=>{try{await compileStage(compilerFile,sourceFile,id,'0'.repeat(64));}catch(error){if(error.message==='RCLC_FLOW_SOURCE_BINDING'&&error.stageTrace?.nativeCalled===false)return{status:'PASS',stageTrace:error.stageTrace};throw error;}throw new Error('RCLC_FLOW_INPUT_NOT_REJECTED');}),
     async dispose(){
