@@ -11,6 +11,7 @@ import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
 import {runBoundNativeProcess} from './native-vm-process.mjs';
+import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),GATE='examples/runtime-hosts/scientific-gate.rcl',KERNEL='examples/scientific/statistics.rcl',WORKER='native/scientific-runtime/oracle.py';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex'),cache=new Map();
 const fail=code=>Object.assign(new Error(JSON.stringify({code})),{code});
@@ -109,9 +110,11 @@ export async function createPortableScientificTarget(options={}){
       daemonRoot:initial.native.daemonRoot,daemonSourceRoot:initial.native.sourceRoot,processId:initial.native.processId}};
   const target={environment:'scientific-runtime',binding,
     async compile(file,out){ready();const result=native.compile(file,out);return{...result,scientificCompileTrace:{owner:compileOwner,sourceHash:sha(fs.readFileSync(file)),artifactHash:sha(result.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
-    async execute(file,sourceRoot,options={}){ready();const started=performance.now(),nonce=randomUUID(),ledgerStart=ledger.length,artifactHash=sha(fs.readFileSync(file));let admitted=false,execution,analysis,entry;
+    async execute(file,sourceRoot,options={}){ready();const started=performance.now(),nonce=randomUUID(),ledgerStart=ledger.length,bytes=fs.readFileSync(file),artifactHash=sha(bytes);let admitted=false,execution,analysis,entry;
       busy = true;
-      try{execution=runNative(file,sourceRoot);const samples=numericMeasurements(execution.result.state);entry=await invoke({rule:'prepare',inputs:{'event.source_root':sourceRoot,'event.sample_count':samples.length}});
+      try{
+        execution = await withCompilerRequestFiles(directory, [[artifactHash + '.rbc', bytes]], artifact => runNative(artifact, sourceRoot));
+        const samples=numericMeasurements(execution.result.state);entry=await invoke({rule:'prepare',inputs:{'event.source_root':sourceRoot,'event.sample_count':samples.length}});
         if(entry.status!=='realized')throw fail('RCL_SCIENCE_NOT_PREPARED');admitted=true;analysis=await analyse(samples,options.analysisSource??kernel);
         const completion=await invoke({rule:'publish',inputs:{'event.source_root':sourceRoot,'event.analysis_root':analysis.result.stateRoot,'event.sample_count':samples.length,'event.error':analysis.maxError}});
         if(completion.status!=='realized')throw fail('RCL_SCIENCE_NOT_PUBLISHED');

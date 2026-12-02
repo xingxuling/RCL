@@ -55,4 +55,40 @@ for (const [name, createTarget, encodingError] of targets) {
       finally { fs.rmSync(directory, { recursive: true, force: true }); }
     }
   });
+
+  test(`${name} executes the submitted artifact if its public path changes during dispatch`, { skip: !enabled }, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-app-receipt-'));
+    const source = 'reality InputSnapshot { facet value : Number = 49 }';
+    const root = compileReality(source).programRoot;
+    const artifact = path.join(directory, 'program.rbc');
+    const original = compileRealityToBytecode(source);
+    const changed = compileRealityToBytecode(source.replace('49', '9'));
+    let target;
+    let dispatched;
+    try {
+      fs.writeFileSync(artifact, original);
+      target = await createTarget({ host: linux ? 'linux' : 'windows' });
+      const spawn = childProcess.spawnSync;
+      t.mock.method(childProcess, 'spawnSync', function (command, args, options) {
+        if (!dispatched && /^rclvm(?:\.exe)?$/iu.test(path.basename(command)) && args.length === 1) {
+          dispatched = args[0];
+          assert.deepEqual(fs.readFileSync(dispatched), original);
+          fs.writeFileSync(artifact, changed);
+        }
+        return spawn.call(this, command, args, options);
+      });
+      syncBuiltinESMExports();
+
+      assert.equal((await target.execute(artifact, root)).result.state.value, 49);
+      assert.ok(dispatched);
+      assert.notEqual(dispatched, artifact);
+      assert.equal(fs.existsSync(path.dirname(dispatched)), false);
+      assert.deepEqual(fs.readFileSync(artifact), changed);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      try { await target?.dispose(); }
+      finally { fs.rmSync(directory, { recursive: true, force: true }); }
+    }
+  });
 }
