@@ -482,6 +482,7 @@ async function openDurableSession(directory, options, backupFiles) {
   const journalHash = createHash('sha256');
   let engine, journal, head, genesisRoot, initialStateRoot, revision = 0, sessionId, recovery = null, closing = false, poisoned = false;
   let legacyGenesis = false, baseRevision = 0;
+  let stateBeforeCommit;
   let pending = Promise.resolve();
   function recordCommit(requestId, record) {
     requests.set(requestId, records.length);
@@ -638,8 +639,14 @@ async function openDurableSession(directory, options, backupFiles) {
 
   const snapshot = () => {
     if (poisoned || closing) throw sessionError('RCL_SESSION_CLOSED_OR_DURABILITY_UNCERTAIN');
+    const nativeSnapshot = engine.snapshot();
+    // The native STEP response can advance state before the journal append completes.
+    if (stateBeforeCommit) {
+      nativeSnapshot.state = structuredClone(stateBeforeCommit.state);
+      nativeSnapshot.stateRoot = stateBeforeCommit.stateRoot;
+    }
     return {
-      ...engine.snapshot(), revision, journalRoot: head.root, sessionId, directory: storage, recovery,
+      ...nativeSnapshot, revision, journalRoot: head.root, sessionId, directory: storage, recovery,
       ...(checkpoint ? {
         checkpointRoot: checkpoint.root, checkpointRevision: baseRevision,
         checkpointArchiveSegments: checkpoint.archives.length, checkpointRestored: restored !== null,
@@ -822,7 +829,8 @@ async function openDurableSession(directory, options, backupFiles) {
         }
         if (expectedRevision !== revision) throw sessionError('RCL_SESSION_REVISION_CONFLICT');
         if (revision - baseRevision >= MAX_COMMANDS) throw sessionError('RCL_SESSION_JOURNAL_LIMIT');
-        const beforeStateRoot = engine.snapshot().stateRoot;
+        stateBeforeCommit = engine.snapshot();
+        const beforeStateRoot = stateBeforeCommit.stateRoot;
         let result, record, uncertain = false;
         try {
           try { result = await engine.invoke(command); }
@@ -850,7 +858,7 @@ async function openDurableSession(directory, options, backupFiles) {
           // writer; reopening verifies/replays the durable prefix before a retry.
           poisoned = true; await engine.close();
           throw sessionError('RCL_SESSION_DURABILITY_UNCERTAIN', error.message, { cause: error.code });
-        }
+        } finally { stateBeforeCommit = undefined; }
       });
       pending = operation.catch(() => {});
       return operation;

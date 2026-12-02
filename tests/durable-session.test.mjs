@@ -1,6 +1,7 @@
 import test from 'node:test';
 import { resultIdentityForRecord } from './fixtures/durable-history-identities.mjs';
 import assert from 'node:assert/strict';
+import { createHook } from 'node:async_hooks';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,6 +36,35 @@ test('restart replays native transactions and an acknowledged request retries wi
     await assert.rejects(session.invoke({ ...first, requestId: 'new' }), error => error.code === 'RCL_SESSION_REVISION_CONFLICT');
     await session.close(); session = null;
     assert.equal((await verifyDurableRealitySession(directory, { verifyReference: true })).status, 'PASS');
+  } finally { await session?.close(); fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('snapshot holds the committed state while the native result is being journaled', async () => {
+  const directory = temp(); let session;
+  try {
+    session = await openDurableRealitySession(directory, { source, verifyReference: true });
+    const genesis = session.snapshot();
+    let inconsistent;
+    const observer = createHook({
+      before() {
+        if (inconsistent) return;
+        const { revision, journalRoot, stateRoot, state } = session.snapshot();
+        if (revision === 0 && (journalRoot !== genesis.journalRoot || stateRoot !== genesis.stateRoot
+            || state['counter.value'] !== genesis.state['counter.value'])) {
+          inconsistent = { revision, journalRoot, stateRoot, counter: state['counter.value'] };
+        }
+      },
+    });
+    observer.enable();
+    let saved;
+    try { saved = await session.invoke(first); }
+    finally { observer.disable(); }
+    assert.equal(inconsistent, undefined);
+    const committed = session.snapshot();
+    assert.equal(committed.revision, 1);
+    assert.equal(committed.journalRoot, saved.receipt.root);
+    assert.equal(committed.stateRoot, saved.receipt.afterStateRoot);
+    assert.deepEqual(committed.state, saved.result.state);
   } finally { await session?.close(); fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
