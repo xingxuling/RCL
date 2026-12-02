@@ -267,6 +267,42 @@ test('P4.3 DAP Bridge exposes trace-backed initialize, breakpoints, stack, scope
   assert.ok(bridge.bridgeRoot);
 });
 
+test('DAP verifies trace-bound breakpoints and preserves the distinction between binding and hits', () => {
+  const source = 'reality Breakpoints {\n facet answer : Number = 42\n}';
+  const sourceFile = path.join(PACKAGE_ROOT, 'Breakpoints.rcl');
+  const debugConfig = { breakpoints: [
+    { id: 'present', kind: 'facet', facet: 'answer' },
+    { id: 'absent', kind: 'facet', facet: 'not.present' },
+    { id: 'disabled', kind: 'facet', facet: 'answer', enabled: false },
+    { id: 'conditional', kind: 'facet', facet: 'answer', condition: { op: 'event-kind-equals', eventKind: 'never-occurs' } },
+    { id: 'semantic-alias', kind: 'semantic', semanticNodeId: 'facet:answer' },
+    { id: 'location-alias', kind: 'location', file: sourceFile, line: 2 },
+    { id: 'invalid-location', kind: 'source-location', location: { file: sourceFile, line: 99 } },
+  ] };
+  const built = runDebugSession({ source, sourceFile, typeModuleSources: {}, debugConfig });
+  assert.equal(built.ok, true);
+  const session = JSON.parse(JSON.stringify(built.session));
+  const hits = new Set(session.frames.flatMap(frame => frame.breakHits.map(hit => hit.id)));
+  const bridge = buildDapBridge(session);
+  const rows = Object.fromEntries(bridge.breakpoints.map(row => [row.data.rclBreakpointId, row]));
+  for (const id of ['present', 'conditional', 'semantic-alias', 'location-alias']) {
+    assert.equal(rows[id].verified, true, id);
+    assert.equal(rows[id].line, 2, id);
+    assert.equal(rows[id].source.path, sourceFile, id);
+  }
+  assert.ok(hits.has('present'));
+  assert.ok(!hits.has('conditional'));
+  assert.notEqual(rows.present.message, rows.conditional.message);
+  for (const id of ['absent', 'disabled', 'invalid-location']) {
+    assert.equal(rows[id].verified, false, id);
+    assert.equal(rows[id].source, null, id);
+  }
+  assert.equal(rows.absent.line, undefined);
+  assert.equal(rows.disabled.line, undefined);
+  assert.equal(rows['invalid-location'].line, 99);
+  assert.deepEqual(bridge.messages.find(message => message.command === 'setBreakpoints').body.breakpoints, bridge.breakpoints);
+});
+
 test('P4.3 IDE Bridge links LSP, DAP, profiler, replay and debug UI roots', () => {
   const result = buildIdeBridge({ source: DEFAULT_DEBUG_REPLAY_SOURCE, typeModuleSources: DEFAULT_DEBUG_REPLAY_TYPE_MODULES, debugConfig: DEBUG_CONFIG }, { debugConfig: DEBUG_CONFIG });
   assert.equal(result.ok, true);

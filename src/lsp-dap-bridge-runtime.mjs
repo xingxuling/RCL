@@ -13,6 +13,7 @@ import {
   buildSourceMapRuntime,
 } from './debug-replay-runtime.mjs';
 import {
+  matchBreakpointShape,
   runDebugSession,
 } from './debug-session-runtime.mjs';
 import {
@@ -678,20 +679,27 @@ function variableRowsFromSession(session) {
 function breakpointRowsFromSession(session) {
   const configured = session?.config?.breakpoints ?? [];
   const hits = new Map();
-  for (const frame of session?.frames ?? []) {
+  for (const frame of session.frames) {
     for (const hit of frame.breakHits ?? []) hits.set(hit.id ?? hit.breakpointId ?? JSON.stringify(hit), hit);
   }
   return configured.map((bp, index) => {
-    const hit = hits.get(bp.id) ?? null;
-    const line = Number(bp.location?.line ?? hit?.source?.line ?? 1);
-    const column = Number(bp.location?.column ?? hit?.source?.column ?? 1);
+    const enabled = bp.enabled === undefined || Boolean(bp.enabled);
+    const hit = enabled ? hits.get(bp.id) : undefined;
+    const binding = enabled ? hit ?? session.frames.find(frame => matchBreakpointShape(bp, frame)) : undefined;
+    let message = 'breakpoint disabled in serialized debug session';
+    if (hit) message = 'breakpoint hit in serialized debug session';
+    else if (binding) message = 'breakpoint resolved in serialized debug session';
+    else if (enabled) message = 'breakpoint location unavailable in serialized debug session';
+    const requested = bp.location ?? bp;
+    const line = binding?.source?.line ?? requested.line;
+    const column = binding?.source?.column ?? requested.column;
     return {
       id: index + 1,
-      verified: Boolean(hit) || ['event-kind', 'facet', 'semantic-node', 'rbc-instruction', 'source-location'].includes(bp.kind),
-      message: hit ? 'breakpoint hit in serialized debug session' : 'breakpoint accepted by trace-backed bridge',
-      source: hit?.source ? dapSourceFromFrame({ source: hit.source }) : null,
-      line,
-      column,
+      verified: Boolean(binding),
+      message,
+      source: binding?.source ? dapSourceFromFrame(binding) : null,
+      ...(line == null ? {} : { line: Number(line) }),
+      ...(column == null ? {} : { column: Number(column) }),
       data: {
         rclBreakpointId: bp.id ?? null,
         kind: bp.kind,

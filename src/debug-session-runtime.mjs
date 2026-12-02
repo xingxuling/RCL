@@ -116,13 +116,12 @@ export function normalizeDebugConfig(config = {}) {
   };
 }
 
-function matchBreakpointShape(breakpoint, event) {
-  if (!breakpoint.enabled) return false;
+export function matchBreakpointShape(breakpoint, event) {
   if (breakpoint.kind === 'facet') return event.facet === breakpoint.facet;
   if (breakpoint.kind === 'semantic-node' || breakpoint.kind === 'semantic') return event.semanticNodeId === breakpoint.semanticNodeId;
   if (breakpoint.kind === 'source-location' || breakpoint.kind === 'location') return locationEquals(event.source, breakpoint.location ?? breakpoint);
   if (breakpoint.kind === 'rbc-instruction') return Number(event.rbc?.instructionIndex) === Number(breakpoint.instructionIndex);
-  if (breakpoint.kind === 'event-kind') return event.kind === breakpoint.eventKind;
+  if (breakpoint.kind === 'event-kind') return (event.kind ?? event.eventKind) === breakpoint.eventKind;
   return false;
 }
 
@@ -137,7 +136,7 @@ function evaluateBreakpointCondition(condition, event, variableIndex) {
 
 function breakpointHitsForEvent(breakpoints, event, variableIndex) {
   return breakpoints
-    .filter(breakpoint => matchBreakpointShape(breakpoint, event))
+    .filter(breakpoint => breakpoint.enabled && matchBreakpointShape(breakpoint, event))
     .filter(breakpoint => evaluateBreakpointCondition(breakpoint.condition, event, variableIndex))
     .map(breakpoint => ({
       id: breakpoint.id,
