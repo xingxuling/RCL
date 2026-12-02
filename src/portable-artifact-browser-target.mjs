@@ -8,7 +8,10 @@ import {createHash,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {performance} from 'node:perf_hooks';
+import {publishBytecode} from './native-bytecode-output.mjs';
+import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
+import {readUtf8File} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const relative=file=>path.relative(ROOT,file).replaceAll('\\','/');
 const describe=file=>({path:relative(file),sha256:sha(fs.readFileSync(file))});
@@ -61,7 +64,9 @@ export async function createArtifactBrowserTarget(options={}){
         runtimeOwner:'RCL_C_VM_BROWSER_WEBASSEMBLY',nodeWasiExecutionUsed:false,hostedDeploymentClaimed:false,securitySandboxClaimed:false},
       async compile(source,output){
         if(disposed)throw new Error('RCL_BROWSER_TARGET_CLOSED');if(busy)throw new Error('RCL_BROWSER_BACKPRESSURE');
-        const started=performance.now(),text=fs.readFileSync(source,'utf8'),sourceHash=sha(text),bytes=fs.readFileSync(compilerArtifact),nonce=randomUUID();
+        const inputs = [source, compilerArtifact, compilerWasm, wasm];
+        ensureNativeCompilerOutputIsSeparate(output, inputs);
+        const started=performance.now(),text=readUtf8File(source),sourceHash=sha(text),bytes=fs.readFileSync(compilerArtifact),nonce=randomUUID();
         busy=true;
         try{
           const observed=await page.evaluate(input=>window.rclBrowserRuntime.compile(input),{source:text,sourceHash,compilerBytes:Array.from(bytes),compilerArtifactHash:sha(bytes),nonce});
@@ -69,7 +74,8 @@ export async function createArtifactBrowserTarget(options={}){
           if(observed.exitCode!==0||!observed.bytecode){const error=new Error(observed.stdout+'\n'+observed.stderr);error.code='RCL_BROWSER_COMPILE_REJECTED';throw error;}
           const bytecode=Buffer.from(observed.bytecode);if(sha(bytecode)!==observed.artifactHash)throw new Error('RCL_BROWSER_COMPILER_OUTPUT_BINDING');
           const compilerMetrics=JSON.parse(observed.stdout);if(compilerMetrics.status!=='ok'||compilerMetrics.bytes!==bytecode.length||!(compilerMetrics.executedInstructions>0))throw new Error('RCL_BROWSER_COMPILER_METRICS');
-          fs.writeFileSync(output,bytecode);return{bytecode,ms:performance.now()-started,browserCompileTrace:{...observed,bytecode:undefined,stdout:undefined,stderr:undefined,browserPid,compilerMetrics}};
+          ensureNativeCompilerOutputIsSeparate(output, inputs);
+          publishBytecode(output,bytecode);return{bytecode,ms:performance.now()-started,browserCompileTrace:{...observed,bytecode:undefined,stdout:undefined,stderr:undefined,browserPid,compilerMetrics}};
         }finally{busy=false;}
       },
       async execute(file,sourceRoot){

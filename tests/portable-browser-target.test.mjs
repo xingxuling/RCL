@@ -11,6 +11,12 @@ test('actual browser compiles and runs RCL, resets its page and preserves native
   try{
     target=await createPortableBrowserTarget();const source='reality BrowserControl {\n facet value : Number = 7 * 7\n}\n';
     const file=path.join(directory,'program.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,source);
+    await assert.rejects(target.compile(file, file), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    assert.equal(fs.readFileSync(file, 'utf8'), source);
+    fs.appendFileSync(file, Buffer.from([0x23, 0x20, 0x80, 0x0a]));
+    await assert.rejects(target.compile(file, artifact), { code: 'RCL_SOURCE_UTF8_INVALID' });
+    assert.equal(fs.existsSync(artifact), false);
+    fs.writeFileSync(file,source);
     const compiled=await target.compile(file,artifact);assert.ok(compiled.bytecode.equals(compileRealityToBytecode(source)));
     assert.equal(compiled.browserCompileTrace.executionOwner,'RCL_COMPILER_RBC_BROWSER_WEBASSEMBLY');assert.equal(compiled.browserCompileTrace.wasiCalls.path_rename,1);
     const root=compileReality(source).programRoot,result=await target.execute(artifact,root);assert.equal(result.result.state.value,49);
