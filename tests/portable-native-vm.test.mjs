@@ -59,6 +59,75 @@ test('portable Linux compiler replaces an artifact only after successful compila
   } finally { target.dispose(); fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('Android compiler preserves local bytecode across failed or damaged ADB transfers', { skip: process.platform !== 'linux' || process.arch !== 'x64' }, (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-android-pull-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const remote = path.join(directory, 'device');
+  const adb = path.join(directory, 'fixture-adb');
+  const mode = path.join(directory, 'transfer-mode');
+  const sourcePath = path.join(directory, 'source.rcl');
+  const outputPath = path.join(directory, 'output.rbc');
+  const source = 'reality Transfer { facet value : Number = 19 }';
+  const previous = compileRealityToBytecode('reality Previous { facet value : Number = 18 }');
+  fs.mkdirSync(remote);
+  fs.writeFileSync(sourcePath, source);
+  fs.writeFileSync(outputPath, previous);
+  fs.chmodSync(outputPath, 0o640);
+  fs.writeFileSync(adb, `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { spawnSync } = require('node:child_process');
+const remotePath = file => path.join(${JSON.stringify(remote)}, file.slice('/data/local/tmp/'.length));
+const [flag, serial, command, ...args] = process.argv.slice(2);
+if (flag !== '-s' || serial !== 'fixture-device') process.exit(3);
+if (command === 'get-state') console.log('device');
+else if (command === 'push') fs.copyFileSync(args[0], remotePath(args[1]));
+else if (command === 'pull') {
+  const bytes = fs.readFileSync(remotePath(args[0]));
+  const mode = fs.readFileSync(${JSON.stringify(mode)}, 'utf8');
+  if (mode === 'short' || mode === 'interrupted') fs.writeFileSync(args[1], bytes.subarray(0, 4));
+  else if (mode === 'altered') { bytes[bytes.length - 1] ^= 1; fs.writeFileSync(args[1], bytes); }
+  else fs.writeFileSync(args[1], bytes);
+  if (mode === 'interrupted') process.exitCode = 1;
+} else if (command === 'shell') {
+  const [subcommand, ...operands] = args;
+  if (subcommand === 'getprop') console.log(({ 'ro.product.cpu.abi': 'x86_64', 'ro.build.version.sdk': '35', 'ro.kernel.qemu': '1' })[operands[0]]);
+  else if (subcommand === 'uname') console.log('x86_64');
+  else if (subcommand === 'mkdir') fs.mkdirSync(remotePath(operands[0]));
+  else if (subcommand === 'rmdir') fs.rmdirSync(remotePath(operands[0]));
+  else if (subcommand === 'rm') for (const file of operands.slice(1)) fs.rmSync(remotePath(file), { force: true });
+  else if (subcommand === 'chmod') for (const file of operands.slice(1)) fs.chmodSync(remotePath(file), 0o755);
+  else if (subcommand === 'sha256sum') console.log(createHash('sha256').update(fs.readFileSync(remotePath(operands[0]))).digest('hex') + '  ' + operands[0]);
+  else if (subcommand.endsWith('/rclc')) {
+    const child = spawnSync(remotePath(subcommand), operands.map(remotePath), { encoding: 'utf8' });
+    const metadata = JSON.parse(child.stdout);
+    console.log(JSON.stringify({ ...metadata, output: operands[2] }));
+    process.exitCode = child.status;
+  } else process.exitCode = 3;
+} else process.exitCode = 3;
+`, { mode: 0o700 });
+  const target = createPortableNativeTarget('android', { adbPath: adb, serial: 'fixture-device' });
+  try {
+    for (const failure of ['interrupted', 'short', 'altered']) {
+      fs.writeFileSync(mode, failure);
+      assert.throws(() => target.compile(sourcePath, outputPath), /RCL_(PORTABLE_TARGET_COMMAND_FAILED|ANDROID_ARTIFACT_TRANSFER_MISMATCH)/u);
+      assert.deepEqual(fs.readFileSync(outputPath), previous, failure);
+      assert.equal(fs.statSync(outputPath).mode & 0o777, 0o640);
+    }
+    fs.writeFileSync(mode, 'complete');
+    assert.throws(() => target.compile(sourcePath, sourcePath), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    assert.equal(fs.readFileSync(sourcePath, 'utf8'), source);
+    const result = target.compile(sourcePath, outputPath);
+    assert.deepEqual(result.bytecode, compileRealityToBytecode(source));
+    assert.deepEqual(fs.readFileSync(outputPath), result.bytecode);
+    assert.equal(fs.statSync(outputPath).mode & 0o777, 0o640);
+    const [workspace] = fs.readdirSync(remote);
+    assert.deepEqual(fs.readdirSync(path.join(remote, workspace)).sort(), ['compiler.rbc', 'rclc', 'rclvm']);
+  } finally { target.dispose(); }
+  assert.deepEqual(fs.readdirSync(remote), []);
+});
+
 for (const [name, call] of [
   ['game', 'createPortableGameTarget()'],
   ['realtime', 'createPortableRealtimeTarget()'],

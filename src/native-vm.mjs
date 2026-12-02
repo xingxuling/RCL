@@ -175,7 +175,7 @@ export function runRealityNative(sourceOrProgram, options = {}) {
   return runNativeBytecode(bytecode, options);
 }
 
-function validateNativeCompilerArtifact(bytecode) {
+export function validateNativeCompilerArtifact(bytecode) {
   const { version, instructions } = decodeBytecode(bytecode);
   if (version.major !== RCL_BYTECODE_VERSION.major || version.minor < RCL_BYTECODE_VERSION.minor
     || version.minor > RCL_BYTECODE_SESSION_FEATURE_VERSION.minor) {

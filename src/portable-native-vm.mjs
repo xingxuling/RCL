@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { publishBytecode } from './native-bytecode-output.mjs';
 import { nativeLinuxArtifactBinding } from './native-linux-build-contract.mjs';
-import { ensureNativeCompilerOutputIsSeparate } from './native-vm.mjs';
+import { ensureNativeCompilerOutputIsSeparate, validateNativeCompilerArtifact } from './native-vm.mjs';
 import { compileSourceFileSelfHosted } from './selfhost-compiler.mjs';
 import { verifyNativeSemanticStateRoot } from './semantic-state-root.mjs';
 
@@ -152,6 +152,12 @@ export function createPortableNativeTarget(environment, options = {}) {
       if (!/^[A-Za-z0-9_.-]+$/u.test(name)) throw new Error('RCL_ANDROID_TRANSFER_NAME_INVALID');
       const file = root + '/' + name; owned.add(file); return file;
     };
+    const removeFiles = files => {
+      try {
+        run(['shell', 'rm', '-f', ...files]);
+        for (const file of files) owned.delete(file);
+      } catch {}
+    };
     run(['shell', 'mkdir', root]);
     const binary = path.join(ROOT, 'native/linux/rclvm'), nativeCompiler = path.join(ROOT, 'native/linux/rclc');
     const remoteVm = remote('rclvm'), remoteCompiler = remote('rclc'), remoteArtifact = remote('compiler.rbc');
@@ -163,7 +169,7 @@ export function createPortableNativeTarget(environment, options = {}) {
       }
       run(['shell', 'chmod', '755', remoteVm, remoteCompiler]);
     } catch (error) {
-      for (const file of owned) { try { run(['shell', 'rm', '-f', file]); } catch {} }
+      removeFiles([...owned]);
       try { run(['shell', 'rmdir', root]); } catch {}
       throw error;
     }
@@ -174,13 +180,33 @@ export function createPortableNativeTarget(environment, options = {}) {
     return {
       environment, binding: bindingRecord,
       compile(source, output) {
+        const destination = path.resolve(output);
+        const inputs = [source, binary, nativeCompiler, compilerArtifact];
+        ensureNativeCompilerOutputIsSeparate(destination, inputs);
         const started = performance.now();
-        const remoteSource = remote(sha(fs.readFileSync(source)) + '.rcl'), remoteOutput = remote(sha(source + output) + '.rbc');
-        push(source, remoteSource);
-        run(['shell', remoteCompiler, remoteArtifact, remoteSource, remoteOutput]);
-        if (fs.existsSync(output)) fs.unlinkSync(output);
-        run(['pull', remoteOutput, output]);
-        return { bytecode: fs.readFileSync(output), ms: performance.now() - started };
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-android-compile-'));
+        const localSource = path.join(directory, 'source.rcl'), localOutput = path.join(directory, 'program.rbc');
+        const nonce = randomUUID();
+        const remoteSource = remote(nonce + '.rcl'), remoteOutput = remote(nonce + '.rbc');
+        try {
+          fs.writeFileSync(localSource, fs.readFileSync(source));
+          push(localSource, remoteSource);
+          const receipt = JSON.parse(run(['shell', remoteCompiler, remoteArtifact, remoteSource, remoteOutput]).stdout);
+          if (receipt?.status !== 'ok' || receipt.output !== remoteOutput || !Number.isSafeInteger(receipt.bytes) || receipt.bytes <= 0) {
+            throw new Error('RCL_ANDROID_COMPILER_RECEIPT_INVALID');
+          }
+          const digest = run(['shell', 'sha256sum', remoteOutput]).stdout.slice(0, 64);
+          run(['pull', remoteOutput, localOutput]);
+          const bytecode = fs.readFileSync(localOutput);
+          if (bytecode.length !== receipt.bytes || sha(bytecode) !== digest) throw new Error('RCL_ANDROID_ARTIFACT_TRANSFER_MISMATCH');
+          validateNativeCompilerArtifact(bytecode);
+          ensureNativeCompilerOutputIsSeparate(destination, inputs);
+          publishBytecode(destination, bytecode);
+          return { bytecode, ms: performance.now() - started };
+        } finally {
+          removeFiles([remoteSource, remoteOutput]);
+          fs.rmSync(directory, { recursive: true, force: true });
+        }
       },
       execute(file, expectedSourceRoot) {
         const started = performance.now(), target = remote(sha(fs.readFileSync(file)) + '.rbc');
@@ -192,7 +218,7 @@ export function createPortableNativeTarget(environment, options = {}) {
         // Only individually tracked files in this newly created directory are removed.
         const files = [...owned];
         for (let offset = 0; offset < files.length; offset += 20) {
-          try { run(['shell', 'rm', '-f', ...files.slice(offset, offset + 20)]); } catch {}
+          removeFiles(files.slice(offset, offset + 20));
         }
         try { run(['shell', 'rmdir', root]); } catch {}
       },
