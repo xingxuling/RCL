@@ -48,6 +48,13 @@ test('HTTP compilation preserves BOM and Unicode source and rejects invalid UTF-
   const source = '\ufeffreality UnicodeSource { facet text : Text = "汉字 🌱" }\r\n# comment ';
   try {
     fs.writeFileSync(file, source);
+    const alias = path.join(directory, 'source-alias.rbc');
+    fs.linkSync(file, alias);
+    for (const destination of [file, alias]) {
+      assert.throws(() => target.compile(file, destination), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    }
+    assert.equal(fs.readFileSync(alias, 'utf8'), source);
+    assert.deepEqual(target.compile(file).bytecode, compileRealityToBytecode(source));
     const result = target.compile(file, output);
     assert.deepEqual(result.bytecode, compileRealityToBytecode(source));
     assert.equal(target.execute(output, compileReality(source).programRoot).result.state.text, '汉字 🌱');

@@ -59,7 +59,10 @@ test('two real HTTP workers recover a terminated peer with a fresh identity', { 
   const target=createExecutionContextTarget('distributed-runtime',embeddedOptions);
   const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-context-test-'));
   try{
-    const input=path.join(temporary,'program.rcl'),output=input+'.rbc';fs.writeFileSync(input,source);target.compile(input,output);
+    const input=path.join(temporary,'program.rcl'),output=input+'.rbc';fs.writeFileSync(input,source);
+    assert.throws(() => target.compile(input, input), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    assert.equal(fs.readFileSync(input, 'utf8'), source);
+    target.compile(input,output);
     const first=target.execute(output,compileReality(source).programRoot);assert.equal(first.replicaExecutions,2);assert.equal(new Set(first.replicaPids).size,2);
     const control=target.verifyPeerRecovery(output,compileReality(source).programRoot);assert.equal(control.terminalObserved,true);assert.notEqual(control.newPid,control.lostPid);
     assert.equal(control.stateRoot,first.result.stateRoot);assert.deepEqual(target.inspectReplicas().pids,control.replicaPids);

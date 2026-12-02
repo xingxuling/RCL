@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { publishBytecode } from './native-bytecode-output.mjs';
-import { createPortableHttpTarget } from './portable-http-target.mjs';
+import { createPortableHttpTarget, ensureHttpCompilerOutputIsSeparate } from './portable-http-target.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -57,9 +57,11 @@ export function createPortableReplicaTarget({ host = 'windows' } = {}) {
     binding: { ...peers[0].binding, context: 'distributed-runtime', execution: 'Two independent native RCL workers with checked HTTP result quorum',
       transport: 'TWO_HTTP_LOOPBACK_WORKERS', workerPids: initialPids, multiHostClaimed: false },
     compile(source, output) {
+      ensureHttpCompilerOutputIsSeparate(output, source, peers[0].binding);
       const started = performance.now();
       const [left, right] = withInputSnapshot(source, snapshot => peers.map(peer => peer.compile(snapshot)));
       if (!left.bytecode.equals(right.bytecode)) throw new Error('RCL_REPLICA_COMPILER_DISAGREEMENT');
+      ensureHttpCompilerOutputIsSeparate(output, source, peers[0].binding);
       publishBytecode(output, left.bytecode);
       return { bytecode: left.bytecode, ms: performance.now() - started };
     },

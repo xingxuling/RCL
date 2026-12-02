@@ -5,10 +5,17 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { publishBytecode } from './native-bytecode-output.mjs';
+import { ensureNativeCompilerOutputIsSeparate } from './native-vm.mjs';
 import { RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot } from './semantic-state-root.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const sha256 = value => createHash('sha256').update(value).digest('hex');
+
+export function ensureHttpCompilerOutputIsSeparate(output, source, binding) {
+  const assets = [binding.binary, binding.compilerBinary, binding.compilerArtifact];
+  const inputs = [source, ...assets.map(asset => path.resolve(ROOT, asset.path))];
+  ensureNativeCompilerOutputIsSeparate(output, inputs);
+}
 
 function waitForWorker(directory, pid) {
   const ready = path.join(directory, 'ready.json');
@@ -82,6 +89,7 @@ function connectWorker(directory, child, port, token) {
     binding: { ...health.binding, execution: 'Native RCL compiler/VM behind authenticated loopback HTTP',
       context: 'server', transport: 'HTTP_LOOPBACK_127_0_0_1', workerPid: child.pid, hostedDeploymentClaimed: false },
     compile(source, output) {
+      if (output !== undefined) ensureHttpCompilerOutputIsSeparate(output, source, health.binding);
       const started = performance.now();
       const bytes = fs.readFileSync(source);
       const text = bytes.toString('utf8');
@@ -92,7 +100,10 @@ function connectWorker(directory, child, port, token) {
       const body = request('/compile', { source: text, sourceHash });
       const bytecode = Buffer.from(body.bytecode, 'base64');
       if (sha256(bytecode) !== body.artifactHash || body.sourceHash !== sourceHash) throw new Error('RCL_HTTP_COMPILE_REPLY_BINDING');
-      if (output !== undefined) publishBytecode(output, bytecode);
+      if (output !== undefined) {
+        ensureHttpCompilerOutputIsSeparate(output, source, health.binding);
+        publishBytecode(output, bytecode);
+      }
       return { bytecode, ms: performance.now() - started };
     },
     execute(file, sourceRoot) {
