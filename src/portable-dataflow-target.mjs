@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { performance } from 'node:perf_hooks';
 import { publishBytecode } from './native-bytecode-output.mjs';
+import { ensureBoundCompilerOutputIsSeparate } from './native-vm.mjs';
 import { RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot } from './semantic-state-root.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -71,10 +72,14 @@ export async function createPortableDataflowTarget({ host = 'windows' } = {}) {
       threadId: identity.threadId, maxInFlight: 1, externalStreamClaimed: false },
     compile(source, output) {
       return runExclusive(async () => {
+        if (output !== undefined) ensureBoundCompilerOutputIsSeparate(output, source, identity.binding);
         const { reply, metrics } = await request('compile', source);
         const bytecode = Buffer.from(reply.result.bytecode);
         if (sha256(bytecode) !== reply.artifactHash) throw new Error('RCL_DATAFLOW_ARTIFACT_BINDING');
-        if (output !== undefined) publishBytecode(output, bytecode);
+        if (output !== undefined) {
+          ensureBoundCompilerOutputIsSeparate(output, source, identity.binding);
+          publishBytecode(output, bytecode);
+        }
         return { ...reply.result, ...metrics, bytecode };
       });
     },

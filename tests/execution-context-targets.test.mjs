@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createExecutionContextTarget} from '../src/execution-context-targets.mjs';
+import {createPortableDataflowTarget} from '../src/portable-dataflow-target.mjs';
 import {compileReality} from '../src/compiler.mjs';
+import {compileRealityToBytecode} from '../src/bytecode.mjs';
 const source='reality ContextControl {\n  facet value : Number = 7 * 7\n}\n';
 const linuxEmbedded = process.platform === 'linux' && process.arch === 'x64';
 const embeddedOptions = linuxEmbedded ? { host: 'linux' } : undefined;
@@ -13,6 +15,29 @@ const removeOwnedTemporary=directory=>{
   const resolved=path.resolve(directory);assert.equal(path.dirname(resolved),path.resolve(os.tmpdir()));assert.ok(path.basename(resolved).startsWith('rcl-context-test-'));
   fs.rmSync(resolved,{recursive:true,force:true});
 };
+
+test('portable dataflow preserves its source when the output aliases it', { skip: !embeddedSupported }, async () => {
+  const target = await createPortableDataflowTarget(embeddedOptions);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-context-test-'));
+  try {
+    const input = path.join(directory, 'program.rcl');
+    const alias = path.join(directory, 'source-alias.rbc');
+    const output = path.join(directory, 'program.rbc');
+    fs.writeFileSync(input, source);
+    fs.linkSync(input, alias);
+    await assert.rejects(() => target.compile(input, alias), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    assert.equal(fs.readFileSync(input, 'utf8'), source);
+    assert.equal(fs.readFileSync(alias, 'utf8'), source);
+    const expected = compileRealityToBytecode(source);
+    assert.deepEqual((await target.compile(input)).bytecode, expected);
+    assert.deepEqual((await target.compile(input, output)).bytecode, expected);
+    assert.equal((await target.execute(output, compileReality(source).programRoot)).result.state.value, 49);
+  } finally {
+    await target.dispose();
+    removeOwnedTemporary(directory);
+  }
+});
+
 test('embedded C ABI instance resets deterministically and rejects a mismatched program root', { skip: !embeddedSupported }, async()=>{
   const target=createExecutionContextTarget('embedded-runtime', embeddedOptions);
   const temporary=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-context-test-'));

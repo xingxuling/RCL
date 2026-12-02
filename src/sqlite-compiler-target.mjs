@@ -7,6 +7,7 @@ import {performance} from 'node:perf_hooks';
 import {buildLinuxResidentCompiler} from './linux-resident-compiler-build.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
+import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 const SCHEMA=`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
@@ -122,11 +123,18 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
   }
   return{environment:'database',binding,
     compile(compilerFile,sourceFile,outputFile,options={}){
+      guard();
+      const inputs = [compilerFile, sourceFile, compiler, vm, database, database + '-wal', database + '-shm'];
+      if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
       const started=performance.now();if(options.expectedArtifactHash&&!/^[0-9a-f]{64}$/u.test(options.expectedArtifactHash))throw new Error('RCLC_SQLITE_EXPECTED_HASH_FORMAT');
       const sourceBytes=fs.readFileSync(sourceFile),source=sourceBytes.toString('utf8');
       if(!Buffer.from(source,'utf8').equals(sourceBytes))throw new Error('RCLC_SQLITE_SOURCE_UTF8');
       const result=transaction('compile',fs.readFileSync(compilerFile),source,null,options.expectedArtifactHash);
-      if(outputFile)publishBytecode(outputFile,result.bytecode);return{...result,ms:performance.now()-started};
+      if (outputFile) {
+        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+        publishBytecode(outputFile, result.bytecode);
+      }
+      return{...result,ms:performance.now()-started};
     },
     execute(file,sourceRoot){const started=performance.now();return{...transaction('execute',fs.readFileSync(file),null,sourceRoot),ms:performance.now()-started};},
     inspectJob(id){guard();const r=row(id);return r?persisted(r):null;},

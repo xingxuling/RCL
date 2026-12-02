@@ -30,6 +30,12 @@ test('SQLite functions self-compile supplied generations, persist jobs, rollback
     if(linuxHost)assert.equal(first.nativeTrace.command,target.binding.compiler.path);
     const next=target.compile(firstOutput,source);committed(next);assert.deepEqual(next.bytecode,first.bytecode);
     const file=path.join(directory,'case.rcl'),text='reality SqliteCompiler { facet value : Number = 9 + 2 }';fs.writeFileSync(file,text);
+    const beforeAlias = target.inspectCounts();
+    assert.throws(() => target.compile(firstOutput, file, file), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    assert.throws(() => target.compile(firstOutput, file, firstOutput), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
+    assert.deepEqual(fs.readFileSync(firstOutput), first.bytecode);
+    assert.deepEqual(target.inspectCounts(), beforeAlias);
     const compiled=target.compile(seed,file,file+'.rbc');committed(compiled);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));
     const run=target.execute(file+'.rbc',compileReality(text).programRoot);committed(run);assert.equal(run.result.state.value,11);
     const persisted=target.inspectJob(first.transaction.id);const reopened=target.reopen();assert.deepEqual(reopened.before,reopened.after);assert.deepEqual(target.inspectJob(first.transaction.id),persisted);

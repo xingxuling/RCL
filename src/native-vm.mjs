@@ -192,6 +192,12 @@ export function ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths) {
   }
 }
 
+export function ensureBoundCompilerOutputIsSeparate(outputPath, sourcePath, binding) {
+  const assets = [binding.binary, binding.compilerBinary, binding.compilerArtifact];
+  const inputs = [sourcePath, ...assets.map(asset => path.resolve(ROOT, asset.path))];
+  ensureNativeCompilerOutputIsSeparate(outputPath, inputs);
+}
+
 export function runNativeCompiler(compilerBytecodePath, sourcePath, outputPath, options = {}) {
   const compilerPath = options.compilerPath ?? DEFAULT_NATIVE_COMPILER_PATH;
   if (!fs.existsSync(compilerPath)) {
