@@ -99,7 +99,6 @@ export function createPortableNativeTarget(environment, options = {}) {
         distribution: run('cat', ['/etc/os-release']).stdout.trim(), compilerLocation: 'Linux target executing RCL compiler RBC',
         binary: binding(binary), compilerBinary: binding(nativeCompiler), compilerArtifact: compilerBinding },
       compile(source, output) {
-        if (fs.existsSync(output)) fs.unlinkSync(output);
         const execution = run(toTarget(nativeCompiler), [toTarget(compilerArtifact), toTarget(source), toTarget(output)], { timeout: 60_000 });
         return { bytecode: fs.readFileSync(output), ms: execution.elapsedMs };
       },

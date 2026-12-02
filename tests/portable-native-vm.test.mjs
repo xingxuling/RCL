@@ -26,6 +26,26 @@ test('portable WASI API compiles with the RCL compiler and rejects another progr
   } finally { target.dispose(); fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('portable Linux compiler replaces an artifact only after successful compilation', { skip: process.platform !== 'linux' || process.arch !== 'x64' }, () => {
+  const target = createPortableNativeTarget('linux');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-portable-linux-output-'));
+  try {
+    const file = path.join(directory, 'source.rcl'), artifact = path.join(directory, 'output.rbc');
+    const source = 'reality PreservedOutput { facet value : Number = 17 }';
+    fs.writeFileSync(file, source);
+    const original = target.compile(file, artifact).bytecode;
+    fs.writeFileSync(file, 'realty Invalid {}');
+    assert.throws(() => target.compile(file, artifact), /RCL_PORTABLE_TARGET_COMMAND_FAILED/u);
+    assert.deepEqual(fs.readFileSync(artifact), original);
+    assert.equal(target.execute(artifact, compileReality(source).programRoot).result.state.value, 17);
+
+    const updated = source.replace('17', '42');
+    fs.writeFileSync(file, updated);
+    assert.deepEqual(target.compile(file, artifact).bytecode, compileRealityToBytecode(updated));
+    assert.equal(target.execute(artifact, compileReality(updated).programRoot).result.state.value, 42);
+  } finally { target.dispose(); fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
 for (const [name, call] of [
   ['game', 'createPortableGameTarget()'],
   ['realtime', 'createPortableRealtimeTarget()'],
