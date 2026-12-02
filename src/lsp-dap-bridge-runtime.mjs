@@ -151,7 +151,8 @@ function diagnosticToLsp(diagnostic, index, { uri, source, typeDirectory }) {
   const moduleLocation = diagnostic?.location?.modulePath ? diagnostic.location : null;
   const syntaxError = !moduleLocation && diagnostic?.code === 'RCL_SYNTAX_ERROR';
   const location = moduleLocation ?? (syntaxError ? diagnostic.details : diagnostic);
-  const syntaxRange = syntaxError && location ? syntaxDiagnosticRange(source, location) : null;
+  const sourceRange = moduleLocation ? null : diagnostic?.sourceRange
+    ?? (syntaxError && location ? syntaxDiagnosticRange(source, location) : null);
   if (diagnostic?.filePath) {
     uri = sourceUri(diagnostic.filePath);
   } else if (moduleLocation) {
@@ -164,7 +165,7 @@ function diagnosticToLsp(diagnostic, index, { uri, source, typeDirectory }) {
     code: diagnostic?.code ?? `RCL_DIAGNOSTIC_${index}`,
     message: diagnostic?.message ?? String(diagnostic ?? 'RCL diagnostic'),
     severity: 1,
-    range: syntaxRange ? { start: syntaxRange.start, end: syntaxRange.end } : lspRange(location, moduleLocation?.length),
+    range: sourceRange ? { start: sourceRange.start, end: sourceRange.end } : lspRange(location, moduleLocation?.length),
     data: {
       uri,
       nodeKind: diagnostic?.nodeKind ?? null,
@@ -381,7 +382,7 @@ function indexLspSource(normalized) {
     source = normalized.source ?? readText(sourcePath, DEFAULT_DEBUG_REPLAY_SOURCE);
     const typeModuleSources = normalized.typeModuleSources ?? (typePath ? readTypeSources(typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
     sourceInput = { source, sourcePath, sourceFile, typeModuleSources, typePath: normalized.typePath };
-    runtimeResult = buildSourceMapRuntime({ ...sourceInput, lockRoot: normalized.lockRoot });
+    runtimeResult = buildSourceMapRuntime({ ...sourceInput, lockRoot: normalized.lockRoot, diagnosticSourceRanges: true });
   } catch (error) {
     if (error.code !== 'RCL_SOURCE_UTF8_INVALID') throw error;
     runtimeResult = { ok: false, diagnostics: [{ code: error.code, message: error.message, filePath: error.filePath }] };

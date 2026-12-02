@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { tryCompileReality } from '../src/compiler.mjs';
 import {
   DEFAULT_DEBUG_REPLAY_SOURCE,
   DEFAULT_DEBUG_REPLAY_TYPE_MODULES,
@@ -149,6 +150,31 @@ test('LSP syntax diagnostics use the raw source range, including UTF-16 and EOF'
     assert.equal(result.length, 1, suffix);
     assert.equal(result[0].code, 'RCL_SYNTAX_ERROR', suffix);
     assert.deepEqual(result[0].range, { start, end }, suffix);
+  }
+});
+
+test('LSP type-check diagnostics identify the declaration type and unresolved path', () => {
+  const source = [
+    'reality Bad {',
+    '  facet text : Text = "🦊" facet count : Missing = 1',
+    '  facet y : Number = missing.path',
+    '}',
+  ].join('\r\n');
+  const { ok, lspIndex } = buildLspIndex({ source, typeModuleSources: {} });
+  assert.equal(ok, false);
+  assert.ok(tryCompileReality(source, { typeModuleSources: {} }).diagnostics.every(item => !Object.hasOwn(item, 'sourceRange')));
+  const { result } = queryLspIndex(lspIndex, { kind: 'diagnostics' });
+  const lines = source.split('\r\n');
+  for (const [code, text, line] of [
+    ['RCL_TYPE_REFERENCE_MISSING', 'Missing', 1],
+    ['RCL_FACET_INITIAL_TYPE', 'count', 1],
+    ['RCL_NAME_UNKNOWN', 'missing.path', 2],
+  ]) {
+    const character = lines[line].indexOf(text);
+    assert.deepEqual(result.find(item => item.code === code)?.range, {
+      start: { line, character },
+      end: { line, character: character + text.length },
+    });
   }
 });
 

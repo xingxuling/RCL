@@ -107,8 +107,8 @@ function normalizeSourceLocation(location, sourceFile = null) {
   };
 }
 
-function compileDebugProgram({ source, typeModuleSources = null, typeModuleDir = null, sourceFile = null } = {}) {
-  const compileOptions = {};
+function compileDebugProgram({ source, typeModuleSources = null, typeModuleDir = null, sourceFile = null, diagnosticSourceRanges } = {}) {
+  const compileOptions = { diagnosticSourceRanges };
   if (typeModuleSources) compileOptions.typeModuleSources = typeModuleSources;
   if (typeModuleDir) compileOptions.typeModuleDir = typeModuleDir;
   const compiled = tryCompileReality(source, compileOptions);
@@ -174,7 +174,10 @@ export function buildSourceMapRuntime(input, options = {}) {
   const source = normalized.source ?? (normalized.sourcePath ? readUtf8File(normalized.sourcePath) : DEFAULT_DEBUG_REPLAY_SOURCE);
   const sourceFile = normalized.sourceFile ?? normalized.sourcePath ?? null;
   const typeModuleSources = normalized.typeModuleSources ?? (normalized.typePath ? readTypedModuleSourcesFromDir(normalized.typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
-  const compiled = compileDebugProgram({ source, typeModuleSources, typeModuleDir: normalized.typeModuleDir, sourceFile });
+  const compiled = compileDebugProgram({
+    source, typeModuleSources, typeModuleDir: normalized.typeModuleDir, sourceFile,
+    diagnosticSourceRanges: normalized.diagnosticSourceRanges,
+  });
   if (!compiled.ok) return { ok: false, diagnostics: compiled.diagnostics };
   const facets = buildFacetEntries({ program: compiled.program, semanticMap: compiled.semanticMap, sourceMap: compiled.sourceMap, sourceFile });
   const partial = {
