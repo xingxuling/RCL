@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { realityRoot, canonicalReality } from './canonical.mjs';
+import { readUtf8File } from './utf8-file.mjs';
 
 export const RCL_TYPE_MODULE_VERSION = '0.29.0-alpha.1';
 export const RCL_TYPE_MODULE_FORMAT = 'rcl.type-module.semantic-ir.v0.29';
@@ -499,14 +500,14 @@ export function compileTypedModuleGraph(sources, options = {}) {
 
 export function readTypedModuleSourcesFromDir(inputPath) {
   const stat = fs.statSync(inputPath);
-  if (stat.isFile()) return { [path.basename(inputPath)]: fs.readFileSync(inputPath, 'utf8') };
+  if (stat.isFile()) return { [path.basename(inputPath)]: readUtf8File(inputPath) };
   const result = {};
   const walk = (dir) => {
     for (const name of fs.readdirSync(dir).sort()) {
       const full = path.join(dir, name);
       const childStat = fs.statSync(full);
       if (childStat.isDirectory()) walk(full);
-      else if (name.endsWith('.rcltype')) result[path.relative(inputPath, full).replaceAll(path.sep, '/') ] = fs.readFileSync(full, 'utf8');
+      else if (name.endsWith('.rcltype')) result[path.relative(inputPath, full).replaceAll(path.sep, '/')] = readUtf8File(full);
     }
   };
   walk(inputPath);

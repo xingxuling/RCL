@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   compileTypedModuleGraph,
   parseTypeExpression,
@@ -102,6 +102,30 @@ test('P3 Type Module Kernel reads multi-file typed modules and demo emits verifi
   assert.equal(demo.ok, true);
   assert.equal(demo.moduleCount, 2);
   assert.match(demo.root, /^[0-9a-f]{64}$/);
+});
+
+test('type module file and directory loading reject invalid UTF-8 bytes', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-type-utf8-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const nested = path.join(dir, 'nested');
+  fs.mkdirSync(nested);
+  const file = path.join(nested, 'core.rcltype');
+  const source = '\uFEFFmodule core\r\n# Literal \uFFFD\r\nexport alias Name = Text\r\n';
+  fs.writeFileSync(file, source);
+  assert.deepEqual(readTypedModuleSourcesFromDir(dir), { 'nested/core.rcltype': source });
+
+  fs.appendFileSync(file, Buffer.from([0x23, 0x20, 0x80, 0x0a]));
+  assert.throws(() => readTypedModuleSourcesFromDir(file), { code: 'RCL_SOURCE_UTF8_INVALID' });
+  assert.throws(() => readTypedModuleSourcesFromDir(dir), { code: 'RCL_SOURCE_UTF8_INVALID' });
+
+  const reportPath = path.join(dir, 'report.json');
+  const result = spawnSync(process.execPath, ['src/cli.mjs', 'type-module-check', dir, reportPath], {
+    cwd: new URL('..', import.meta.url),
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /RCL_SOURCE_UTF8_INVALID.*core\.rcltype/);
+  assert.equal(fs.existsSync(reportPath), false);
 });
 
 test('P3 Type Module CLI exposes demo and directory check reports source-located semantic IR', () => {

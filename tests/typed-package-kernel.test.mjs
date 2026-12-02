@@ -70,6 +70,80 @@ test('P3 typed package verify detects source drift after lock generation', () =>
   assert.ok(drift.diagnostics.some(item => item.code === 'RCL_TYPED_PACKAGE_LOCK_MISMATCH'));
 });
 
+test('typed package build rejects malformed source bytes and keeps the existing lock', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-package-utf8-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writePackage(dir);
+  assert.equal(compileTypedPackage(dir).ok, true);
+  const lockPath = path.join(dir, 'rcl.package.lock.json');
+  const lock = fs.readFileSync(lockPath);
+
+  for (const relativePath of ['src/app.rcl', 'types/core.rcltype']) {
+    const file = path.join(dir, relativePath);
+    const original = fs.readFileSync(file);
+    fs.appendFileSync(file, Buffer.from([0x23, 0x20, 0x80, 0x0a]));
+    const build = compileTypedPackage(dir);
+    assert.equal(build.ok, false);
+    assert.equal(build.diagnostics[0].code, 'RCL_SOURCE_UTF8_INVALID');
+    assert.equal(build.diagnostics[0].path, relativePath);
+    assert.deepEqual(fs.readFileSync(lockPath), lock);
+    fs.writeFileSync(file, original);
+  }
+
+  for (const [relativePath, run] of [
+    ['rcl.package.json', compileTypedPackage],
+    ['rcl.package.lock.json', verifyTypedPackageLock],
+  ]) {
+    const file = path.join(dir, relativePath);
+    const original = fs.readFileSync(file);
+    const extra = Buffer.concat([Buffer.from('{"description":"'), Buffer.from([0x80]), Buffer.from('",')]);
+    fs.writeFileSync(file, Buffer.concat([extra, original.subarray(1)]));
+    const result = run(dir);
+    assert.equal(result.ok, false);
+    assert.equal(result.diagnostics[0].code, 'RCL_TYPED_PACKAGE_JSON_INVALID');
+    assert.equal(result.diagnostics[0].filePath, file);
+    fs.writeFileSync(file, original);
+  }
+});
+
+test('typed package lock and compiler use the same captured manifest and source bytes', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-package-snapshot-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writePackage(dir);
+  const expected = compileTypedPackage(dir, { writeLock: false });
+  assert.equal(expected.ok, true);
+
+  const manifestPath = path.join(dir, 'rcl.package.json');
+  const entryPath = path.join(dir, 'src/app.rcl');
+  const typePath = path.join(dir, 'types/core.rcltype');
+  const changedFiles = new Map([
+    [manifestPath, fs.readFileSync(manifestPath, 'utf8').replace('0.1.0', '0.1.1')],
+    [entryPath, fs.readFileSync(entryPath, 'utf8').replace('accepted', 'edited')],
+    [typePath, `${fs.readFileSync(typePath, 'utf8')}\nexport alias Extra = Text\n`],
+  ]);
+  const readFile = fs.readFileSync;
+  const read = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    const content = readFile(file, ...args);
+    if (changedFiles.has(file)) {
+      fs.writeFileSync(file, changedFiles.get(file));
+      changedFiles.delete(file);
+    }
+    return content;
+  });
+  let build;
+  try {
+    build = compileTypedPackage(dir);
+  } finally {
+    read.mock.restore();
+  }
+  assert.equal(changedFiles.size, 0);
+  assert.equal(build.ok, true);
+  assert.deepEqual(build.lock, expected.lock);
+  const verified = verifyTypedPackageLock(dir);
+  assert.equal(verified.ok, false);
+  assert.equal(verified.diagnostics[0].code, 'RCL_TYPED_PACKAGE_LOCK_MISMATCH');
+});
+
 test('P3 typed package diagnostics reject unsafe or invalid manifests', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-package-bad-'));
   fs.writeFileSync(path.join(dir, 'rcl.package.json'), JSON.stringify({

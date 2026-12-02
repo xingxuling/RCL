@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { realityRoot } from './canonical.mjs';
 import { tryCompileReality } from './compiler.mjs';
 import { compileTypedModuleGraph } from './type-module-kernel.mjs';
+import { decodeUtf8 } from './utf8-file.mjs';
 
 export const RCL_TYPED_PACKAGE_VERSION = '0.32.0-alpha.1';
 export const RCL_TYPED_PACKAGE_MANIFEST_FORMAT = 'rcl.typed-package.manifest.v0.32';
@@ -28,10 +29,6 @@ function sha256Buffer(buffer) {
   return createHash('sha256').update(buffer).digest('hex');
 }
 
-function sha256File(filePath) {
-  return sha256Buffer(fs.readFileSync(filePath));
-}
-
 function normalizeRelativePath(input, label = 'path') {
   if (typeof input !== 'string' || !input.trim()) throw new RCLTypedPackageError(`Typed package ${label} must be a non-empty relative path`, [diagnostic('RCL_TYPED_PACKAGE_PATH_INVALID', `Typed package ${label} must be a non-empty relative path`, { path: input })]);
   const normalized = input.replaceAll('\\', '/');
@@ -51,7 +48,8 @@ function resolveInside(root, relativePath, label = 'path') {
 
 function readJsonFile(filePath, label) {
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const bytes = fs.readFileSync(filePath);
+    return { bytes, data: JSON.parse(decodeUtf8(bytes, 'RCL_SOURCE_UTF8_INVALID', filePath)) };
   } catch (error) {
     throw new RCLTypedPackageError(`Failed to read ${label}: ${error.message}`, [diagnostic('RCL_TYPED_PACKAGE_JSON_INVALID', `Failed to read ${label}: ${error.message}`, { filePath })]);
   }
@@ -82,7 +80,8 @@ function validateManifest(raw, manifestRelativePath) {
 function readManifest(packageDir, manifestPath = DEFAULT_TYPED_PACKAGE_MANIFEST) {
   const { safe, full } = resolveInside(packageDir, manifestPath, 'manifestPath');
   if (!fs.existsSync(full)) throw new RCLTypedPackageError(`Typed package manifest '${safe}' does not exist`, [diagnostic('RCL_TYPED_PACKAGE_MANIFEST_MISSING', `Typed package manifest '${safe}' does not exist`, { manifestPath: safe })]);
-  return { manifest: validateManifest(readJsonFile(full, 'typed package manifest'), safe), manifestPath: safe, manifestFullPath: full };
+  const { bytes, data } = readJsonFile(full, 'typed package manifest');
+  return { manifest: validateManifest(data, safe), entry: describePackageFile(safe, 'manifest', bytes) };
 }
 
 function collectTypePaths(packageDir, manifest) {
@@ -105,16 +104,23 @@ function collectTypePaths(packageDir, manifest) {
   return result.sort();
 }
 
-function buildFileEntry(packageDir, relativePath, role) {
+function readPackageFile(packageDir, relativePath, role) {
   const { safe, full } = resolveInside(packageDir, relativePath, role);
   if (!fs.existsSync(full) || !fs.statSync(full).isFile()) throw new RCLTypedPackageError(`Typed package ${role} '${safe}' does not exist`, [diagnostic('RCL_TYPED_PACKAGE_FILE_MISSING', `Typed package ${role} '${safe}' does not exist`, { path: safe, role })]);
-  const content = fs.readFileSync(full);
-  return {
-    path: safe,
-    role,
-    bytes: content.byteLength,
-    sha256: sha256Buffer(content),
-  };
+  const bytes = fs.readFileSync(full);
+  return { bytes, entry: describePackageFile(safe, role, bytes) };
+}
+
+function describePackageFile(relativePath, role, bytes) {
+  return { path: relativePath, role, bytes: bytes.byteLength, sha256: sha256Buffer(bytes) };
+}
+
+function readCompilerText({ entry, bytes }) {
+  try {
+    return decodeUtf8(bytes, 'RCL_SOURCE_UTF8_INVALID', entry.path);
+  } catch (error) {
+    throw new RCLTypedPackageError(error.message, [diagnostic(error.code, error.message, { path: entry.path, role: entry.role })]);
+  }
 }
 
 function dependencySummary(dependencies) {
@@ -177,22 +183,21 @@ function buildLock({ manifest, manifestPath, fileEntries, typeModuleReport, comp
   return Object.freeze({ ...base, lockRoot: realityRoot(base) });
 }
 
-function buildSources(packageDir, manifest, manifestPath) {
-  const entry = buildFileEntry(packageDir, manifest.entry, 'entry');
+function buildSources(packageDir, manifest, manifestEntry) {
+  const entrySource = readPackageFile(packageDir, manifest.entry, 'entry');
+  const { entry } = entrySource;
   if (!entry.path.endsWith('.rcl')) throw new RCLTypedPackageError(`Typed package entry '${entry.path}' must end with .rcl`, [diagnostic('RCL_TYPED_PACKAGE_ENTRY_KIND', `Typed package entry '${entry.path}' must end with .rcl`, { path: entry.path })]);
   const typePaths = collectTypePaths(packageDir, manifest);
-  const typeEntries = typePaths.map(typePath => {
-    const entry = buildFileEntry(packageDir, typePath, 'type');
+  const typeSources = typePaths.map(typePath => {
+    const captured = readPackageFile(packageDir, typePath, 'type');
+    const { entry } = captured;
     if (!entry.path.endsWith('.rcltype')) throw new RCLTypedPackageError(`Typed package type source '${entry.path}' must end with .rcltype`, [diagnostic('RCL_TYPED_PACKAGE_TYPE_KIND', `Typed package type source '${entry.path}' must end with .rcltype`, { path: entry.path })]);
-    return entry;
+    return captured;
   });
-  const manifestEntry = buildFileEntry(packageDir, manifestPath, 'manifest');
-  const source = fs.readFileSync(path.join(packageDir, entry.path), 'utf8');
-  const typeModuleSources = Object.fromEntries(typeEntries.map(item => [item.path, fs.readFileSync(path.join(packageDir, item.path), 'utf8')]));
   return {
-    source,
-    typeModuleSources,
-    fileEntries: [manifestEntry, entry, ...typeEntries],
+    source: readCompilerText(entrySource),
+    typeModuleSources: Object.fromEntries(typeSources.map(captured => [captured.entry.path, readCompilerText(captured)])),
+    fileEntries: [manifestEntry, entry, ...typeSources.map(captured => captured.entry)],
   };
 }
 
@@ -201,8 +206,9 @@ export function compileTypedPackage(packageDir, options = {}) {
   const lockPath = options.lockPath ?? DEFAULT_TYPED_PACKAGE_LOCK;
   try {
     const root = path.resolve(packageDir);
-    const { manifest, manifestPath: safeManifestPath } = readManifest(root, manifestPath);
-    const { source, typeModuleSources, fileEntries } = buildSources(root, manifest, safeManifestPath);
+    const { manifest, entry: manifestEntry } = readManifest(root, manifestPath);
+    const safeManifestPath = manifestEntry.path;
+    const { source, typeModuleSources, fileEntries } = buildSources(root, manifest, manifestEntry);
     const typeModuleReport = compileTypedModuleGraph(typeModuleSources);
     if (!typeModuleReport.ok) return { ok: false, diagnostics: typeModuleReport.diagnostics, manifest, packageDir: root, lock: null };
     const compileResult = tryCompileReality(source, { typeModuleReport });
@@ -242,7 +248,7 @@ export function verifyTypedPackageLock(packageDir, options = {}) {
     const root = path.resolve(packageDir);
     const { safe, full } = resolveInside(root, lockPath, 'lockPath');
     if (!fs.existsSync(full)) return { ok: false, diagnostics: [diagnostic('RCL_TYPED_PACKAGE_LOCK_MISSING', `Typed package lock '${safe}' does not exist`, { lockPath: safe })] };
-    const existing = readJsonFile(full, 'typed package lock');
+    const { data: existing } = readJsonFile(full, 'typed package lock');
     const built = compileTypedPackage(root, { ...options, writeLock: false });
     if (!built.ok) return { ok: false, diagnostics: built.diagnostics, existingLock: existing, rebuiltLock: built.lock };
     const sameRoot = existing.lockRoot === built.lock.lockRoot;
