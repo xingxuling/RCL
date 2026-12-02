@@ -57,7 +57,7 @@ for (const createTarget of [createPortableBrowserTarget, createArtifactBrowserTa
   }
 });
 
-test('browser WASI rejects invalid bytes in successful VM and compiler receipts', async t => {
+test('browser WASI rejects corrupt VM and compiler receipts before publishing', async t => {
   const require = createRequire(import.meta.url);
   const { chromium } = require(process.env.RCL_PLAYWRIGHT_MODULE ?? 'playwright-core');
   const connect = chromium.connect;
@@ -78,7 +78,7 @@ test('browser WASI rejects invalid bytes in successful VM and compiler receipts'
           const decode = TextDecoder.prototype.decode;
           TextDecoder.prototype.decode = function (input, ...args) {
             const fault = globalThis.rclOutputFault;
-            if (fault && input instanceof Uint8Array) {
+            if ((fault === 'execute' || fault === 'compile') && input instanceof Uint8Array) {
               const needle = new TextEncoder().encode(fault === 'execute' ? '�' : 'compiler.output');
               const index = input.findIndex((_, offset) => needle.every((byte, step) => input[offset + step] === byte));
               if (index >= 0) {
@@ -116,6 +116,33 @@ test('browser WASI rejects invalid bytes in successful VM and compiler receipts'
     await page.evaluate(() => { globalThis.rclOutputFault = 'compile'; });
     await assert.rejects(() => target.compile(file, artifact), { code: 'RCL_BROWSER_WASI_OUTPUT_UTF8_INVALID' });
     assert.equal(await page.evaluate(() => globalThis.rclOutputFault), null);
+    assert.deepEqual(fs.readFileSync(artifact), retained);
+
+    await page.evaluate(() => {
+      const runtime = globalThis.rclBrowserRuntime;
+      const compile = runtime.compile;
+      runtime.compile = async input => {
+        const result = await compile(input);
+        const fault = globalThis.rclOutputFault;
+        globalThis.rclOutputFault = null;
+        if (fault === 'output-path') {
+          const metrics = JSON.parse(result.stdout);
+          metrics.output = '/work/other.rbc';
+          result.stdout = JSON.stringify(metrics);
+        } else if (fault === 'artifact') {
+          result.bytecode[0] = 0;
+          const digest = await crypto.subtle.digest('SHA-256', Uint8Array.from(result.bytecode));
+          result.artifactHash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+        }
+        return result;
+      };
+    });
+    await page.evaluate(() => { globalThis.rclOutputFault = 'output-path'; });
+    await assert.rejects(() => target.compile(file, artifact), { code: 'RCL_BROWSER_COMPILER_METRICS' });
+    assert.deepEqual(fs.readFileSync(artifact), retained);
+
+    await page.evaluate(() => { globalThis.rclOutputFault = 'artifact'; });
+    await assert.rejects(() => target.compile(file, artifact), { code: 'RCL_BROWSER_COMPILER_OUTPUT_INVALID' });
     assert.deepEqual(fs.readFileSync(artifact), retained);
     assert.deepEqual((await target.compile(file, artifact)).bytecode, bytecode);
   } finally {

@@ -9,7 +9,7 @@ import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {performance} from 'node:perf_hooks';
 import {publishBytecode} from './native-bytecode-output.mjs';
-import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
+import {ensureNativeCompilerOutputIsSeparate, validateNativeCompilerArtifact} from './native-vm.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 import {readUtf8File} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -118,7 +118,20 @@ export async function createArtifactBrowserTarget(options={}){
         requireValidStdout(observed);
         if(observed.exitCode!==0||!observed.bytecode){const error=new Error(observed.stdout+'\n'+observed.stderr);error.code='RCL_BROWSER_COMPILE_REJECTED';throw error;}
         const bytecode=Buffer.from(observed.bytecode);if(sha(bytecode)!==observed.artifactHash)throw new Error('RCL_BROWSER_COMPILER_OUTPUT_BINDING');
-        const compilerMetrics=JSON.parse(observed.stdout);if(compilerMetrics.status!=='ok'||compilerMetrics.bytes!==bytecode.length||!(compilerMetrics.executedInstructions>0))throw new Error('RCL_BROWSER_COMPILER_METRICS');
+        const metricsCode = 'RCL_BROWSER_COMPILER_METRICS';
+        let compilerMetrics;
+        try { compilerMetrics = JSON.parse(observed.stdout); }
+        catch (cause) { throw Object.assign(new Error(metricsCode, { cause }), { code: metricsCode }); }
+        if (compilerMetrics?.status !== 'ok' || compilerMetrics.output !== '/work/output.rbc'
+          || compilerMetrics.bytes !== bytecode.length || !Number.isSafeInteger(compilerMetrics.executedInstructions)
+          || compilerMetrics.executedInstructions <= 0) {
+          throw Object.assign(new Error(metricsCode), { code: metricsCode });
+        }
+        try { validateNativeCompilerArtifact(bytecode); }
+        catch (cause) {
+          const code = 'RCL_BROWSER_COMPILER_OUTPUT_INVALID';
+          throw Object.assign(new Error(code, { cause }), { code });
+        }
         ensureNativeCompilerOutputIsSeparate(output, inputs);
         publishBytecode(output,bytecode);return{bytecode,ms:performance.now()-started,browserCompileTrace:{...observed,bytecode:undefined,stdout:undefined,stderr:undefined,browserPid,compilerMetrics}};
       }),
