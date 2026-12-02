@@ -52,13 +52,23 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
     open();sqliteVersion=db.prepare('SELECT sqlite_version() AS version').get().version;
   }catch(error){try{db?.close();}finally{cleanup();}throw error;}
   const compiler=path.resolve(ROOT,tools.compiler.path),vm=path.resolve(ROOT,tools.vm.path);
-  function native(command,args,input){
+  const compilerDigest = tools.compiler.sha256, vmDigest = tools.vm.sha256;
+  function verifyBinary(command, expected) {
+    const code = 'RCLC_SQLITE_NATIVE_BINARY_BINDING';
+    let actual;
+    try { actual = sha(fs.readFileSync(command)); }
+    catch (cause) { throw Object.assign(new Error(code, { cause }), { code }); }
+    if (actual !== expected) throw Object.assign(new Error(code), { code });
+  }
+  function native(command,expectedDigest,args,input){
+    verifyBinary(command, expectedDigest);
     const r=spawnSync(command,args,{input,windowsHide:true,timeout:300000,maxBuffer:32*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}});
     const stdoutBytes = r.stdout ?? Buffer.alloc(0), stderrBytes = r.stderr ?? Buffer.alloc(0);
+    const succeeded = !r.error && r.status === 0 && r.signal === null;
     let stdout, error = r.error;
     try {
-      stdout = !error && r.status === 0 && r.signal === null
-        ? decodeUtf8(stdoutBytes, 'RCLC_SQLITE_NATIVE_STDOUT_UTF8_INVALID') : stdoutBytes.toString('utf8');
+      stdout = succeeded ? decodeUtf8(stdoutBytes, 'RCLC_SQLITE_NATIVE_STDOUT_UTF8_INVALID') : stdoutBytes.toString('utf8');
+      if (succeeded) verifyBinary(command, expectedDigest);
     } catch (cause) {
       error = cause;
       stdout = stdoutBytes.toString('utf8');
@@ -72,7 +82,7 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
       const input=Buffer.from(bytes),compilerHash=sha(input),sourceHash=sha(source),token=randomUUID(),outputName=randomUUID()+'.rbc';
       const compilerName=compilerHash+'.rbc',sourceName=sourceHash+'.rcl',frame='COMPILE\t'+compilerName+'\t'+sourceName+'\t'+outputName;
       fs.writeFileSync(path.join(directory,compilerName),input);fs.writeFileSync(path.join(directory,sourceName),source);
-      const {trace,error}=native(compiler,[directory,token],frame+'\nQUIT\n');lastNative={kind:'compile',...trace,frame,compilerHash,sourceHash,token};
+      const {trace,error}=native(compiler,compilerDigest,[directory,token],frame+'\nQUIT\n');lastNative={kind:'compile',...trace,frame,compilerHash,sourceHash,token};
       if(error||trace.status!==0||trace.signal!==null)throw error??new Error('RCLC_SQLITE_COMPILER_EXIT');
       const lines=trace.stdout.trim().split(/\r?\n/u);if(lines.length!==2)throw new Error('RCLC_SQLITE_COMPILER_PROTOCOL');
       const ready=JSON.parse(lines[0]),metrics=JSON.parse(lines[1]);Object.assign(lastNative,{readyReply:lines[0],replyLine:lines[1],ready,metrics});
@@ -96,7 +106,7 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
     sqlInvocations++;lastNative=undefined;lastFailure=undefined;
     try{
       const input=Buffer.from(bytes),artifactHash=sha(input),file=path.join(directory,artifactHash+'.rbc');fs.writeFileSync(file,input);
-      const {trace,error}=native(vm,[file]);lastNative={kind:'execute',...trace,artifactHash,sourceRoot};
+      const {trace,error}=native(vm,vmDigest,[file]);lastNative={kind:'execute',...trace,artifactHash,sourceRoot};
       if(error||trace.status!==0||trace.signal!==null)throw error??new Error(trace.stdout+'\n'+trace.stderr);
       const result=verifyNativeSemanticStateRoot(JSON.parse(trace.stdout),{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});
       if(result.sourceRoot!==sourceRoot)throw new Error('RCLC_SQLITE_SOURCE_ROOT_MISMATCH');return JSON.stringify(result);

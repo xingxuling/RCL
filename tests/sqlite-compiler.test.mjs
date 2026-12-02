@@ -54,7 +54,7 @@ test('SQLite functions self-compile supplied generations, persist jobs, rollback
   }finally{target.dispose();assert.equal(path.dirname(path.resolve(directory)),path.resolve(os.tmpdir()));assert.ok(path.basename(directory).startsWith('rcl-sqlite-compiler-test-'));fs.rmSync(directory,{recursive:true,force:true});}
 });
 
-test('SQLite rolls back malformed native receipts and bytecode from real Linux processes', { skip: !linuxHost }, async t => {
+test('SQLite rolls back invalid native receipts, bytecode and executable bindings', { skip: !linuxHost }, async t => {
   const target = await createSqliteCompilerTarget({ host: 'linux' });
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-sqlite-receipt-'));
   const source = 'reality SqliteReceipt { facet value : Text = "�" }';
@@ -69,12 +69,27 @@ test('SQLite rolls back malformed native receipts and bytecode from real Linux p
   fs.writeFileSync(output, previous);
 
   const spawn = childProcess.spawnSync;
+  const readFile = fs.readFileSync;
+  const compilerPath = target.binding.compiler.path;
+  const vmPath = path.resolve('native/linux/rclvm');
+  const replacementExecutable = Buffer.from('fixture executable changed');
+  const originalCompilerHash = target.binding.compiler.sha256;
+  let compilerDispatched = false, vmRemoved = false;
   let fault, injected, rawHash;
+  t.mock.method(fs, 'readFileSync', (filename, ...args) => {
+    if (fault === 'compiler-drift' && filename === compilerPath) return replacementExecutable;
+    if (fault === 'vm-vanished' && vmRemoved && filename === vmPath) {
+      throw Object.assign(new Error('fixture executable disappeared'), { code: 'ENOENT' });
+    }
+    return readFile(filename, ...args);
+  });
   t.mock.method(childProcess, 'spawnSync', (executable, args, options) => {
     const result = spawn(executable, args, options);
     if (!fault || result.status !== 0) return result;
-    const compile = executable === target.binding.compiler.path;
-    const execute = executable === path.resolve('native/linux/rclvm');
+    const compile = executable === compilerPath;
+    const execute = executable === vmPath;
+    if (fault === 'compiler-drift' && compile) compilerDispatched = true;
+    if (fault === 'vm-vanished' && execute) vmRemoved = true;
     if (fault === 'artifact' && compile) {
       const outputName = options.input.split('\n', 1)[0].split('\t')[3];
       const staged = path.join(args[0], outputName);
@@ -119,6 +134,35 @@ test('SQLite rolls back malformed native receipts and bytecode from real Linux p
         assert.deepEqual(fs.readFileSync(output), previous);
       });
     }
+    await t.test('rejects compiler digest drift before launching even if the returned descriptor was changed', () => {
+      const before = target.inspectCounts();
+      fault = 'compiler-drift';
+      target.binding.compiler.sha256 = createHash('sha256').update(replacementExecutable).digest('hex');
+      try {
+        assert.throws(compile, error => {
+          assert.equal(error.code, 'RCLC_SQLITE_NATIVE_BINARY_BINDING');
+          assert.equal(error.transaction.completion, 'ROLLBACK');
+          assert.equal(error.nativeTrace, null);
+          return true;
+        });
+        assert.equal(compilerDispatched, false);
+        assert.deepEqual(target.inspectCounts(), before);
+        assert.deepEqual(fs.readFileSync(output), previous);
+      } finally { target.binding.compiler.sha256 = originalCompilerHash; }
+    });
+    await t.test('rolls back when the VM cannot be verified after a clean native exit', () => {
+      const before = target.inspectCounts();
+      fault = 'vm-vanished';
+      assert.throws(() => target.execute(artifact, root), error => {
+        assert.equal(error.code, 'RCLC_SQLITE_NATIVE_BINARY_BINDING');
+        assert.equal(error.transaction.completion, 'ROLLBACK');
+        assert.equal(error.nativeTrace.status, 0);
+        assert.equal(error.cause.code, 'ENOENT');
+        return true;
+      });
+      assert.equal(vmRemoved, true);
+      assert.deepEqual(target.inspectCounts(), before);
+    });
     fault = undefined;
     assert.deepEqual(compile().bytecode, bytecode);
     assert.equal(target.execute(artifact, root).result.state.value, '�');
