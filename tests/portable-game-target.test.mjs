@@ -87,7 +87,7 @@ test('a malformed native game hook cannot load a scene', { skip: !linuxHost && p
 
 test('actual native hook drives native RCL jump, motion, landing, authority rollback and process reset',{
   skip:!linuxHost&&process.platform!=='win32',
-},async()=>{
+},async t=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-game-test-'));let target;
   try{
     target=await createPortableGameTarget({host:linuxHost?'linux':'windows'});const source='reality GameSignal { facet value : Number = 49 }',file=path.join(directory,'source.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,source);
@@ -98,6 +98,28 @@ test('actual native hook drives native RCL jump, motion, landing, authority roll
     for(const f of first.gameTrace.frames){assert.ok(f.hookTrace.processPid>0);assert.equal(f.hookTrace.status,0);assert.equal(f.commit.transition.actor,'engine');assert.ok(f.scene.svg.includes('<svg'));}
     const changed=source.replace('49','50'),other=path.join(directory,'changed.rcl');fs.writeFileSync(other,changed);await target.compile(other,other+'.rbc');
     const second=await target.execute(other+'.rbc',compileReality(changed).programRoot);assert.notEqual(first.gameTrace.snapshot.state['player.x'],second.gameTrace.snapshot.state['player.x']);
+    const reset = target.reset();
+    await assert.rejects(() => target.execute(artifact, root), { code: 'RCL_GAME_BACKPRESSURE' });
+    await assert.rejects(() => target.reset(), { code: 'RCL_GAME_BACKPRESSURE' });
+    const resetResult = await reset;
+    assert.notEqual(resetResult.after.native.processId, resetResult.before.native.processId);
+    const pause = target.pause();
+    await assert.rejects(() => target.execute(artifact, root), { code: 'RCL_GAME_BACKPRESSURE' });
+    await pause;
+    await target.resume();
+    const running = target.snapshotController();
+    const spawn = childProcess.spawn;
+    const failReplacement = t.mock.method(childProcess, 'spawn', function (command, args, options) {
+      if (/^rclvmd(?:\.exe)?$/iu.test(path.basename(command))) command = path.join(directory, 'missing-controller');
+      return spawn.call(this, command, args, options);
+    });
+    syncBuiltinESMExports();
+    try { await assert.rejects(target.reset(), /ENOENT/u); }
+    finally {
+      failReplacement.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(target.snapshotController(), running);
     const controls=await target.verifyRuntimeControl(artifact,root);assert.equal(controls.status,'PASS');assert.equal(controls.landed.state['player.y'],136);assert.notEqual(controls.reset.before.native.processId,controls.reset.after.native.processId);
     // Drive both real native collision boundaries using the last verified hook.
     for(let frame=4;frame<=159;frame++){

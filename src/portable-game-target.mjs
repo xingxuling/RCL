@@ -58,6 +58,12 @@ export async function createPortableGameTarget({host='windows'}={}){
     catch(caught){ledger.push({index,command,before,error:{code:caught.code,message:caught.message},after:controller.snapshot()});throw caught;}
   }
   function ready(){if(closed)throw failure('RCL_GAME_CLOSED');if(busy)throw failure('RCL_GAME_BACKPRESSURE');}
+  async function runControl(action) {
+    ready();
+    busy = true;
+    try { return await action(); }
+    finally { busy = false; }
+  }
   function executeHook(file,sourceRoot){
     const started=performance.now(),processResult=spawnSync(binary,[file],{encoding:'buffer',windowsHide:true,timeout:8000,maxBuffer:16*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}}),ended=performance.now();
     if(processResult.error)throw processResult.error;
@@ -103,9 +109,10 @@ export async function createPortableGameTarget({host='windows'}={}){
         return{result,ms:performance.now()-started,gameTrace:{nonce,sourceRoot,artifactHash,load,frames,snapshot:controller.snapshot(),ledgerRange:{start:ledgerStart,end:ledger.length}}};
       }
     },
-    async pause(){ready();return invoke({rule:'pause'});},async resume(){ready();return invoke({rule:'resume'});},
+    pause: () => runControl(() => invoke({ rule: 'pause' })),
+    resume: () => runControl(() => invoke({ rule: 'resume' })),
     controllerLedger(){return structuredClone(ledger);},snapshotController(){return controller.snapshot();},
-    async controlCommand(command){ready();return invoke(command);},
+    controlCommand: command => runControl(() => invoke(command)),
     async verifyRuntimeControl(file,sourceRoot){
       const controlStart=ledger.length,first=await this.execute(file,sourceRoot),beforePaused=controller.snapshot();await this.pause();
       let pausedRejected=false;try{await this.execute(file,sourceRoot);}catch(caught){if(caught.code!=='RCL_GAME_PAUSED')throw caught;pausedRejected=true;}
@@ -122,7 +129,19 @@ export async function createPortableGameTarget({host='windows'}={}){
       return{status:'PASS',pausedRejected,authorityDenied,sourceRejected,foreignDenied,beforePaused,paused,pausedRollback,beforeWrong,sourceRollback,foreignRollback,beforeInvalid,invalid,afterInvalid,beforeDuplicate,duplicate,afterDuplicate,
         firstTrace:first.gameTrace,landing,landed,reset,secondTrace:second.gameTrace,sourceRoot,artifactHash:sha(fs.readFileSync(file)),stateRoot:second.result.stateRoot,ledgerRange:{start:controlStart,end:ledger.length}};
     },
-    async reset(){ready();const before=controller.snapshot();await controller.close();controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode,daemonPath});const after=controller.snapshot();ledger.push({index:ledger.length,reset:true,before,after});return{before,after};},
+    reset: () => runControl(async () => {
+      const before = controller.snapshot();
+      const replacement = await createNativeRealitySession(source, { bytecode: compiled.bytecode, daemonPath });
+      try { await controller.close(); }
+      catch (error) {
+        await replacement.close();
+        throw error;
+      }
+      controller = replacement;
+      const after = controller.snapshot();
+      ledger.push({ index: ledger.length, reset: true, before, after });
+      return { before, after };
+    }),
     async dispose(){closed=true;while(busy)await new Promise(resolve=>setTimeout(resolve,1));await controller.close();native.dispose();},
   };
   return target;
