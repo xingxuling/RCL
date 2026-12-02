@@ -129,6 +129,39 @@ test('P4.2 Debug UI Protocol exposes DAP-shaped messages, variables, profiler an
   assert.ok(protocol.protocolRoot);
 });
 
+test('debug UI binds verified trace evidence to its session before publishing a protocol', t => {
+  const source = 'reality Protocol { facet value : Number = 7 }';
+  const first = runDebugSession({ source, typeModuleSources: {} });
+  const second = runExecutionTrace({ source, typeModuleSources: {}, watchpoints: [{ facet: 'value' }] });
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  assert.equal(first.trace.programRoot, second.trace.programRoot);
+  assert.notEqual(first.trace.traceRoot, second.trace.traceRoot);
+  assert.equal(buildDebugUiProtocol({ trace: first.trace }).traceRoot, first.trace.traceRoot);
+  assert.equal(buildDebugUiProtocol({ debugSession: first.session }).sessionRoot, first.session.sessionRoot);
+  assert.throws(() => buildDebugUiProtocol({ trace: second.trace, debugSession: first.session }),
+    { code: 'RCL_DEBUG_UI_SESSION_TRACE_BINDING' });
+
+  const staleTrace = structuredClone(first.trace);
+  staleTrace.events[0].kind = 'stale';
+  assert.throws(() => buildDebugUiProtocol({ trace: staleTrace }), { code: 'RCL_DEBUG_TRACE_ROOT_MISMATCH' });
+  const staleSession = structuredClone(first.session);
+  staleSession.frames[0].eventKind = 'stale';
+  assert.throws(() => buildDebugUiProtocol({ debugSession: staleSession }), { code: 'RCL_DEBUG_SESSION_ROOT_MISMATCH' });
+
+  const directory = tmpdir('debug-ui-binding');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const sessionPath = path.join(directory, 'debug-session.json');
+  const output = path.join(directory, 'reports');
+  fs.writeFileSync(sessionPath, JSON.stringify(first.session));
+  fs.writeFileSync(path.join(directory, 'trace.json'), JSON.stringify(second.trace));
+  const cli = path.join(PACKAGE_ROOT, 'src', 'cli.mjs');
+  const command = spawnSync(process.execPath, [cli, 'debug-ui-protocol', sessionPath, output], { encoding: 'utf8' });
+  assert.equal(command.status, 1);
+  assert.match(command.stderr, /RCL_DEBUG_UI_SESSION_TRACE_BINDING/u);
+  assert.equal(fs.existsSync(output), false);
+});
+
 test('P4.2 Profiler Debug UI integrated run links trace, session, profiler, bundle and protocol roots', () => {
   const result = runProfilerDebugUi({ source: DEFAULT_DEBUG_REPLAY_SOURCE, typeModuleSources: DEFAULT_DEBUG_REPLAY_TYPE_MODULES, debugConfig: DEBUG_CONFIG });
   assert.equal(result.ok, true);

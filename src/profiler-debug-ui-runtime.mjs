@@ -11,8 +11,8 @@ import {
   replayTrace,
 } from './debug-replay-runtime.mjs';
 import {
-  RCL_DEBUG_SESSION_FORMAT,
   runDebugSession,
+  verifyDebugSessionDocument,
 } from './debug-session-runtime.mjs';
 
 export const RCL_PROFILER_DEBUG_UI_VERSION = '0.40.0-alpha.1';
@@ -331,12 +331,20 @@ function compactFrame(frame) {
 
 export function buildDebugUiProtocol({ trace, debugSession, profiler, replayBundle } = {}) {
   if (!trace && !debugSession) throw new TypeError('trace or debugSession is required');
-  const session = debugSession ?? null;
+  const session = debugSession ? verifyDebugSessionDocument(debugSession) : null;
+  const traceReplay = trace ? replayTrace(trace) : null;
+  if (traceReplay && !traceReplay.deterministicReplay) {
+    throw new RCLError(traceReplay.failureCode, 'Debug UI trace evidence failed replay verification');
+  }
+  if (trace && session && ['programRoot', 'traceRoot', 'summaryRoot', 'lockRoot', 'sourceMapRoot']
+    .some(key => (trace[key] ?? null) !== (session[key] ?? null))) {
+    throw new RCLError('RCL_DEBUG_UI_SESSION_TRACE_BINDING', 'Debug UI trace does not match the debug session');
+  }
   const frames = session?.frames ?? (trace?.events ?? []).map((event, index) => ({ frameIndex: index, seq: event.seq, eventKind: event.kind, facet: event.facet ?? null, source: event.source ?? null, rbc: event.rbc ?? null, stopKind: null, breakHits: [] }));
   const currentFrame = session?.cursor ? frames[session.cursor.frameIndex] : frames[0] ?? null;
   const variables = variableRowsFromWindow(session?.cursorVariableWindow);
   const profile = profiler ?? (trace ? buildProfilerReportFromTrace(trace) : null);
-  const replay = replayBundle ?? (trace ? buildReplayInputBundle(trace) : null);
+  const replay = replayBundle ?? (trace ? buildReplayInputBundle(trace, { replay: traceReplay }) : null);
   const messages = [
     { seq: 1, type: 'response', command: 'initialize', success: true, body: { adapterID: 'rcl-debug-ui-seed', supportsStep: Boolean(session), supportsConfigurationDoneRequest: false, supportsSetVariable: false, supportsProfiler: Boolean(profile), supportsReplayBundle: Boolean(replay) } },
     { seq: 2, type: 'event', event: 'loadedSource', body: { program: trace?.program ?? session?.program ?? null, programRoot: trace?.programRoot ?? session?.programRoot ?? null, sourceMapRoot: trace?.sourceMapRoot ?? session?.sourceMapRoot ?? null } },
@@ -439,8 +447,8 @@ export function buildDebugUiProtocolFromFiles(sessionPath, outputDir = null, opt
   const profilerPath = options.profilerPath ?? path.join(baseDir, 'profiler-report.json');
   const replayBundlePath = options.replayBundlePath ?? path.join(baseDir, 'replay-input-bundle.json');
   const trace = fs.existsSync(tracePath) ? readJson(tracePath) : null;
-  const profiler = fs.existsSync(profilerPath) ? readJson(profilerPath) : (trace ? buildProfilerReportFromTrace(trace) : null);
-  const replayBundle = fs.existsSync(replayBundlePath) ? readJson(replayBundlePath) : (trace ? buildReplayInputBundle(trace) : null);
+  const profiler = fs.existsSync(profilerPath) ? readJson(profilerPath) : null;
+  const replayBundle = fs.existsSync(replayBundlePath) ? readJson(replayBundlePath) : null;
   const protocol = buildDebugUiProtocol({ trace, debugSession, profiler, replayBundle });
   if (outputDir) {
     fs.mkdirSync(outputDir, { recursive: true });
