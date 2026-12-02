@@ -3,11 +3,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
 import { decodeBytecode } from './bytecode.mjs';
 import { buildLinuxResidentCompiler } from './linux-resident-compiler-build.mjs';
 import { publishBytecode } from './native-bytecode-output.mjs';
-import { ensureNativeCompilerOutputIsSeparate, RCLNativeVMError, runNativeBytecode } from './native-vm.mjs';
+import { ensureNativeCompilerOutputIsSeparate, RCLNativeVMError, runNativeBytecode, validateNativeCompilerArtifact } from './native-vm.mjs';
+import { readNativeUtf8Lines } from './native-utf8-lines.mjs';
 import { RCL_SEMANTIC_STATE_ROOT_V2 } from './semantic-state-root.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -31,7 +31,6 @@ export async function createLinuxResidentCompiler() {
 async function openCompiler(directory, build, cleanup) {
   const token = randomUUID();
   const child = spawn(build.executable, [directory, token], { stdio: ['pipe', 'pipe', 'pipe'] });
-  const lines = createInterface({ input: child.stdout });
   let pending, terminalError, active, disposed;
   let stderr = '', request = 0;
   const fail = error => {
@@ -50,18 +49,22 @@ async function openCompiler(directory, build, cleanup) {
   child.stdin.on('error', error => { fail(error); child.kill(); });
   child.stderr.setEncoding('utf8');
   child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4096); });
-  lines.on('line', wire => {
-    try {
+  const lines = readNativeUtf8Lines(child.stdout, {
+    maxLineBytes: 1024 * 1024,
+    limitCode: 'RCLC_RESIDENT_REPLY_LIMIT',
+    invalidCode: 'RCLC_RESIDENT_REPLY_UTF8_INVALID',
+    onLine(wire) {
       if (!pending) throw errorWithCode('RCLC_RESIDENT_UNEXPECTED_REPLY');
       const payload = JSON.parse(wire);
       const waiter = pending;
       pending = undefined;
       clearTimeout(waiter.timer);
       waiter.resolve({ wire, payload });
-    } catch (error) {
+    },
+    onError(error) {
       fail(error);
       child.kill();
-    }
+    },
   });
   const receive = timeout => new Promise((resolve, reject) => {
     if (terminalError) { reject(terminalError); return; }
@@ -128,6 +131,8 @@ async function openCompiler(directory, build, cleanup) {
     }
     const bytecode = fs.readFileSync(output);
     if (bytecode.length !== metrics.bytes) throw errorWithCode('RCLC_RESIDENT_OUTPUT_LENGTH');
+    try { validateNativeCompilerArtifact(bytecode); }
+    catch (error) { throw errorWithCode('RCLC_RESIDENT_OUTPUT_INVALID', error.message); }
     if (outputPath !== undefined) {
       ensureNativeCompilerOutputIsSeparate(outputPath, inputs);
       publishBytecode(outputPath, bytecode);

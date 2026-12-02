@@ -14,7 +14,7 @@ import {
 import { captureSequenceSessionCheckpoint, encodeSequenceCheckpointState } from './session-checkpoint-state.mjs';
 import { defaultNativeExecutablePath } from './native-vm-materialization.mjs';
 import { nativeLinuxArtifactBinding } from './native-linux-build-contract.mjs';
-import { decodeUtf8 } from './utf8-file.mjs';
+import { readNativeUtf8Lines } from './native-utf8-lines.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -171,13 +171,11 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
   // A failed spawn emits close without exit. Subscribe before awaiting readiness.
   const processClosed = new Promise(resolve => child.once('close', resolve));
   let stderr = '', closed = false, state, stateRoot, initialStateRoot;
-  let lineChunks = [], lineBytes = 0;
   const waiters = [];
   const timeout = options.timeout ?? 30_000;
   const fail = error => {
     closed = true;
-    lineChunks = [];
-    lineBytes = 0;
+    lines.close();
     for (const waiter of waiters.splice(0)) { clearTimeout(waiter.timer); waiter.reject(error); }
   };
   const next = () => new Promise((resolve, reject) => {
@@ -193,38 +191,21 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
   child.on('error', error => fail(sessionError('RCL_SESSION_NATIVE_PROCESS', error.message)));
   child.on('close', (code, signal) => fail(sessionError(stderr.includes('RCL_SESSION_WRITER_BUSY_OR_LOCK_INVALID')
     ? 'RCL_SESSION_WRITER_BUSY_OR_LOCK_INVALID' : 'RCL_SESSION_NATIVE_CLOSED', `Native daemon exited ${code ?? signal}: ${stderr}`)));
-  function appendLine(chunk) {
-    lineBytes += chunk.length;
-    if (lineBytes > 16 * 1024 * 1024) {
-      fail(sessionError('RCL_SESSION_NATIVE_OUTPUT_LIMIT'));
-      child.kill();
-      return false;
-    }
-    lineChunks.push(chunk);
-    return true;
-  }
-  child.stdout.on('data', chunk => {
-    if (closed) return;
-    let start = 0;
-    for (let end = chunk.indexOf(0x0a); end !== -1; end = chunk.indexOf(0x0a, start)) {
-      if (!appendLine(chunk.subarray(start, end))) return;
-      start = end + 1;
+  const lines = readNativeUtf8Lines(child.stdout, {
+    maxLineBytes: 16 * 1024 * 1024,
+    limitCode: 'RCL_SESSION_NATIVE_OUTPUT_LIMIT',
+    invalidCode: 'RCL_SESSION_NATIVE_OUTPUT_INVALID',
+    onLine(line) {
+      if (!waiters.length) throw sessionError('RCL_SESSION_NATIVE_UNEXPECTED_OUTPUT');
+      const payload = JSON.parse(line);
       const waiter = waiters.shift();
-      if (!waiter) { fail(sessionError('RCL_SESSION_NATIVE_UNEXPECTED_OUTPUT')); child.kill(); return; }
       clearTimeout(waiter.timer);
-      const line = lineChunks.length === 1 ? lineChunks[0] : Buffer.concat(lineChunks, lineBytes);
-      lineChunks = [];
-      lineBytes = 0;
-      try { waiter.resolve(JSON.parse(decodeUtf8(line, 'RCL_SESSION_NATIVE_OUTPUT_INVALID'))); }
-      catch {
-        const error = sessionError('RCL_SESSION_NATIVE_OUTPUT_INVALID');
-        waiter.reject(error);
-        fail(error);
-        child.kill();
-        return;
-      }
-    }
-    if (start < chunk.length) appendLine(chunk.subarray(start));
+      waiter.resolve(payload);
+    },
+    onError(error) {
+      fail(sessionError(error.code ?? 'RCL_SESSION_NATIVE_OUTPUT_INVALID'));
+      child.kill();
+    },
   });
   const invalidEvidence = error => {
     const failure = sessionError('RCL_SESSION_NATIVE_EVIDENCE_INVALID', error.message, { cause: error.code ?? 'RCL_SESSION_NATIVE_REPLY_INVALID' });
