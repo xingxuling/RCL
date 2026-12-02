@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { assembleIrProgram, decodeBytecode } from '../src/bytecode.mjs';
 import { compileReality } from '../src/compiler.mjs';
 import { runReality } from '../src/runtime.mjs';
+import { verifySequenceConcatClone } from './selfhost-sequence-concat-probe.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const rclPath = path.join(root, 'selfhost', 'rcl-semantic-bytecode-stage2.rcl');
@@ -29,7 +30,6 @@ function instructionSummary(decoded) {
 }
 
 const rclSource = fs.readFileSync(rclPath, 'utf8');
-const runtimeSource = fs.readFileSync(path.join(root, 'src', 'runtime.mjs'), 'utf8');
 const compiled = compileReality(rclSource);
 const run = await runReality(compiled);
 const state = run.state;
@@ -47,7 +47,7 @@ const jsSha = sha256(jsBytecode);
 
 const checks = {
   rclCompilesAndRuns: state['selfhost.stage_status'] === 'RCL_OWNED_SEMANTIC_BYTECODE_SUBSET_VERIFIED',
-  runtimeSequenceConcatCloneFixed: runtimeSource.includes('left.map(item => structuredClone(item))'),
+  runtimeSequenceConcatCloneFixed: await verifySequenceConcatClone(),
   importsAndRequirementsValid: state['compiler.core_imports_valid'] === true
     && state['compiler.app_imports_valid'] === true
     && state['compiler.app_requirements_valid'] === true,
@@ -95,7 +95,7 @@ const payload = {
   },
   boundaries: {
     implementedNow: 'RCL source executes module-aware parsing, import/require validation, symbol resolution, semantic nodes, IR lowering, and RBC byte encoding for a facet subset.',
-    fixedRuntimeBug: 'sequence_concat now clones elements through an arrow wrapper so structuredClone does not receive Array.map index arguments.',
+    fixedRuntimeBug: 'sequence_concat preserves the order, nesting, and original AST literal spelling of both input sequences.',
     notYetImplemented: 'Whole-language parser coverage, rule semantics, full bytecode lowering parity, runtime self-hosting, and native fixed-point execution remain outside this stage.',
     nextTarget: state['selfhost.next_rewrite_target'],
   },
