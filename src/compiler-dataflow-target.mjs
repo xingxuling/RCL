@@ -39,8 +39,13 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     const directory = fs.mkdtempSync(path.join(stageRoot, 'rcl-compiler-flow-'));
     let compilerRoot, channel, processHost, buildChannel, buildHost, worker;
     function removeWorkspaces() {
-      fs.rmSync(directory, { recursive: true, force: true });
-      if (compilerRoot) fs.rmSync(compilerRoot, { recursive: true, force: true });
+      const failures = [];
+      for (const workspace of compilerRoot ? [directory, compilerRoot] : [directory]) {
+        try { fs.rmSync(workspace, { recursive: true, force: true }); }
+        catch (error) { failures.push(error); }
+      }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, 'RCLC_FLOW_CLEANUP_FAILED');
     }
     try {
       channel = new MessageChannel();
@@ -63,7 +68,8 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
       channel?.port2.close();
       buildChannel?.port1.close();
       buildChannel?.port2.close();
-      removeWorkspaces();
+      try { removeWorkspaces(); }
+      catch (cleanupError) { error.cleanupErrors = [{ role, error: cleanupError }]; }
       throw error;
     }
     let pending, sequence = 0, readyResolve, readyReject, ended = false, retiredRequestId, shutdown;
@@ -175,13 +181,17 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     await Promise.all([compiler.ready,execution.ready]);
     if(compiler.threadId===execution.threadId)throw new Error('RCLC_FLOW_DISTINCT_WORKERS_REQUIRED');
   }catch(error){
-    await Promise.allSettled(peers.map(async peer=>{
+    const cleanup = await Promise.allSettled(peers.map(async peer=>{
       // A peer can still be waiting for its first reply, including when the second constructor throws.
       void peer.ready.catch(() => {});
       if (peer.greeted) { await peer.shutdown(); return; }
       await peer.worker.terminate();
-      await peer.exit;
+      const { cleanupError } = await peer.exit;
+      if (cleanupError) throw cleanupError;
     }));
+    const cleanupErrors = cleanup.flatMap((outcome, index) => outcome.status === 'rejected'
+      ? [{ role: peers[index].role, error: outcome.reason }] : []);
+    if (cleanupErrors.length) error.cleanupErrors = [...(error.cleanupErrors ?? []), ...cleanupErrors];
     throw error;
   }
   const assets = [execution.binding.vm, compiler.binding.compiler.binary, ...compiler.binding.compiler.sourceBindings];
