@@ -22,6 +22,7 @@ import {
   buildReplayInputBundle,
   verifyReplayInputBundle,
   buildDebugUiProtocol,
+  buildDebugUiProtocolFromFiles,
   runProfilerDebugUi,
   writeProfilerDebugUiReports,
   runProfilerDemo,
@@ -224,6 +225,35 @@ test('debug UI rejects stale or unrelated profiler and replay artifacts', t => {
   const accepted = spawnSync(process.execPath, args, { encoding: 'utf8' });
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.equal(JSON.parse(accepted.stdout).replayBundleRoot, replayBundle.bundleRoot);
+});
+
+test('debug UI file export requires explicit evidence paths and checks discovered documents', t => {
+  const built = runDebugSession({ source: 'reality Evidence { facet value : Number = 8 }', typeModuleSources: {} });
+  assert.equal(built.ok, true);
+  const directory = tmpdir('debug-ui-evidence');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const sessionPath = path.join(directory, 'session.json');
+  const tracePath = path.join(directory, 'bound-trace.json');
+  const profilePath = path.join(directory, 'profiler-report.json');
+  const output = path.join(directory, 'out');
+  fs.writeFileSync(sessionPath, JSON.stringify(built.session));
+  for (const option of ['tracePath', 'profilerPath', 'replayBundlePath']) {
+    const missing = path.join(directory, 'missing.json');
+    assert.throws(() => buildDebugUiProtocolFromFiles(sessionPath, output, { [option]: missing }), { code: 'ENOENT', path: missing });
+    assert.equal(fs.existsSync(output), false);
+  }
+  fs.writeFileSync(profilePath, 'null');
+  assert.throws(() => buildDebugUiProtocolFromFiles(sessionPath, output), { code: 'RCL_DEBUG_UI_EVIDENCE_INVALID' });
+  assert.equal(fs.existsSync(output), false);
+  fs.rmSync(profilePath);
+  assert.equal(buildDebugUiProtocolFromFiles(sessionPath).sessionRoot, built.session.sessionRoot);
+
+  fs.writeFileSync(tracePath, JSON.stringify(built.trace));
+  const extended = buildDebugUiProtocolFromFiles(sessionPath, output, { tracePath });
+  assert.equal(extended.traceRoot, built.trace.traceRoot);
+  assert.ok(extended.profilerRoot);
+  assert.ok(extended.replayBundleRoot);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(output, 'debug-ui-protocol.json'), 'utf8')).protocolRoot, extended.protocolRoot);
 });
 
 test('P4.2 Profiler Debug UI integrated run links trace, session, profiler, bundle and protocol roots', () => {

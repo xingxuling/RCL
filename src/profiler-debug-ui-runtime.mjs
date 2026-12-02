@@ -459,15 +459,26 @@ export function writeReplayInputBundle(tracePath, outputDir, options = {}) {
   };
 }
 
+function readDebugUiEvidence(explicitPath, defaultPath) {
+  const filePath = explicitPath ?? defaultPath;
+  try {
+    const evidence = readUtf8JsonFile(filePath);
+    if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) {
+      throw new RCLError('RCL_DEBUG_UI_EVIDENCE_INVALID', `Expected a debug UI evidence document at '${filePath}'`, { filePath });
+    }
+    return evidence;
+  } catch (error) {
+    if (explicitPath == null && error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 export function buildDebugUiProtocolFromFiles(sessionPath, outputDir = null, options = {}) {
   const debugSession = readJson(sessionPath);
   const baseDir = path.dirname(sessionPath);
-  const tracePath = options.tracePath ?? path.join(baseDir, 'trace.json');
-  const profilerPath = options.profilerPath ?? path.join(baseDir, 'profiler-report.json');
-  const replayBundlePath = options.replayBundlePath ?? path.join(baseDir, 'replay-input-bundle.json');
-  const trace = fs.existsSync(tracePath) ? readJson(tracePath) : null;
-  const profiler = fs.existsSync(profilerPath) ? readJson(profilerPath) : null;
-  const replayBundle = fs.existsSync(replayBundlePath) ? readJson(replayBundlePath) : null;
+  const trace = readDebugUiEvidence(options.tracePath, path.join(baseDir, 'trace.json'));
+  const profiler = readDebugUiEvidence(options.profilerPath, path.join(baseDir, 'profiler-report.json'));
+  const replayBundle = readDebugUiEvidence(options.replayBundlePath, path.join(baseDir, 'replay-input-bundle.json'));
   const protocol = buildDebugUiProtocol({ trace, debugSession, profiler, replayBundle });
   if (outputDir) {
     fs.mkdirSync(outputDir, { recursive: true });
