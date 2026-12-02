@@ -12,6 +12,37 @@ import {DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,readSelfHostedCompilerSo
 
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
 
+test('resident HTTP startup removes its owned directory when process creation throws', { skip: !linuxHost }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-startup-test-'));
+  const previous = process.env.TMPDIR;
+  const spawn = childProcess.spawn;
+  const spawnError = Object.assign(new Error('worker process unavailable'), { code: 'EAGAIN' });
+  let owned;
+  try {
+    process.env.TMPDIR = directory;
+    t.mock.method(childProcess, 'spawn', (command, args, options) => {
+      if (Array.isArray(args) && path.basename(args[0] ?? '') === 'resident-compiler-http-worker.mjs') {
+        owned = args[1];
+        assert.equal(path.dirname(owned), directory);
+        assert.equal(fs.existsSync(owned), true);
+        throw spawnError;
+      }
+      return spawn(command, args, options);
+    });
+    syncBuiltinESMExports();
+    await assert.rejects(createResidentCompilerHttpTarget({ host: 'linux' }), error => error === spawnError);
+    assert.ok(owned);
+    assert.equal(fs.existsSync(owned), false);
+    assert.deepEqual(fs.readdirSync(directory), []);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    if (previous === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previous;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('authenticated HTTP worker self-compiles dynamic generations, owns native execution and recovers after rejection',{
   skip:!linuxHost&&process.platform!=='win32',
 },async(t)=>{
@@ -113,7 +144,7 @@ test('authenticated HTTP worker self-compiles dynamic generations, owns native e
   }
 });
 
-test('resident HTTP worker checks its bound VM around real dispatch', { skip: !linuxHost }, async t => {
+test('resident HTTP worker verifies VM binding and preserves rejected execution evidence', { skip: !linuxHost }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-vm-binding-test-'));
   const mode = path.join(directory, 'mode');
   const dispatch = path.join(directory, 'dispatch');
@@ -144,9 +175,12 @@ test('resident HTTP worker checks its bound VM around real dispatch', { skip: !l
       'childProcess.execFile = (command, args, options, callback) => {',
       '  if (command !== vm) return exec(command, args, options, callback);',
       "  fs.appendFileSync(dispatchFile, 'x');",
-      '  return exec(command, args, options, (...result) => {',
-      "    if (mode() === 'after') finished = true;",
-      '    callback(...result);',
+      '  return exec(command, args, options, (error, stdout, stderr) => {',
+      '    const fault = mode();',
+      "    if (fault === 'after') finished = true;",
+      "    if (fault === 'invalid-utf8') stdout = Buffer.concat([stdout, Buffer.from([0x80])]);",
+      "    if (fault === 'state-root') stdout = Buffer.from(JSON.stringify({ ...JSON.parse(stdout), stateRoot: '0'.repeat(64) }));",
+      '    callback(error, stdout, stderr);',
       '  });',
       '};',
       'syncBuiltinESMExports();',
@@ -178,9 +212,23 @@ test('resident HTTP worker checks its bound VM around real dispatch', { skip: !l
     });
     assert.equal(fs.readFileSync(dispatch, 'utf8'), 'x');
 
+    for (const [fault, code] of [['invalid-utf8', 'RCLC_HTTP_NATIVE_UTF8_INVALID'], ['state-root', 'RCL_NATIVE_STATE_ROOT_MISMATCH']]) {
+      await t.test(`keeps process evidence for ${fault}`, async () => {
+        fs.writeFileSync(mode, fault);
+        await assert.rejects(target.execute(bytecode, root), error => {
+          assert.equal(error.code, code);
+          const trace = error.httpTrace.reply.nativeExecutionTrace;
+          assert.equal(trace.status, 0);
+          assert.ok(trace.pid > 0);
+          assert.match(trace.stdoutHash, /^[0-9a-f]{64}$/u);
+          assert.equal(fs.existsSync(trace.args[0]), false);
+          return true;
+        });
+      });
+    }
     fs.writeFileSync(mode, 'normal');
     assert.equal((await target.execute(bytecode, root)).result.state.value, 17);
-    assert.equal(fs.readFileSync(dispatch, 'utf8'), 'xx');
+    assert.equal(fs.readFileSync(dispatch, 'utf8'), 'xxxx');
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();

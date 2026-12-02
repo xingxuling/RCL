@@ -69,15 +69,20 @@ const server=http.createServer(async(request,response)=>{
             signal: error?.signal ?? null, stdoutBytes: stdout ?? Buffer.alloc(0), stderrBytes: stderr ?? Buffer.alloc(0) }));
       });
     });
-    const stdout = execution.status === 0 ? decodeUtf8(stdoutBytes, 'RCLC_HTTP_NATIVE_UTF8_INVALID') : stdoutBytes.toString('utf8');
-    const stderr = execution.status === 0 ? decodeUtf8(stderrBytes, 'RCLC_HTTP_NATIVE_UTF8_INVALID') : stderrBytes.toString('utf8');
-    const native = { ...execution, stdout, stderr, stdoutHash: sha(stdoutBytes), stderrHash: sha(stderrBytes) };
-    if(native.status!==0){const error=new Error(native.stdout+'\n'+native.stderr);error.nativeExecutionTrace=native;throw error;}
-    try { verifyVmBinding(); }
-    catch (error) { throw Object.assign(error, { nativeExecutionTrace: native }); }
-    const result=verifyNativeSemanticStateRoot(JSON.parse(native.stdout),{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});
-    if(result.sourceRoot!==body.sourceRoot)throw new Error('RCLC_HTTP_EXECUTION_SOURCE_BINDING');
-    send(response,200,{ok:true,requestId,requestHash,requestSequence,artifactHash:body.artifactHash,result,nativeExecutionTrace:native});
+    const native = { ...execution, stdout: undefined, stderr: undefined, stdoutHash: sha(stdoutBytes), stderrHash: sha(stderrBytes) };
+    try {
+      if (native.status !== 0) throw new Error(stdoutBytes.toString('utf8') + '\n' + stderrBytes.toString('utf8'));
+      native.stdout = decodeUtf8(stdoutBytes, 'RCLC_HTTP_NATIVE_UTF8_INVALID');
+      native.stderr = decodeUtf8(stderrBytes, 'RCLC_HTTP_NATIVE_UTF8_INVALID');
+      verifyVmBinding();
+      const result=verifyNativeSemanticStateRoot(JSON.parse(native.stdout),{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});
+      if(result.sourceRoot!==body.sourceRoot)throw new Error('RCLC_HTTP_EXECUTION_SOURCE_BINDING');
+      send(response,200,{ok:true,requestId,requestHash,requestSequence,artifactHash:body.artifactHash,result,nativeExecutionTrace:native});
+    } catch (error) {
+      native.stdout ??= stdoutBytes.toString('utf8');
+      native.stderr ??= stderrBytes.toString('utf8');
+      throw Object.assign(error, { nativeExecutionTrace: native });
+    }
   }catch(error){send(response,400,{ok:false,code:error.code??'RCLC_HTTP_REQUEST_FAILED',message:error.message,
     nativeCompilerTrace:error.compilerTrace??null,nativeExecutionTrace:error.nativeExecutionTrace??null});}
   finally{busy=false;}

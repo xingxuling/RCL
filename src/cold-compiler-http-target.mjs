@@ -6,6 +6,7 @@ import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
 import {buildLinuxResidentCompiler} from './linux-resident-compiler-build.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
+import {bindFilePath} from './atomic-file-output.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {createResidentCompilerHttpTarget} from './resident-compiler-http-target.mjs';
@@ -39,10 +40,12 @@ export async function createColdCompilerHttpTarget({host='windows'}={}){
     referenceCompilationUsed:false,referenceExecutionUsed:false,warmReuse:false,
     cloudDeploymentClaimed:false,securitySandboxClaimed:false};
   let closed=false,sequence=0,active,disposed;
-  async function invoke(inputs,operation,outputFile){
+  async function invoke(files,operation,outputFile){
     if(closed)throw new Error('RCLC_COLD_CLOSED');
     if(active)throw new Error('RCLC_COLD_BACKPRESSURE');
-    if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+    const inputs = files.map(bindFilePath);
+    const destination = bindFilePath(outputFile);
+    if (destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
     active=(async()=>{
       const started=performance.now(),invocation={format:'rcl.cold-compiler-invocation.v1',id:randomUUID(),sequence:++sequence};
       let directory,service,result,failure;
@@ -70,9 +73,13 @@ export async function createColdCompilerHttpTarget({host='windows'}={}){
         invocation.ms=performance.now()-started;
       }
       if(failure){failure.coldInvocation=invocation;throw failure;}
-      if (outputFile) {
-        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-        publishBytecode(outputFile, result.bytecode);
+      if (destination) {
+        try {
+          ensureNativeCompilerOutputIsSeparate(destination, inputs);
+          publishBytecode(destination, result.bytecode);
+        } catch (error) {
+          throw Object.assign(error, { coldInvocation: invocation, httpTrace: result.httpTrace, nativeCompilerTrace: result.nativeCompilerTrace });
+        }
       }
       return{...result,coldInvocation:invocation,ms:invocation.ms};
     })();

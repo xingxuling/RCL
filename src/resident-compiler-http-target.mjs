@@ -18,11 +18,14 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   if(host==='windows'&&process.platform!=='win32')throw new Error('RCLC_HTTP_WINDOWS_REQUIRED');
   if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw new Error('RCLC_HTTP_LINUX_X64_REQUIRED');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-resident-http-')),token=randomBytes(32).toString('hex');
-  const worker=path.join(ROOT,'src/resident-compiler-http-worker.mjs'),child=spawn(process.execPath,[worker,directory,token,host],{stdio:['ignore','pipe','pipe'],windowsHide:true});
+  const worker=path.join(ROOT,'src/resident-compiler-http-worker.mjs');
+  function cleanup(){if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-resident-http-'))throw new Error('RCLC_HTTP_CLEANUP_SCOPE');fs.rmSync(directory,{recursive:true,force:true});}
+  let child;
+  try { child=spawn(process.execPath,[worker,directory,token,host],{stdio:['ignore','pipe','pipe'],windowsHide:true}); }
+  catch (error) { cleanup(); throw error; }
   const lines=readline.createInterface({input:child.stdout});let stderr='',closed=false,active,disposed;
   child.stderr.on('data',b=>{stderr=(stderr+b.toString()).slice(-16384);});
   const exit=new Promise(resolve=>child.once('close',(code,signal)=>{closed=true;resolve({pid:child.pid,code,signal});}));
-  function cleanup(){if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-resident-http-'))throw new Error('RCLC_HTTP_CLEANUP_SCOPE');fs.rmSync(directory,{recursive:true,force:true});}
   let ready;
   try{ready=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('RCLC_HTTP_READY_TIMEOUT')),host==='linux'?135000:15000);lines.once('line',line=>{clearTimeout(timer);try{resolve(JSON.parse(line));}catch(e){reject(e);}});child.once('error',e=>{clearTimeout(timer);reject(e);});exit.then(e=>{clearTimeout(timer);reject(new Error('RCLC_HTTP_STARTUP_EXIT:'+e.code+':'+stderr));});});
     if(ready?.status!=='ready'||ready.pid!==child.pid||ready.binding?.serverPid!==child.pid||!Number.isInteger(ready.port)||ready.port<1||ready.port>65535

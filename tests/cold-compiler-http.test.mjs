@@ -53,6 +53,16 @@ test('cold HTTP compiler uses actual supplied generations and closes every worke
     assert.deepEqual(fs.readFileSync(artifact),compiled.bytecode);
     const corrupt=path.join(directory,'corrupt.rbc');fs.writeFileSync(corrupt,'RCLB');fs.writeFileSync(file,text);
     await assert.rejects(()=>target.compile(corrupt,file),e=>{ended(e);return /RCL_NATIVE_TRUNCATED/u.test(e.message);});
+    const missingOutput = path.join(directory, 'uncreated', 'output.rbc');
+    await assert.rejects(target.compile(seed, file, missingOutput), error => {
+      assert.equal(error.code, 'ENOENT');
+      ended(error);
+      assert.equal(error.httpTrace.status, 200);
+      assert.equal(error.nativeCompilerTrace.metrics.status, 'ok');
+      assert.equal(error.nativeCompilerTrace.nativePid, error.coldInvocation.exit.compilerExit.pid);
+      return true;
+    });
+    assert.equal(fs.existsSync(missingOutput), false);
     const pendingRecovery=target.compile(seed,file),closing=target.dispose();
     assert.equal(target.dispose(),closing);
     await assert.rejects(()=>target.compile(seed,file),/RCLC_COLD_CLOSED/u);
