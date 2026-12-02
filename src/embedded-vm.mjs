@@ -16,10 +16,13 @@ export class EmbeddedNativeVm {
   #exit;
   #closing;
   #failure;
+  #timeout;
 
   constructor(bytecodeOrPath, options = {}) {
     const inMemory = Buffer.isBuffer(bytecodeOrPath) || bytecodeOrPath instanceof Uint8Array;
     if (!inMemory && typeof bytecodeOrPath !== 'string') throw new TypeError('EmbeddedNativeVm expects bytecode or a file path');
+    this.#timeout = options.timeout ?? 30_000;
+    if (!Number.isInteger(this.#timeout) || this.#timeout < 1 || this.#timeout > 2_147_483_647) throw new RangeError('Embedded VM timeout must be a positive millisecond interval');
     this.daemonPath = options.daemonPath ?? DEFAULT_NATIVE_DAEMON_PATH;
     if (!fs.existsSync(this.daemonPath)) throw new Error(`RCL daemon missing at ${this.daemonPath}`);
     const observedDaemonSha256 = fs.statSync(this.daemonPath).isFile() ? daemonDigest(this.daemonPath) : undefined;
@@ -49,11 +52,12 @@ export class EmbeddedNativeVm {
       onLine: line => {
         if (!this.pending.length) throw Object.assign(new Error('Unexpected embedded VM reply'), { code: 'RCL_EMBEDDED_VM_UNEXPECTED_REPLY' });
         const payload = JSON.parse(line);
-        this.pending.shift().resolve(payload);
+        const waiter = this.pending.shift();
+        clearTimeout(waiter.timer);
+        waiter.resolve(payload);
       },
       onError: error => {
-        this.#fail(error.code ? error : Object.assign(error, { code: 'RCL_EMBEDDED_VM_OUTPUT_INVALID' }));
-        this.process.kill();
+        this.#abort(error.code ? error : Object.assign(error, { code: 'RCL_EMBEDDED_VM_OUTPUT_INVALID' }));
       },
     });
     this.#exit = new Promise(resolve => this.process.once('close', (code, signal) => {
@@ -61,7 +65,7 @@ export class EmbeddedNativeVm {
       resolve();
     }));
     this.process.on('error', error => this.#fail(error));
-    this.process.stdin.on('error', error => { this.#fail(error); this.process.kill(); });
+    this.process.stdin.on('error', error => this.#abort(error));
     this.ready = this.#next().then(reply => {
       if (reply?.status !== 'ready') throw Object.assign(new Error('Embedded VM did not become ready'), { code: 'RCL_EMBEDDED_VM_NOT_READY' });
       let current;
@@ -80,12 +84,27 @@ export class EmbeddedNativeVm {
   #fail(error) {
     this.#failure ??= error;
     this.lines.close();
-    for (const waiter of this.pending.splice(0)) waiter.reject(this.#failure);
+    for (const waiter of this.pending.splice(0)) {
+      clearTimeout(waiter.timer);
+      waiter.reject(this.#failure);
+    }
+  }
+  #abort(error) {
+    this.#fail(error);
+    this.process.kill();
+    this.close().catch(() => {});
   }
   #removeTempDir() {
     if (this.tempDir) fs.rmSync(this.tempDir, { recursive: true, force: true });
   }
-  #next() { return new Promise((resolve, reject) => this.pending.push({ resolve, reject })); }
+  #next() {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#abort(Object.assign(new Error('Embedded VM did not respond in time'), { code: 'RCL_EMBEDDED_VM_TIMEOUT' }));
+      }, this.#timeout);
+      this.pending.push({ resolve, reject, timer });
+    });
+  }
   async #command(command) {
     await this.ready;
     if (this.#closing) throw Object.assign(new Error('RCL embedded VM is closing or closed'), { code: 'RCL_EMBEDDED_VM_CLOSED' });

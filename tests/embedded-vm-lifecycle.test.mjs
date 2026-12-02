@@ -132,3 +132,28 @@ test('embedded VM checks the daemon digest both before dispatch and after readin
     finally { fs.rmSync(directory, { recursive: true, force: true }); }
   }
 });
+
+test('embedded VM times out on a silent startup or command and closes the process', { skip: process.platform === 'win32', timeout: 5000 }, async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-embedded-timeout-'));
+  const file = path.join(directory, 'silent-daemon');
+  let vm;
+  try {
+    for (const sendGreeting of [false, true]) {
+      const greeting = sendGreeting ? `printf '%s\\n' '{"status":"ready"}'\n` : '';
+      fs.writeFileSync(file, '#!/bin/sh\n' + greeting + 'while IFS= read -r line; do [ "$line" != QUIT ] || exit 0; done\n', { mode: 0o700 });
+      vm = new EmbeddedNativeVm(bytecode, { daemonPath: file, timeout: 250 });
+      if (sendGreeting) {
+        await vm.ready;
+        const first = vm.run();
+        const second = vm.run();
+        await Promise.all([first, second].map(operation => assert.rejects(operation, { code: 'RCL_EMBEDDED_VM_TIMEOUT' })));
+      } else await assert.rejects(vm.ready, { code: 'RCL_EMBEDDED_VM_TIMEOUT' });
+      await vm.close();
+      assert.equal(fs.existsSync(vm.tempDir), false);
+      assert.throws(() => process.kill(vm.process.pid, 0), { code: 'ESRCH' });
+    }
+  } finally {
+    try { await vm?.close(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  }
+});
