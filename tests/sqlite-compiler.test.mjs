@@ -143,6 +143,52 @@ test('SQLite verifies stored artifacts and source text before using their hash k
       database.prepare('DELETE FROM artifacts WHERE hash=?').run(extraHash);
     }
   });
+  await t.test('reports only the rolled-back job when a second connection immediately writes', caseTest => {
+    const exec = DatabaseSync.prototype.exec;
+    const counts = target.inspectCounts();
+    const extraHash = digest(mutated);
+    let changed = false;
+    caseTest.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+      const result = exec.call(this, sql);
+      if (!changed && sql === 'ROLLBACK' && this !== database) {
+        changed = true;
+        database.prepare('INSERT INTO artifacts(hash,bytecode) VALUES (?,?)').run(extraHash, mutated);
+      }
+      return result;
+    });
+    try {
+      assert.throws(() => target.compile(DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH, file, output, {
+        expectedArtifactHash: '0'.repeat(64),
+      }), error => {
+        assert.match(error.message, /EXPECTED_ARTIFACT_MISMATCH/u);
+        assert.equal(error.transaction.completion, 'ROLLBACK');
+        assert.deepEqual(error.transaction.before, counts);
+        assert.deepEqual(error.transaction.after, counts);
+        assert.equal(error.transaction.persisted, null);
+        return true;
+      });
+      assert.equal(changed, true);
+      assert.equal(target.inspectCounts().artifacts, counts.artifacts + 1);
+    } finally {
+      caseTest.mock.restoreAll();
+      database.prepare('DELETE FROM artifacts WHERE hash=?').run(extraHash);
+    }
+  });
+  await t.test('reports a committed compile when filesystem publication fails', () => {
+    const blocked = path.join(directory, 'directory-instead-of-output');
+    fs.mkdirSync(blocked);
+    const counts = target.inspectCounts();
+    assert.throws(() => compile(blocked), error => {
+      assert.equal(error.code, 'EISDIR');
+      assert.equal(error.transaction.completion, 'COMMIT');
+      assert.deepEqual(target.inspectJob(error.transaction.id), error.transaction.persisted);
+      assert.equal(error.nativeTrace.artifactHash, digest(bytecode));
+      return true;
+    });
+    assert.equal(target.inspectCounts().jobs, counts.jobs + 1);
+    assert.deepEqual(fs.readdirSync(blocked), []);
+    assert.ok(fs.readdirSync(directory).every(name => !name.startsWith('.rcl-output-')));
+  });
   assert.deepEqual(compile(output).bytecode, bytecode);
   assert.equal(target.execute(artifact, decoded.sourceRoot).result.state.value, 5);
 });

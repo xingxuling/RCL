@@ -173,7 +173,11 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
       return{bytecode:output,result:kind==='execute'?result:undefined,nativeTrace:structuredClone(lastNative),transaction:trace};
     }catch(error){
       if(trace.completion==='COMMIT'){error.nativeTrace=lastNative?structuredClone(lastNative):null;error.transaction=trace;throw error;}
-      if(db.isTransaction)db.exec('ROLLBACK');trace.completion='ROLLBACK';trace.after=stats();trace.sqlInvocations=sqlInvocations-beforeInvocations;trace.persisted=row(id);
+      if (db.isTransaction) db.exec('ROLLBACK');
+      trace.completion = 'ROLLBACK';
+      trace.after = { ...trace.before, isTransaction: db.isTransaction };
+      trace.sqlInvocations = sqlInvocations - beforeInvocations;
+      trace.persisted = null;
       const failure=lastFailure??error;failure.nativeTrace=lastNative?structuredClone(lastNative):null;failure.transaction=trace;throw failure;
     }
   }
@@ -187,8 +191,14 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
       if(!Buffer.from(source,'utf8').equals(sourceBytes))throw new Error('RCLC_SQLITE_SOURCE_UTF8');
       const result=transaction('compile',fs.readFileSync(compilerFile),source,null,options.expectedArtifactHash);
       if (outputFile) {
-        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-        publishBytecode(outputFile, result.bytecode);
+        try {
+          ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+          publishBytecode(outputFile, result.bytecode);
+        } catch (error) {
+          error.transaction = result.transaction;
+          error.nativeTrace = result.nativeTrace;
+          throw error;
+        }
       }
       return{...result,ms:performance.now()-started};
     },
