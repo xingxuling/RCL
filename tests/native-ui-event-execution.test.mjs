@@ -7,6 +7,7 @@ import {UI_PROFILE,uiVariant,UI_EVENTS} from '../scripts/k400-ui-definitions.mjs
 import {lowerNativeUiEvent,projectNativeUiResult} from '../src/ui/native-event-lowering.mjs';
 import {createNativeUiEventRuntime} from '../src/ui/native-event-runtime.mjs';
 import {createNativeUiWebBridge} from '../src/ui/native-web-bridge.mjs';
+import {createPortableNativeTarget} from '../src/portable-native-vm.mjs';
 import {runReality} from '../src/runtime.mjs';
 const source=UI_PROFILE.source();
 const example = (name) => readFileSync(new URL('../examples/native-ui/' + name + '.rcl', import.meta.url), 'utf8');
@@ -80,6 +81,28 @@ test('native event receipts capture the submitted event before asynchronous exec
     denied.nodeId = 'changed by caller';
     await assert.rejects(failure, /RCL_AUTHORITY_DENIED/u);
     assert.deepEqual(runtime.failures().at(-1).event, UI_EVENTS[0]);
+  } finally { await runtime.dispose(); }
+});
+
+test('an in-flight snapshot observes the new native projection and revision together', async () => {
+  const portable = createPortableNativeTarget(process.platform === 'linux' ? 'linux' : 'windows');
+  let concurrentSnapshot;
+  const runtime = await createNativeUiEventRuntime(source, { factory: () => ({
+    ...portable,
+    execute(...args) {
+      const result = portable.execute(...args);
+      if (concurrentSnapshot) {
+        // Observe between publishing the projection and settling the public dispatch promise.
+        queueMicrotask(() => queueMicrotask(() => { concurrentSnapshot = runtime.snapshot(); }));
+      }
+      return result;
+    },
+  }) });
+  try {
+    concurrentSnapshot = runtime.snapshot();
+    await runtime.dispatch(UI_EVENTS[0]);
+    assert.equal(concurrentSnapshot.revision, 1);
+    assert.deepEqual(concurrentSnapshot, runtime.snapshot());
   } finally { await runtime.dispose(); }
 });
 
