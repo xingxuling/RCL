@@ -268,6 +268,53 @@ test('portable real-time VM runs the captured artifact when its original file ch
   }
 });
 
+test('portable real-time VM preserves execution evidence when its controller disconnects', { skip: !linuxHost && process.platform !== 'win32' }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-realtime-test-'));
+  const source = 'reality TimedOwnerDisconnect { facet value : Number = 40 }';
+  const artifact = path.join(directory, 'program.rbc');
+  const root = compileReality(source).programRoot;
+  const spawn = childProcess.spawn;
+  let target;
+  try {
+    fs.writeFileSync(artifact, compileRealityToBytecode(source));
+    t.mock.method(childProcess, 'spawn', function (command, args, options) {
+      const child = spawn.call(this, command, args, options);
+      if (!/^rclvmd(?:\.exe)?$/iu.test(path.basename(command))) return child;
+      const write = child.stdin.write;
+      child.stdin.write = function (frame, ...args) {
+        if (typeof frame === 'string' && frame.startsWith('STEP 1 publish ')) {
+          assert.equal(child.kill('SIGKILL'), true);
+          return false;
+        }
+        return write.call(this, frame, ...args);
+      };
+      return child;
+    });
+    syncBuiltinESMExports();
+    target = await createPortableRealtimeTarget({ host: linuxHost ? 'linux' : 'windows' });
+    await assert.rejects(target.execute(artifact, root), error => {
+      assert.equal(error.code, 'RCL_SESSION_NATIVE_CLOSED');
+      const failure = error.realtimeFailure;
+      assert.equal(failure.nativeTrace.exitObserved, true);
+      assert.equal(failure.nativeTrace.code, 0);
+      assert.equal(failure.settlement, undefined);
+      assert.equal(failure.settlementError.code, 'RCL_SESSION_NATIVE_CLOSED');
+      assert.equal(failure.snapshot.native.peerStatus, 'CLOSED');
+      assert.equal(failure.snapshot.state['job.active'], true);
+      assert.equal(failure.snapshot.state['job.completed'], 0);
+      return true;
+    });
+    const ledger = target.controllerLedger();
+    assert.deepEqual(ledger.map(item => item.command.rule), ['admit', 'publish', 'fail']);
+    assert.deepEqual(ledger.slice(1).map(item => item.error.code), ['RCL_SESSION_NATIVE_CLOSED', 'RCL_SESSION_NATIVE_CLOSED']);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await target?.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  }
+});
+
 test('portable real-time VM keeps submitted bytecode through a delayed release', { skip: !linuxHost && process.platform !== 'win32' }, async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-realtime-test-'));
   const source = 'reality TimedRelease { facet value : Number = 49 }';

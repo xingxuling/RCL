@@ -75,8 +75,22 @@ export async function createPortableRealtimeTarget({host='windows'}={}){
           started,release,deadline,admittedAt,publishedAt,timerCount,nativeTrace,entry,completion,snapshot:controller.snapshot(),ledgerRange:{start:ledgerStart,end:ledger.length}}};
       }catch(caught){
         nativeTrace=caught.nativeTrace??nativeTrace;
-        let settlement;if(admitted&&controller.snapshot().state['job.active'])settlement=await invoke({rule:'fail',inputs:{'event.now':performance.now(),'event.success':false,'event.cancelled':signal.aborted||caught.code==='RCL_REALTIME_CANCELLED'}});
-        caught.realtimeFailure={nonce,index,sourceRoot,artifactHash,started,release,deadline,timerCount,nativeTrace,entry,settlement,snapshot:controller.snapshot(),ledgerRange:{start:ledgerStart,end:ledger.length}};
+        let settlement, settlementError;
+        if (admitted && controller.snapshot().state['job.active']) {
+          try {
+            settlement = await invoke({ rule: 'fail', inputs: {
+              'event.now': performance.now(), 'event.success': false,
+              'event.cancelled': signal.aborted || caught.code === 'RCL_REALTIME_CANCELLED',
+            } });
+          } catch (error) {
+            settlementError = { code: error.code, message: error.message };
+          }
+        }
+        caught.realtimeFailure = {
+          nonce, index, sourceRoot, artifactHash, started, release, deadline, timerCount, nativeTrace, entry, settlement,
+          ...(settlementError ? { settlementError } : {}),
+          snapshot: controller.snapshot(), ledgerRange: { start: ledgerStart, end: ledger.length },
+        };
         throw caught;
       }finally{busy=false;activeCancel=null;}
     },
