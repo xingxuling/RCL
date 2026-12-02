@@ -609,9 +609,10 @@ export function writeFacetRenamePreview(sourcePath, facet, newName, outputDir, o
 }
 
 export function parseLspQueryArg(arg = 'hover') {
-  const [kindRaw, restRaw] = String(arg).split(':', 2);
-  const kind = kindRaw || 'hover';
-  const rest = restRaw ?? null;
+  const text = String(arg);
+  const separator = text.indexOf(':');
+  const kind = (separator < 0 ? text : text.slice(0, separator)) || 'hover';
+  const rest = separator < 0 ? '' : text.slice(separator + 1);
   if (!rest) return { kind };
   if (rest.startsWith('semantic=')) return { kind, semanticNodeId: rest.slice('semantic='.length) };
   if (rest.startsWith('line=')) {

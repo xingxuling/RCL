@@ -343,6 +343,15 @@ test('P4.3 lsp-index and lsp-query CLI write verifiable JSON reports', () => {
   assert.equal(queryPayload.format, RCL_LSP_QUERY_REPORT_FORMAT);
   assert.equal(queryPayload.ok, true);
   assert.equal(fs.existsSync(path.join(queryOut, 'lsp-query-report.json')), true);
+  const semanticOut = path.join(queryOut, 'semantic');
+  const semantic = spawnSync(process.execPath, [path.join(PACKAGE_ROOT, 'src', 'cli.mjs'), 'lsp-query',
+    path.join(out, 'lsp-index.json'), 'definition:semantic=facet:app.loginRef', semanticOut], { encoding: 'utf8' });
+  assert.equal(semantic.status, 0, semantic.stderr);
+  const semanticReport = JSON.parse(fs.readFileSync(path.join(semanticOut, 'lsp-query-report.json'), 'utf8'));
+  assert.equal(semanticReport.ok, true);
+  assert.equal(semanticReport.query.semanticNodeId, 'facet:app.loginRef');
+  const index = JSON.parse(fs.readFileSync(path.join(out, 'lsp-index.json'), 'utf8'));
+  assert.deepEqual(semanticReport.result, index.definitionIndex['app.loginRef']);
 });
 
 test('P4.3 dap-bridge CLI writes DAP-shaped bridge and message transcript', () => {
