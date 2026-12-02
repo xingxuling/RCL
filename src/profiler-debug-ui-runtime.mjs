@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { RCLError } from './errors.mjs';
 import { readUtf8JsonFile } from './utf8-file.mjs';
 import {
   DEFAULT_DEBUG_REPLAY_SOURCE,
@@ -377,6 +378,17 @@ export function buildDebugUiProtocol({ trace, debugSession, profiler, replayBund
   };
   protocol.protocolRoot = sha256(protocol);
   return protocol;
+}
+
+export function verifyDebugUiProtocolDocument(protocol) {
+  if (protocol?.format !== RCL_DEBUG_UI_PROTOCOL_FORMAT || protocol.version !== RCL_PROFILER_DEBUG_UI_VERSION
+    || !Array.isArray(protocol.messages)) {
+    throw new RCLError('RCL_DEBUG_UI_PROTOCOL_INVALID', 'Expected a supported debug UI protocol document');
+  }
+  const { protocolRoot, ...content } = protocol;
+  if (protocolRoot !== sha256(content)) {
+    throw new RCLError('RCL_DEBUG_UI_PROTOCOL_ROOT_MISMATCH', 'Debug UI protocol content does not match its root');
+  }
 }
 
 export function runProfilerDebugUi(input = {}, options = {}) {

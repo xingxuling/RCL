@@ -5,6 +5,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { buildFacetOccurrences } from './lsp-facet-occurrences.mjs';
 import { compileReality } from './compiler.mjs';
+import { RCLError } from './errors.mjs';
 import { getTokenSourceRange, lexReality } from './lexer.mjs';
 import { decodeUtf8, readUtf8File, readUtf8JsonFile } from './utf8-file.mjs';
 import {
@@ -20,6 +21,7 @@ import {
 import {
   buildDebugUiProtocol,
   runProfilerDebugUi,
+  verifyDebugUiProtocolDocument,
 } from './profiler-debug-ui-runtime.mjs';
 
 export const RCL_IDE_BRIDGE_VERSION = '0.41.0-alpha.1';
@@ -715,7 +717,14 @@ function breakpointRowsFromSession(session) {
 
 export function buildDapBridge(sessionOrPath, options = {}) {
   const session = verifyDebugSessionDocument(typeof sessionOrPath === 'string' ? readJson(sessionOrPath) : sessionOrPath);
-  const debugUiProtocol = options.debugUiProtocol ?? buildDebugUiProtocol({ debugSession: session });
+  const debugUiProtocol = options.debugUiProtocol === undefined ? buildDebugUiProtocol({ debugSession: session }) : options.debugUiProtocol;
+  if (options.debugUiProtocol !== undefined) {
+    verifyDebugUiProtocolDocument(debugUiProtocol);
+    if (debugUiProtocol.programRoot !== session.programRoot || debugUiProtocol.traceRoot !== session.traceRoot
+      || debugUiProtocol.sessionRoot !== session.sessionRoot) {
+      throw new RCLError('RCL_DAP_DEBUG_UI_PROTOCOL_BINDING', 'Debug UI protocol does not match the program, trace and debug session');
+    }
+  }
   const frames = (session.frames ?? []).map(frame => dapStackFrame(frame));
   const variables = variableRowsFromSession(session);
   const breakpoints = breakpointRowsFromSession(session);
@@ -753,7 +762,7 @@ export function buildDapBridge(sessionOrPath, options = {}) {
     sourceMapRoot: session.sourceMapRoot ?? null,
     traceRoot: session.traceRoot,
     sessionRoot: session.sessionRoot,
-    debugUiProtocolRoot: debugUiProtocol?.protocolRoot ?? null,
+    debugUiProtocolRoot: debugUiProtocol.protocolRoot,
     capabilities: messages[0].body,
     thread: { id: 1, name: 'RCL deterministic trace thread' },
     breakpoints,
@@ -855,7 +864,7 @@ export function writeLspQueryReport(indexPath, queryArg = 'hover', outputDir = n
 }
 
 export function writeDapBridgeReports(sessionPath, outputDir, options = {}) {
-  const protocol = options.debugUiProtocolPath && isExistingPath(options.debugUiProtocolPath) ? readJson(options.debugUiProtocolPath) : undefined;
+  const protocol = options.debugUiProtocolPath ? readJson(options.debugUiProtocolPath) : undefined;
   const bridge = buildDapBridge(sessionPath, { debugUiProtocol: protocol });
   if (outputDir === undefined) outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-dap-bridge-'));
   fs.mkdirSync(outputDir, { recursive: true });

@@ -17,6 +17,8 @@ import {
   buildLspIndex,
   queryLspIndex,
   runDebugSession,
+  buildDebugSessionFromTrace,
+  buildDebugUiProtocol,
   buildDapBridge,
   buildIdeBridge,
   writeLspIndexReports,
@@ -301,6 +303,48 @@ test('DAP verifies trace-bound breakpoints and preserves the distinction between
   assert.equal(rows.disabled.line, undefined);
   assert.equal(rows['invalid-location'].line, 99);
   assert.deepEqual(bridge.messages.find(message => message.command === 'setBreakpoints').body.breakpoints, bridge.breakpoints);
+});
+
+test('DAP verifies the supplied protocol document and its debug session binding', t => {
+  const first = runDebugSession({ source: 'reality First { facet value : Number = 1 }', typeModuleSources: {} });
+  const second = runDebugSession({ source: 'reality Second { facet value : Number = 2 }', typeModuleSources: {} });
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  const debugUiProtocol = buildDebugUiProtocol({ debugSession: first.session, trace: first.trace });
+  const otherSession = buildDebugSessionFromTrace(first.trace, { stopOnEntry: false });
+  const mismatched = [
+    buildDebugUiProtocol({ debugSession: otherSession, trace: first.trace }),
+    buildDebugUiProtocol({ debugSession: second.session, trace: second.trace }),
+  ];
+  assert.equal(buildDapBridge(first.session, { debugUiProtocol }).debugUiProtocolRoot, debugUiProtocol.protocolRoot);
+  for (const protocol of mismatched) {
+    assert.throws(() => buildDapBridge(first.session, { debugUiProtocol: protocol }), { code: 'RCL_DAP_DEBUG_UI_PROTOCOL_BINDING' });
+  }
+  const stale = structuredClone(debugUiProtocol);
+  stale.messages[0].success = false;
+  assert.throws(() => buildDapBridge(first.session, { debugUiProtocol: stale }), { code: 'RCL_DEBUG_UI_PROTOCOL_ROOT_MISMATCH' });
+
+  const directory = tmpdir('dap-protocol-binding');
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const sessionPath = path.join(directory, 'debug-session.json');
+  const protocolPath = path.join(directory, 'debug-ui-protocol.json');
+  const output = path.join(directory, 'reports');
+  const cli = path.join(PACKAGE_ROOT, 'src', 'cli.mjs');
+  const args = [cli, 'dap-bridge', sessionPath, output, protocolPath];
+  fs.writeFileSync(sessionPath, JSON.stringify(first.session));
+  let command = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  assert.equal(command.status, 1);
+  assert.match(command.stderr, /ENOENT/u);
+  assert.equal(fs.existsSync(output), false);
+  fs.writeFileSync(protocolPath, JSON.stringify(mismatched[0]));
+  command = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  assert.equal(command.status, 1);
+  assert.match(command.stderr, /RCL_DAP_DEBUG_UI_PROTOCOL_BINDING/u);
+  assert.equal(fs.existsSync(output), false);
+  fs.writeFileSync(protocolPath, JSON.stringify(debugUiProtocol));
+  command = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  assert.equal(command.status, 0, command.stderr);
+  assert.equal(JSON.parse(command.stdout).debugUiProtocolRoot, debugUiProtocol.protocolRoot);
 });
 
 test('P4.3 IDE Bridge links LSP, DAP, profiler, replay and debug UI roots', () => {
