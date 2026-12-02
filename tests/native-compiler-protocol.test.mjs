@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
@@ -200,4 +201,66 @@ test('timed compiler rejects already-cancelled, expired and non-UTF-8 jobs befor
   abortDuringStaging = undefined;
   assert.deepEqual((await target.compile(seed, input, { deadline: performance.now() + 10_000 })).bytecode, compileRealityToBytecode(source));
   assert.equal(dispatched, 1);
+});
+
+test('timed compiler rechecks the captured executable before and after each native job', {
+  skip: process.platform !== 'linux' || process.arch !== 'x64',
+}, async t => {
+  const target = await createTimedSequenceCompiler({ host: 'linux' });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-timed-binary-test-'));
+  const input = path.join(directory, 'source.rcl');
+  const source = 'reality TimedBinary { facet value : Number = 5 }';
+  const expected = compileRealityToBytecode(source);
+  fs.writeFileSync(input, source);
+  const compile = () => target.compile(DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH, input, { deadline: performance.now() + 10_000 });
+  t.after(async () => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await target.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  });
+  const initial = await compile();
+  const binary = initial.nativeTrace.command;
+  const originalDigest = target.binding.binary.sha256;
+  const changed = Buffer.from('changed executable');
+  const readFile = fs.readFileSync;
+  const spawn = childProcess.spawn;
+  let mode, dispatched = 0, exited = false;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === binary && mode === 'before') return changed;
+    if (file === binary && mode === 'after' && exited) throw Object.assign(new Error('fixture executable vanished'), { code: 'ENOENT' });
+    return readFile(file, ...args);
+  });
+  t.mock.method(childProcess, 'spawn', (file, args, options) => {
+    const child = spawn(file, args, options);
+    if (file === binary) {
+      dispatched += 1;
+      child.once('close', () => { exited = true; });
+    }
+    return child;
+  });
+  syncBuiltinESMExports();
+  await t.test('refuses a changed binary before launch despite a modified public descriptor', async () => {
+    mode = 'before';
+    target.binding.binary.sha256 = createHash('sha256').update(changed).digest('hex');
+    try {
+      await assert.rejects(compile, { code: 'RCLC_TIMED_BINARY_BINDING' });
+      assert.equal(dispatched, 0);
+    } finally { target.binding.binary.sha256 = originalDigest; }
+  });
+  await t.test('rejects a successful receipt if the executable cannot be verified after exit', async () => {
+    mode = 'after';
+    exited = false;
+    await assert.rejects(compile, error => {
+      assert.equal(error.code, 'RCLC_TIMED_BINARY_BINDING');
+      assert.equal(error.cause.code, 'ENOENT');
+      assert.equal(error.nativeTrace.exitObserved, true);
+      assert.equal(error.nativeTrace.code, 0);
+      assert.equal(fs.existsSync(error.nativeTrace.args[0]), false);
+      return true;
+    });
+    assert.equal(exited, true);
+  });
+  mode = undefined;
+  assert.deepEqual((await compile()).bytecode, expected);
 });

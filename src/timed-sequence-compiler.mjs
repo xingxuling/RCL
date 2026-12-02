@@ -34,11 +34,18 @@ export async function createTimedSequenceCompiler({host='windows'}={}){
   if(host==='windows'&&process.platform!=='win32')throw failure('RCLC_TIMED_WINDOWS_REQUIRED');
   if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw failure('RCLC_TIMED_LINUX_X64_REQUIRED');
   const build=await loadCompiler(host),binary=build.executable;
+  const binaryDigest = build.artifact.sha256;
   const binding={owner:'RCL_TIMED_NATIVE_COMPILER_C_ABI',protocol:'RCL_COMPILER_ABI_FILES_V1',binary:build.artifact,sourceBindings:build.sourceBindings,processMode:'FRESH_NATIVE_COMPILER_PER_JOB',referenceCompilationUsed:false,securitySandboxClaimed:false};
   const jobs=new Set();let disposed;
   function requireActiveJob(deadline, signal) {
     if (signal?.aborted) throw failure('RCL_REALTIME_CANCELLED');
     if (deadline <= performance.now()) throw failure('RCL_REALTIME_DEADLINE_EXPIRED');
+  }
+  function verifyBinary() {
+    let actual;
+    try { actual = sha(fs.readFileSync(binary)); }
+    catch (cause) { throw Object.assign(failure('RCLC_TIMED_BINARY_BINDING'), { cause }); }
+    if (actual !== binaryDigest) throw failure('RCLC_TIMED_BINARY_BINDING');
   }
   async function run(compilerFile,sourceFile,{deadline,signal}={}){
     if (!Number.isFinite(deadline)) throw failure('RCLC_TIMED_DEADLINE_REQUIRED');
@@ -54,6 +61,7 @@ export async function createTimedSequenceCompiler({host='windows'}={}){
     try{
       fs.writeFileSync(path.join(directory, compilerHash + '.rbc'), seed);
       fs.writeFileSync(path.join(directory, sourceHash + '.rcl'), source);
+      verifyBinary();
       requireActiveJob(deadline, signal);
       const started=performance.now();child=spawn(binary,[directory,token],{windowsHide:true,stdio:['pipe','pipe','pipe']});
       const stop=code=>{if(reason||closed)return;reason=code;stopRequestedAt=performance.now();stopSignalSent=child.kill('SIGTERM');};abort=()=>stop('RCL_REALTIME_CANCELLED');signal?.addEventListener('abort',abort,{once:true});
@@ -90,7 +98,12 @@ export async function createTimedSequenceCompiler({host='windows'}={}){
       if(!closed){if(caught&&!replyLine)stop(caught.code??'RCLC_TIMED_PROTOCOL_FAILURE');else{child.stdin.write('QUIT\n');child.stdin.end();}}const ended=await exit;clearTimeout(timer);signal?.removeEventListener('abort',abort);lines.close();
       const stdout = Buffer.concat(stdoutChunks);
       nativeTrace={processPid:child.pid,command:binary,args:[directory,token],started,ended:performance.now(),exitObserved:true,...ended,stopRequestedAt,stopSignalSent,stopReason:reason,readyReply,frame,frameSentAt,replyLine,stdout:stdout.toString('utf8'),stderr,stdoutHash:sha(stdout),stderrHash:sha(stderr)};
-      if(reason)throw Object.assign(failure(reason),{compilerTrace:compiled?.compilerTrace??caught?.compilerTrace,nativeTrace});if(ended.code!==0||ended.signal!==null)throw Object.assign(failure('RCLC_TIMED_UNCLEAN_EXIT'),{nativeTrace});if(caught)throw Object.assign(caught,{nativeTrace});return{...compiled,nativeTrace,ms:nativeTrace.ended-started};
+      if (reason) throw Object.assign(failure(reason), { compilerTrace: compiled?.compilerTrace ?? caught?.compilerTrace, nativeTrace });
+      if (ended.code !== 0 || ended.signal !== null) throw Object.assign(failure('RCLC_TIMED_UNCLEAN_EXIT'), { nativeTrace });
+      if (caught) throw Object.assign(caught, { nativeTrace });
+      try { verifyBinary(); }
+      catch (error) { throw Object.assign(error, { compilerTrace: compiled.compilerTrace, nativeTrace }); }
+      return { ...compiled, nativeTrace, ms: nativeTrace.ended - started };
     }finally{clearTimeout(timer);if(abort)signal?.removeEventListener('abort',abort);lines?.close();if(child&&!closed){child.kill('SIGTERM');await new Promise(resolve=>child.once('close',resolve));}cleanup();}
   }
   return{binding,
