@@ -189,16 +189,21 @@ function buildSources(packageDir, manifest, manifestEntry) {
   const { entry } = entrySource;
   if (!entry.path.endsWith('.rcl')) throw new RCLTypedPackageError(`Typed package entry '${entry.path}' must end with .rcl`, [diagnostic('RCL_TYPED_PACKAGE_ENTRY_KIND', `Typed package entry '${entry.path}' must end with .rcl`, { path: entry.path })]);
   const typePaths = collectTypePaths(packageDir, manifest);
-  const typeSources = typePaths.map(typePath => {
-    const captured = readPackageFile(packageDir, typePath, 'type');
-    const { entry } = captured;
-    if (!entry.path.endsWith('.rcltype')) throw new RCLTypedPackageError(`Typed package type source '${entry.path}' must end with .rcltype`, [diagnostic('RCL_TYPED_PACKAGE_TYPE_KIND', `Typed package type source '${entry.path}' must end with .rcltype`, { path: entry.path })]);
-    return captured;
+  const typeSources = new Map();
+  const typeEntries = typePaths.map(typePath => {
+    let captured = typeSources.get(typePath);
+    if (!captured) {
+      captured = readPackageFile(packageDir, typePath, 'type');
+      const { entry } = captured;
+      if (!entry.path.endsWith('.rcltype')) throw new RCLTypedPackageError(`Typed package type source '${entry.path}' must end with .rcltype`, [diagnostic('RCL_TYPED_PACKAGE_TYPE_KIND', `Typed package type source '${entry.path}' must end with .rcltype`, { path: entry.path })]);
+      typeSources.set(typePath, captured);
+    }
+    return captured.entry;
   });
   return {
     source: readCompilerText(entrySource),
-    typeModuleSources: Object.fromEntries(typeSources.map(captured => [captured.entry.path, readCompilerText(captured)])),
-    fileEntries: [manifestEntry, entry, ...typeSources.map(captured => captured.entry)],
+    typeModuleSources: Object.fromEntries([...typeSources].map(([typePath, captured]) => [typePath, readCompilerText(captured)])),
+    fileEntries: [manifestEntry, entry, ...typeEntries],
   };
 }
 

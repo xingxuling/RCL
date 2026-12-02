@@ -205,6 +205,40 @@ test('typed package lock and compiler use the same captured manifest and source 
   assert.equal(verified.diagnostics[0].code, 'RCL_TYPED_PACKAGE_LOCK_MISMATCH');
 });
 
+test('repeated manifest paths share a type source read and retain the lock inventory', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-package-repeated-path-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writePackage(dir);
+  const manifestPath = path.join(dir, 'rcl.package.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.types.push('./types/core.rcltype');
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  const expected = compileTypedPackage(dir, { writeLock: false });
+  assert.equal(expected.ok, true);
+  const typeEntries = expected.lock.files.filter(entry => entry.role === 'type');
+  assert.equal(typeEntries.length, 2);
+  assert.deepEqual(typeEntries[0], typeEntries[1]);
+
+  const typePath = path.join(dir, 'types/core.rcltype');
+  const readFile = fs.readFileSync;
+  let reads = 0;
+  const read = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    const captured = readFile(file, ...args);
+    if (file === typePath && ++reads === 1) fs.appendFileSync(typePath, '\nexport alias Added = Text\n');
+    return captured;
+  });
+  let result;
+  try {
+    result = compileTypedPackage(dir);
+  } finally {
+    read.mock.restore();
+  }
+  assert.equal(reads, 1);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.lock, expected.lock);
+  assert.equal(verifyTypedPackageLock(dir).diagnostics[0].code, 'RCL_TYPED_PACKAGE_LOCK_MISMATCH');
+});
+
 test('P3 typed package diagnostics reject unsafe or invalid manifests', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-package-bad-'));
   fs.writeFileSync(path.join(dir, 'rcl.package.json'), JSON.stringify({
