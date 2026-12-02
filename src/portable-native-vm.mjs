@@ -146,8 +146,14 @@ export function createPortableNativeTarget(environment, options = {}) {
     const abi = run(['shell', 'getprop', 'ro.product.cpu.abi']).stdout.trim();
     const arch = run(['shell', 'uname', '-m']).stdout.trim();
     if (abi !== 'x86_64' || arch !== 'x86_64') throw new Error('RCL_ANDROID_X86_64_REQUIRED');
+    const binary = path.join(ROOT, 'native/linux/rclvm'), nativeCompiler = path.join(ROOT, 'native/linux/rclc');
+    const bindingRecord = { execution: 'Android native Linux ABI C process via ADB', os: 'Android', arch, abi,
+      apiLevel: run(['shell', 'getprop', 'ro.build.version.sdk']).stdout.trim(), emulator: run(['shell', 'getprop', 'ro.kernel.qemu']).stdout.trim() === '1',
+      deviceSerial: serial, physicalDeviceClaimed: false, mobileUiClaimed: false, compilerLocation: 'Android target executing RCL compiler RBC',
+      binary: binding(binary), compilerBinary: binding(nativeCompiler), compilerArtifact: compilerBinding };
     const root = '/data/local/tmp/rcl-k400-' + randomUUID();
     const owned = new Set();
+    let disposed = false;
     const remote = name => {
       if (!/^[A-Za-z0-9_.-]+$/u.test(name)) throw new Error('RCL_ANDROID_TRANSFER_NAME_INVALID');
       const file = root + '/' + name; owned.add(file); return file;
@@ -158,8 +164,9 @@ export function createPortableNativeTarget(environment, options = {}) {
         for (const file of files) owned.delete(file);
       } catch {}
     };
-    run(['shell', 'mkdir', root]);
-    const binary = path.join(ROOT, 'native/linux/rclvm'), nativeCompiler = path.join(ROOT, 'native/linux/rclc');
+    const removeDirectory = () => { try { run(['shell', 'rmdir', root]); } catch {} };
+    try { run(['shell', 'mkdir', root]); }
+    catch (error) { removeDirectory(); throw error; }
     const remoteVm = remote('rclvm'), remoteCompiler = remote('rclc'), remoteArtifact = remote('compiler.rbc');
     const push = (local, target) => run(['push', local, target]);
     const remoteDigest = target => run(['shell', 'sha256sum', target]).stdout.slice(0, 64);
@@ -168,23 +175,25 @@ export function createPortableNativeTarget(environment, options = {}) {
       if (remoteDigest(target) !== digest) throw new Error('RCL_ANDROID_ARTIFACT_UPLOAD_MISMATCH');
     };
     try {
-      for (const [local, target] of [[binary, remoteVm], [nativeCompiler, remoteCompiler], [compilerArtifact, remoteArtifact]]) {
+      const assets = [
+        [binary, remoteVm, bindingRecord.binary.sha256],
+        [nativeCompiler, remoteCompiler, bindingRecord.compilerBinary.sha256],
+        [compilerArtifact, remoteArtifact, compilerBinding.sha256],
+      ];
+      for (const [local, target, expectedDigest] of assets) {
         push(local, target);
-        if (remoteDigest(target) !== sha(fs.readFileSync(local))) throw new Error('RCL_ANDROID_TARGET_BINARY_DRIFT');
+        if (remoteDigest(target) !== expectedDigest) throw new Error('RCL_ANDROID_TARGET_BINARY_DRIFT');
       }
       run(['shell', 'chmod', '755', remoteVm, remoteCompiler]);
     } catch (error) {
       removeFiles([...owned]);
-      try { run(['shell', 'rmdir', root]); } catch {}
+      removeDirectory();
       throw error;
     }
-    const bindingRecord = { execution: 'Android native Linux ABI C process via ADB', os: 'Android', arch, abi,
-      apiLevel: run(['shell', 'getprop', 'ro.build.version.sdk']).stdout.trim(), emulator: run(['shell', 'getprop', 'ro.kernel.qemu']).stdout.trim() === '1',
-      deviceSerial: serial, physicalDeviceClaimed: false, mobileUiClaimed: false, compilerLocation: 'Android target executing RCL compiler RBC',
-      binary: binding(binary), compilerBinary: binding(nativeCompiler), compilerArtifact: compilerBinding };
     return {
       environment, binding: bindingRecord,
       compile(source, output) {
+        if (disposed) throw new Error('RCL_ANDROID_TARGET_CLOSED');
         const destination = path.resolve(output);
         const inputs = [source, binary, nativeCompiler, compilerArtifact];
         ensureNativeCompilerOutputIsSeparate(destination, inputs);
@@ -215,6 +224,7 @@ export function createPortableNativeTarget(environment, options = {}) {
         }
       },
       execute(file, expectedSourceRoot) {
+        if (disposed) throw new Error('RCL_ANDROID_TARGET_CLOSED');
         const started = performance.now();
         const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-android-execute-'));
         const staged = path.join(directory, 'program.rbc');
@@ -231,12 +241,13 @@ export function createPortableNativeTarget(environment, options = {}) {
         }
       },
       dispose() {
+        disposed = true;
         // Only individually tracked files in this newly created directory are removed.
         const files = [...owned];
         for (let offset = 0; offset < files.length; offset += 20) {
           removeFiles(files.slice(offset, offset + 20));
         }
-        try { run(['shell', 'rmdir', root]); } catch {}
+        removeDirectory();
       },
     };
   }

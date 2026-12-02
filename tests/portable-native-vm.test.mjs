@@ -105,9 +105,15 @@ else if (command === 'pull') {
   if (mode === 'interrupted') process.exitCode = 1;
 } else if (command === 'shell') {
   const [subcommand, ...operands] = args;
-  if (subcommand === 'getprop') console.log(({ 'ro.product.cpu.abi': 'x86_64', 'ro.build.version.sdk': '35', 'ro.kernel.qemu': '1' })[operands[0]]);
+  if (subcommand === 'getprop') {
+    if (mode === 'metadata-failure' && operands[0] === 'ro.build.version.sdk') process.exit(3);
+    console.log(({ 'ro.product.cpu.abi': 'x86_64', 'ro.build.version.sdk': '35', 'ro.kernel.qemu': '1' })[operands[0]]);
+  }
   else if (subcommand === 'uname') console.log('x86_64');
-  else if (subcommand === 'mkdir') fs.mkdirSync(remotePath(operands[0]));
+  else if (subcommand === 'mkdir') {
+    fs.mkdirSync(remotePath(operands[0]));
+    if (mode === 'mkdir-interrupted') process.exit(3);
+  }
   else if (subcommand === 'rmdir') fs.rmdirSync(remotePath(operands[0]));
   else if (subcommand === 'rm') for (const file of operands.slice(1)) fs.rmSync(remotePath(file), { force: true });
   else if (subcommand === 'chmod') for (const file of operands.slice(1)) fs.chmodSync(remotePath(file), 0o755);
@@ -129,7 +135,14 @@ else if (command === 'pull') {
   } else process.exitCode = 3;
 } else process.exitCode = 3;
 `, { mode: 0o700 });
-  const target = createPortableNativeTarget('android', { adbPath: adb, serial: 'fixture-device' });
+  const open = () => createPortableNativeTarget('android', { adbPath: adb, serial: 'fixture-device' });
+  for (const failure of ['metadata-failure', 'mkdir-interrupted']) {
+    fs.writeFileSync(mode, failure);
+    assert.throws(open, /RCL_PORTABLE_TARGET_COMMAND_FAILED/u);
+    assert.deepEqual(fs.readdirSync(remote), [], failure);
+  }
+  fs.writeFileSync(mode, 'complete');
+  const target = open();
   try {
     for (const failure of ['interrupted', 'short', 'altered']) {
       fs.writeFileSync(mode, failure);
@@ -156,6 +169,8 @@ else if (command === 'pull') {
     const [workspace] = fs.readdirSync(remote);
     assert.deepEqual(fs.readdirSync(path.join(remote, workspace)).sort(), ['compiler.rbc', 'rclc', 'rclvm']);
   } finally { target.dispose(); }
+  assert.throws(() => target.compile(sourcePath, outputPath), /RCL_ANDROID_TARGET_CLOSED/u);
+  assert.throws(() => target.execute(outputPath), /RCL_ANDROID_TARGET_CLOSED/u);
   assert.deepEqual(fs.readdirSync(remote), []);
 });
 
