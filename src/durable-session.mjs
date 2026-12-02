@@ -477,11 +477,18 @@ async function openDurableSession(directory, options, backupFiles) {
     : createRealitySession(program, { stateRootAlgorithm: algorithm });
   // The daemon owns an OS lock for the entire read/replay/append lifetime.
   const nativeOptions = { ...options.native, bytecode, lockPath: path.join(storage, '.writer.lock') };
+  const records = [];
   const requests = new Map();
   const journalHash = createHash('sha256');
   let engine, journal, head, genesisRoot, initialStateRoot, revision = 0, sessionId, recovery = null, closing = false, poisoned = false;
   let legacyGenesis = false, baseRevision = 0;
   let pending = Promise.resolve();
+  function recordCommit(requestId, record) {
+    requests.set(requestId, records.length);
+    records.push(record);
+    head = record;
+    revision = record.sequence;
+  }
   const admitJournal = nativeInitialStateRoot => {
     initialStateRoot = nativeInitialStateRoot;
     if (backupFiles) {
@@ -560,7 +567,7 @@ async function openDurableSession(directory, options, backupFiles) {
           || record.beforeStateRoot !== (revision === 0 ? genesis.initialStateRoot : head.afterStateRoot)) {
         throw sessionError('RCL_SESSION_JOURNAL_COMMAND_BINDING_MISMATCH');
       }
-      revision++; head = record; requests.set(requestId, record);
+      recordCommit(requestId, record);
     };
     for (let index = 1; index < prefix.length; index++) admit(prefix[index]);
     if (checkpoint) {
@@ -601,8 +608,8 @@ async function openDurableSession(directory, options, backupFiles) {
     // The locked journal prefix and caller pins are admitted before executing
     // commands. Each replayed result must still independently reproduce its
     // receipt and after-state root.
-    for (const record of requests.values()) {
-      if (restored && record.sequence <= baseRevision) continue;
+    for (let index = restored ? baseRevision : 0; index < records.length; index++) {
+      const record = records[index];
       const result = await engine.invoke(record.command);
       if (resultIdentity(program.programRoot, result, record.expectedRevision, record.format) !== record.resultRoot
           || record.afterStateRoot !== result.afterRoot) throw sessionError('RCL_SESSION_REPLAY_MISMATCH');
@@ -678,7 +685,6 @@ async function openDurableSession(directory, options, backupFiles) {
         if (poisoned) throw sessionError('RCL_SESSION_DURABILITY_UNCERTAIN');
         if (expectedJournalRoot !== undefined && expectedJournalRoot !== head.root) throw sessionError('RCL_SESSION_EXPECTED_HEAD_MISMATCH');
         if (fromRevision > revision + 1) throw sessionError('RCL_SESSION_HISTORY_RANGE_INVALID');
-        const records = [...requests.values()];
         const entries = structuredClone(records.slice(fromRevision - 1, fromRevision - 1 + limit));
         const next = fromRevision + entries.length;
         const core = {
@@ -808,8 +814,9 @@ async function openDurableSession(directory, options, backupFiles) {
       } catch (error) { return Promise.reject(error); }
       const operation = pending.then(async () => {
         if (poisoned) throw sessionError('RCL_SESSION_DURABILITY_UNCERTAIN');
-        const existing = requests.get(requestId);
-        if (existing) {
+        const existingIndex = requests.get(requestId);
+        if (existingIndex !== undefined) {
+          const existing = records[existingIndex];
           if (commandIdentity(program.programRoot, existing.command, existing.expectedRevision, commandFormat) !== commandRoot) throw sessionError('RCL_SESSION_IDEMPOTENCY_CONFLICT');
           return { receipt: structuredClone(existing), result: structuredClone(existing.result), replayed: true };
         }
@@ -834,7 +841,7 @@ async function openDurableSession(directory, options, backupFiles) {
           });
           if (reference && resultIdentity(program.programRoot, await reference.invoke(command), revision, commandFormat) !== record.resultRoot) throw sessionError('RCL_SESSION_REFERENCE_REPLAY_MISMATCH');
           journalHash.update(appendRecord(journalPath, record));
-          head = record; revision++; requests.set(requestId, record);
+          recordCommit(requestId, record);
           const acknowledged = { receipt: structuredClone(record), result: structuredClone(result), replayed: false };
           return acknowledged;
         } catch (error) {
