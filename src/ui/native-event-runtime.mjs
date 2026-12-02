@@ -25,18 +25,24 @@ export async function createNativeUiEventRuntime(source, {
   async function run(event,authorized=true){
     const route = projection?.navigation?.currentRoute ?? null;
     const started=performance.now(),lowered=lowerNativeUiEvent(source,{state,event,authorized,route}),file=path.join(directory,randomUUID()+'.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,lowered.source);
-    const compiled=await target.compile(file,artifact);if(!compiled.bytecode.equals(compileRealityToBytecode(lowered.source)))throw fail('RCL_UI_NATIVE_BYTE_PARITY');const sourceRoot=compileReality(lowered.source).programRoot;
+    const {bytecode, ...compilation} = await target.compile(file, artifact);
+    if (!bytecode.equals(compileRealityToBytecode(lowered.source))) throw fail('RCL_UI_NATIVE_BYTE_PARITY');
+    const sourceRoot = compileReality(lowered.source).programRoot;
     let executed;
-    try{executed=await target.execute(artifact,sourceRoot);}catch(error){failures.push({index:failures.length,event:structuredClone(event),authorized,source:lowered.source,sourceHash:sha(lowered.source),sourceRoot,artifactHash:sha(compiled.bytecode),
+    try{executed=await target.execute(artifact,sourceRoot);}catch(error){failures.push({index:failures.length,event:lowered.event,authorized,source:lowered.source,sourceHash:sha(lowered.source),sourceRoot,artifactHash:sha(bytecode),
       beforeState:lowered.beforeState,beforeStateRoot:lowered.beforeStateRoot,code:nativeUiExecutionErrorCode(error),diagnostic:error.message,
       contextFailure:error.realtimeFailure??error.scientificFailure??error.aiFailure??null});throw error;}
-    const next=projectNativeUiResult(lowered,executed.result);
-    const record={index:ledger.length,event,authorized,uiSourceHash:sha(source),uiRoot:lowered.ui.semanticRoot,source:lowered.source,sourceHash:sha(lowered.source),sourceRoot,artifactHash:sha(compiled.bytecode),
-      beforeState:lowered.beforeState,beforeStateRoot:lowered.beforeStateRoot,projection:next,nativeResult:executed.result,compileMs:compiled.ms,executeMs:executed.ms,totalMs:performance.now()-started,
+    const {result: nativeResult, ...runtime} = executed;
+    const next = projectNativeUiResult(lowered, nativeResult);
+    const record={index:ledger.length,event:lowered.event,authorized,uiSourceHash:sha(source),uiRoot:lowered.ui.semanticRoot,source:lowered.source,sourceHash:sha(lowered.source),sourceRoot,artifactHash:sha(bytecode),
+      beforeState:lowered.beforeState,beforeStateRoot:lowered.beforeStateRoot,projection:next,nativeResult,compileMs:compilation.ms,executeMs:runtime.ms,totalMs:performance.now()-started,
       ...(next.navigation ? {beforeRoute: lowered.beforeRoute, afterRoute: next.navigation.currentRoute} : {}),
-      compilation:compiled,runtime:executed};
-    // Keep bytecode/artifact locations out of the durable receipt, not out of execution.
-    delete record.compilation.bytecode;delete record.runtime.result;ledger.push(record);state=next.state;projection=next;return record;
+      compilation,runtime};
+    const committed = structuredClone(record);
+    ledger.push(committed);
+    projection = committed.projection;
+    state = projection.state;
+    return record;
   }
   try{await run(null);}catch(error){await target.dispose();fs.rmSync(directory,{recursive:true,force:true});throw error;}
   return{target,ui:lowerNativeUiEvent(source).ui,
