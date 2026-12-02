@@ -111,8 +111,13 @@ test('LSP keeps the same document URI across invalid and repaired inline source'
   const named = path.join(PACKAGE_ROOT, 'editor document.rcl');
   for (const [sourceFile, uri] of [[undefined, 'rcl://memory/debug-replay.rcl'], [named, pathToFileURL(named).href]]) {
     const options = { sourceFile, typeModuleSources: {} };
+    const emptied = buildLspIndex({ source: '', ...options });
     const broken = buildLspIndex({ source: 'reality Editor { facet value : Number = 1', ...options });
     const repaired = buildLspIndex({ source: 'reality Editor { facet value : Number = 1 }', ...options });
+    assert.equal(emptied.ok, false);
+    assert.equal(emptied.lspIndex.document.uri, uri);
+    assert.equal(emptied.lspIndex.document.lineCount, 1);
+    assert.equal(emptied.lspIndex.document.textRoot, 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
     assert.equal(broken.ok, false);
     assert.equal(repaired.ok, true);
     assert.equal(broken.lspIndex.document.uri, uri);
