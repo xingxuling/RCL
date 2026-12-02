@@ -69,6 +69,23 @@ test('actual supplied complete compiler obeys native RCL soft scheduling, deadli
     assert.equal(stagedRecovery.realtimeTrace.completion.status, 'realized');
     assert.deepEqual(fs.readFileSync(unavailableOutput), compileRealityToBytecode(aliasText));
     assert.deepEqual(fs.readdirSync(unavailableDirectory), ['result.rbc']);
+    const directoryOutput = path.join(directory, 'existing-output-directory');
+    fs.mkdirSync(directoryOutput);
+    fs.writeFileSync(path.join(directoryOutput, 'existing.txt'), 'retain this directory');
+    const beforeDirectory = target.snapshotController().state;
+    await assert.rejects(target.compile(compiler, aliasSource, directoryOutput), error => {
+      assert.equal(error.code, 'EISDIR');
+      const failure = error.realtimeFailure;
+      assert.equal(failure.nativeTrace.exitObserved, true);
+      assert.equal(failure.completion, null);
+      assert.equal(failure.settlement.status, 'realized');
+      assert.equal(failure.snapshot.state['job.completed'], beforeDirectory['job.completed']);
+      assert.equal(failure.snapshot.state['job.failed'], beforeDirectory['job.failed'] + 1);
+      return true;
+    });
+    assert.deepEqual(fs.readdirSync(directoryOutput), ['existing.txt']);
+    assert.equal(fs.readFileSync(path.join(directoryOutput, 'existing.txt'), 'utf8'), 'retain this directory');
+    assert.ok(fs.readdirSync(directory).every(name => !name.startsWith('.rcl-output-')));
     const out=path.join(directory,'c1.rbc');const pending=target.compile(compiler,source,out,{notBeforeMs:20});await assert.rejects(()=>target.compile(compiler,source),/RCLC_REALTIME_BACKPRESSURE/u);const first=await pending;assert.deepEqual(first.bytecode,fs.readFileSync(compiler));assert.ok(first.realtimeTrace.timerCount>0);assert.equal(first.nativeTrace.exitObserved,true);assert.equal(first.nativeTrace.code,0);assert.equal(first.compilerTrace.metrics.executedInstructions,linuxHost?114464901:101897504);assert.equal(first.realtimeTrace.entry.status,'realized');assert.equal(first.realtimeTrace.completion.status,'realized');
     const file=path.join(directory,'case.rcl'),text='reality TimedCompiler { facet value : Number = 9 + 2 }';fs.writeFileSync(file,text);const compilePending=target.compile(out,file,file+'.rbc');fs.writeFileSync(out,Buffer.from('RCLB'));fs.writeFileSync(file,'realty Changed {}');const compiled=await compilePending;assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));fs.writeFileSync(out,first.bytecode);fs.writeFileSync(file,text);const executePending=target.execute(file+'.rbc',compileReality(text).programRoot);fs.writeFileSync(file+'.rbc',Buffer.from('RCLB'));const executed=await executePending;assert.equal(executed.result.state.value,11);assert.equal(executed.nativeTrace.exitObserved,true);fs.writeFileSync(file+'.rbc',compiled.bytecode);
     const denied=path.join(directory,'denied.rbc');let timeout,cancelled,requestedAt;const heartbeat=[];const pulse=setInterval(()=>heartbeat.push(performance.now()),5);try{await assert.rejects(()=>target.compile(compiler,source,out,{notBeforeMs:0,deadlineMs:500}),error=>{assert.equal(error.code,'RCL_REALTIME_DEADLINE_EXPIRED');timeout=error.realtimeFailure;return true;});}finally{clearInterval(pulse);}assert.ok(heartbeat.length>0);assert.equal(timeout.nativeTrace.exitObserved,true);assert.equal(timeout.nativeTrace.stopSignalSent,true);assert.ok(timeout.nativeTrace.frameSentAt);assert.ok(timeout.nativeTrace.stopRequestedAt>=timeout.deadline);assert.equal(timeout.settlement.status,'realized');assert.equal(timeout.snapshot.state['job.active'],false);assert.equal(timeout.snapshot.state['job.completed'],timeout.before.state['job.completed']);assert.deepEqual(fs.readFileSync(out),first.bytecode);
