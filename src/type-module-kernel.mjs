@@ -502,13 +502,22 @@ export function readTypedModuleSourcesFromDir(inputPath) {
   const stat = fs.statSync(inputPath);
   if (stat.isFile()) return { [path.basename(inputPath)]: readUtf8File(inputPath) };
   const result = {};
+  const ancestors = new Set();
   const walk = (dir) => {
+    const realDir = fs.realpathSync.native(dir);
+    if (ancestors.has(realDir)) {
+      const relative = path.relative(inputPath, dir).replaceAll(path.sep, '/');
+      const message = `Typed module directory '${relative}' forms a cycle`;
+      throw new RCLTypeModuleError(message, [diagnostic('RCL_TYPE_MODULE_DIRECTORY_CYCLE', message, null, 'error', { path: relative })]);
+    }
+    ancestors.add(realDir);
     for (const name of fs.readdirSync(dir).sort()) {
       const full = path.join(dir, name);
       const childStat = fs.statSync(full);
       if (childStat.isDirectory()) walk(full);
       else if (name.endsWith('.rcltype')) result[path.relative(inputPath, full).replaceAll(path.sep, '/')] = readUtf8File(full);
     }
+    ancestors.delete(realDir);
   };
   walk(inputPath);
   return result;
