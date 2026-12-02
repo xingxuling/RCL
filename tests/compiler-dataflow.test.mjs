@@ -533,7 +533,7 @@ test('dataflow startup timeout reaps its native build process', { skip: !linuxHo
   }
 });
 
-test('dataflow startup timeout stops build tools after their driver exits', { skip: !linuxHost }, t => {
+for (const route of ['dataflow', 'resident']) test(`Linux ${route} timeout stops build tools after their driver exits`, { skip: !linuxHost }, t => {
   // Adopt and reap the fixture's orphan so the test also works under a minimal container init.
   const subreaper = `
 import ctypes, os, subprocess, sys
@@ -548,8 +548,8 @@ except ChildProcessError:
     pass
 sys.exit(probe.returncode)
 `;
-  const fixture = fileURLToPath(new URL('./fixtures/dataflow-build-group-probe.mjs', import.meta.url));
-  const probe = spawnSync(process.env.RCL_PYTHON ?? 'python3', ['-c', subreaper, process.execPath, fixture],
+  const fixture = fileURLToPath(new URL('./fixtures/linux-build-group-probe.mjs', import.meta.url));
+  const probe = spawnSync(process.env.RCL_PYTHON ?? 'python3', ['-c', subreaper, process.execPath, fixture, route],
     { encoding: 'utf8', timeout: 15_000 });
   if (probe.error?.code === 'ENOENT') return t.skip('Python is unavailable for the Linux child-reaping fixture');
   assert.ifError(probe.error);

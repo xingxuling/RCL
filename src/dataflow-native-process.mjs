@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
-import { LINUX_RESIDENT_BUILD_ARGS } from './linux-resident-compiler-build.mjs';
+import { launchLinuxCompilerBuild, LINUX_RESIDENT_BUILD_ARGS } from './linux-resident-compiler-build.mjs';
 import { RCL_SEMANTIC_STATE_ROOT_V2 } from './semantic-state-root.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -101,53 +101,11 @@ export function dataflowCompilerSpawn(port) {
   };
 }
 
-function launchBufferedProcess({ program, args, options }, callback) {
+function launchBufferedProcess(program, args, options, callback) {
   const child = execFile(program, args, options, callback);
   return { child, stop() {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   } };
-}
-
-function launchLinuxBuild({ program, args, options: { cwd, env, timeout } }, callback) {
-  // Compiler drivers can leave a tool running with the output pipes open after they exit.
-  const child = spawn(program, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  const output = { stdout: [], stderr: [] };
-  const maxBuffer = 1024 * 1024;
-  let failure, stopping = false;
-  function stop() {
-    if (stopping || !child.pid) return;
-    stopping = true;
-    try { process.kill(-child.pid, 'SIGKILL'); }
-    catch (error) {
-      if (error.code !== 'ESRCH') failure ??= error;
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    }
-  }
-  for (const [name, chunks] of Object.entries(output)) {
-    let remaining = maxBuffer;
-    child[name].on('data', bytes => {
-      if (remaining > 0) chunks.push(bytes.subarray(0, remaining));
-      remaining -= bytes.length;
-      if (remaining >= 0 || failure) return;
-      failure = Object.assign(new Error(`${name} maxBuffer length exceeded`), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
-      stop();
-    });
-  }
-  const timer = setTimeout(() => {
-    failure ??= Object.assign(new Error(`C compiler exceeded its ${timeout}ms build deadline`), { code: 'ETIMEDOUT' });
-    stop();
-  }, timeout);
-  child.on('error', error => { failure ??= error; });
-  child.once('close', (code, signal) => {
-    clearTimeout(timer);
-    const stdout = Buffer.concat(output.stdout).toString('utf8');
-    const stderr = Buffer.concat(output.stderr).toString('utf8');
-    if (!failure && code !== 0) {
-      failure = Object.assign(new Error(`Command failed: ${program} ${args.join(' ')}\n${stderr}`), { code, signal });
-    }
-    callback(failure, stdout, stderr);
-  });
-  return { child, stop };
 }
 
 function hostBufferedProcess(port, operation, bindingErrorCode, prepare, launch = launchBufferedProcess) {
@@ -173,7 +131,7 @@ function hostBufferedProcess(port, operation, bindingErrorCode, prepare, launch 
     const received = new Promise(resolve => { output = resolve; });
     let child, stop;
     try {
-      ({ child, stop } = launch(command,
+      ({ child, stop } = launch(command.program, command.args, command.options,
         (error, stdout, stderr) => output({ error: error ? packError(error) : null, stdout, stderr })));
     } catch (error) {
       send('result', id, { error: packError(error) });
@@ -224,7 +182,7 @@ export function hostDataflowBuild(port, directory) {
     if (message.program !== 'cc' || path.dirname(workspace) !== directory || !path.basename(workspace).startsWith('rcl-linux-resident-')
       || path.basename(cwd) !== 'build' || !isDeepStrictEqual(message.args, LINUX_RESIDENT_BUILD_ARGS)) return null;
     return { program: 'cc', args: LINUX_RESIDENT_BUILD_ARGS, options: { cwd, env, timeout: 120_000 } };
-  }, launchLinuxBuild);
+  }, launchLinuxCompilerBuild);
 }
 
 const unpackOutput = data => typeof data === 'string' ? data : data && Buffer.from(data);
