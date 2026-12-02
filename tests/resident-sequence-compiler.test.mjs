@@ -49,7 +49,12 @@ test('Windows resident host validates framed receipts and output before publicat
   for (const entry of build.sourceBindings) {
     entry.sha256 = createHash('sha256').update(readFile(path.join(root, entry.path))).digest('hex');
   }
-  t.mock.method(fs, 'readFileSync', (file, ...args) => file === manifest ? JSON.stringify(build) : readFile(file, ...args));
+  let executableChanged = false;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === manifest) return JSON.stringify(build);
+    if (file === binary && executableChanged) return Buffer.from('replacement executable');
+    return readFile(file, ...args);
+  });
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-resident-transport-test-'));
   const source = path.join(directory, 'input.rcl');
   const seed = path.join(directory, 'compiler.rbc');
@@ -62,13 +67,13 @@ test('Windows resident host validates framed receipts and output before publicat
   let fault, state;
   t.mock.method(childProcess, 'spawn', (executable, [work, token]) => {
     assert.equal(executable, binary);
-    state = { work, killed: false, quitting: false };
+    state = { work, killed: false, quitting: false, requests: 0 };
     if (fault === 'spawn') throw Object.assign(new Error('fixture could not start'), { code: 'EINVAL' });
     const child = new EventEmitter();
     child.pid = 8123;
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();
-    let request = 0, closing = false;
+    let closing = false;
     const close = signal => {
       if (closing) return;
       closing = true;
@@ -92,7 +97,7 @@ test('Windows resident host validates framed receipts and output before publicat
         const artifact = Buffer.from(bytecode);
         if (fault === 'artifact') artifact[0] = 0;
         fs.writeFileSync(path.join(work, outputName), artifact);
-        const reply = { status: 'ok', pid: child.pid, request: ++request, token, instance: 1,
+        const reply = { status: 'ok', pid: child.pid, request: ++state.requests, token, instance: 1,
           outputState: 'compiler.output', bytes: artifact.length, executedInstructions: 10, instructionBudget: 300_000_000,
           output: `${work}/${outputName}`, note: '�' };
         const wire = Buffer.from(JSON.stringify(reply) + '\r\n');
@@ -114,7 +119,10 @@ test('Windows resident host validates framed receipts and output before publicat
       }
       callback();
     } });
-    setImmediate(() => send({ status: 'ready', pid: child.pid, token, protocol: 'RCL_COMPILER_ABI_FILES_V1' }));
+    setImmediate(() => {
+      if (fault === 'binary-drift') executableChanged = true;
+      send({ status: 'ready', pid: child.pid, token, protocol: 'RCL_COMPILER_ABI_FILES_V1' });
+    });
     return child;
   });
   syncBuiltinESMExports();
@@ -180,6 +188,31 @@ test('Windows resident host validates framed receipts and output before publicat
         await assert.rejects(open, { code: 'EINVAL' });
         assert.equal(fs.existsSync(state.work), false);
       } finally { fs.rmSync(state.work, { recursive: true, force: true }); }
+    });
+    await t.test('rejects executable drift during the startup handshake', async () => {
+      fault = 'binary-drift';
+      let unexpected;
+      try {
+        await assert.rejects(async () => { unexpected = await open(); }, { code: 'RCLC_RESIDENT_BINARY_BINDING' });
+        assert.equal(state.killed, true);
+        assert.equal(fs.existsSync(state.work), false);
+      } finally {
+        await unexpected?.dispose();
+        executableChanged = false;
+      }
+    });
+    await t.test('rejects invalid source UTF-8 before calling the resident compiler', async () => {
+      fault = undefined;
+      fs.writeFileSync(output, previous);
+      const compiler = await open();
+      try {
+        fs.writeFileSync(source, Buffer.concat([Buffer.from(text), Buffer.from([0x80])]));
+        await assert.rejects(() => compiler.compile(seed, source, output), { code: 'RCLC_RESIDENT_SOURCE_UTF8', filePath: source });
+        assert.equal(state.requests, 0);
+        assert.deepEqual(fs.readFileSync(output), previous);
+        fs.writeFileSync(source, text);
+        assert.deepEqual((await compiler.compile(seed, source, output)).bytecode, bytecode);
+      } finally { await compiler.dispose(); }
     });
   } finally {
     t.mock.restoreAll();

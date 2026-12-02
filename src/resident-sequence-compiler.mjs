@@ -7,6 +7,7 @@ import {performance} from 'node:perf_hooks';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate, validateNativeCompilerArtifact} from './native-vm.mjs';
 import {readNativeUtf8Lines} from './native-utf8-lines.mjs';
+import {decodeUtf8} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 const errorWithCode = (code, cause) => Object.assign(new Error(code, { cause }), { code });
 
@@ -14,7 +15,13 @@ export async function createResidentSequenceCompiler(){
   if(process.platform!=='win32')throw new Error('RCLC_RESIDENT_WINDOWS_REQUIRED');
   const token=randomUUID(),binary=path.join(ROOT,'native/sequence-compiler/rclcd.exe');
   const build=JSON.parse(fs.readFileSync(path.join(ROOT,'native/sequence-compiler/build.json'),'utf8'));
-  if(sha(fs.readFileSync(binary))!==build.artifact.sha256)throw new Error('RCLC_RESIDENT_BINARY_BINDING');
+  function verifyBinary() {
+    let actualHash;
+    try { actualHash = sha(fs.readFileSync(binary)); }
+    catch (cause) { throw errorWithCode('RCLC_RESIDENT_BINARY_BINDING', cause); }
+    if (actualHash !== build.artifact.sha256) throw errorWithCode('RCLC_RESIDENT_BINARY_BINDING');
+  }
+  verifyBinary();
   for(const file of build.sourceBindings)if(sha(fs.readFileSync(path.join(ROOT,file.path)))!==file.sha256)throw new Error('RCLC_RESIDENT_SOURCE_BINDING:'+file.path);
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-compiler-resident-'));
   function cleanup(){if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-compiler-resident-'))throw new Error('RCLC_RESIDENT_CLEANUP_SCOPE');fs.rmSync(directory,{recursive:true,force:true});}
@@ -44,7 +51,13 @@ export async function createResidentSequenceCompiler(){
     onError: abort,
   });
   let ready;
-  try{ready=await next();if(ready.status!=='ready'||ready.pid!==child.pid||ready.token!==token||ready.protocol!=='RCL_COMPILER_ABI_FILES_V1')throw new Error('RCLC_RESIDENT_READY_BINDING');}
+  try {
+    ready = await next();
+    if (ready.status !== 'ready' || ready.pid !== child.pid || ready.token !== token || ready.protocol !== 'RCL_COMPILER_ABI_FILES_V1') {
+      throw errorWithCode('RCLC_RESIDENT_READY_BINDING');
+    }
+    verifyBinary();
+  }
   catch(error){child.kill();await exit;lines.close();cleanup();throw error;}
   const binding={owner:'RCL_NATIVE_COMPILER_C_ABI',protocol:ready.protocol,pid:child.pid,token,readyReply:ready.wireLine,binary:build.artifact,sourceBindings:build.sourceBindings,referenceCompilationUsed:false,securitySandboxClaimed:false,compilerOutputOwner:'RCL_COMPILER_RBC',hostEffects:'Flat files in one owned temporary directory'};
   async function command(line){
@@ -68,6 +81,7 @@ export async function createResidentSequenceCompiler(){
       const inputs = [compilerFile, sourceFile, binary];
       if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
       const compiler=fs.readFileSync(compilerFile),source=fs.readFileSync(sourceFile),compilerHash=sha(compiler),sourceHash=sha(source),compilerName=compilerHash+'.rbc',sourceName=sourceHash+'.rcl',outputName=randomUUID()+'.rbc';
+      decodeUtf8(source, 'RCLC_RESIDENT_SOURCE_UTF8', sourceFile);
       fs.writeFileSync(path.join(directory,compilerName),compiler);fs.writeFileSync(path.join(directory,sourceName),source);
       const frame='COMPILE\t'+compilerName+'\t'+sourceName+'\t'+outputName,metrics=await command(frame);
       if(metrics.status==='error'){const error=new Error(metrics.code+':'+metrics.message);error.code=metrics.code;error.compilerTrace={frame,replyLine:metrics.wireLine,metrics,compilerHash,sourceHash};throw error;}
