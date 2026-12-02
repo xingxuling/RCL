@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { compileReality } from '../src/compiler.mjs';
+import { compileRealityToBytecode } from '../src/bytecode.mjs';
+import { createPortableAiTarget } from '../src/portable-ai-target.mjs';
+import { createPortableScientificTarget } from '../src/portable-scientific-target.mjs';
+
+const linux = process.platform === 'linux' && process.arch === 'x64';
+const enabled = linux || process.platform === 'win32';
+const targets = [
+  ['AI', createPortableAiTarget, 'RCL_AI_NATIVE_UTF8_INVALID'],
+  ['scientific', createPortableScientificTarget, 'RCL_SCIENCE_NATIVE_UTF8_INVALID'],
+];
+
+for (const [name, createTarget, encodingError] of targets) {
+  test(`${name} validates the bytes of the native VM receipt before publication`, { skip: !enabled }, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-app-receipt-'));
+    const source = 'reality Receipt { facet value : Number = 49 facet label : Text = "�" }';
+    const root = compileReality(source).programRoot;
+    const artifact = path.join(directory, 'program.rbc');
+    const replacement = Buffer.from('�');
+    let target;
+    let injected = false;
+    try {
+      fs.writeFileSync(artifact, compileRealityToBytecode(source));
+      target = await createTarget({ host: linux ? 'linux' : 'windows' });
+      const ledgerLength = target.controllerLedger().length;
+      const spawn = childProcess.spawnSync;
+      t.mock.method(childProcess, 'spawnSync', function (command, args, options) {
+        const child = spawn.call(this, command, args, options);
+        if (injected || !/^rclvm(?:\.exe)?$/iu.test(path.basename(command)) || args.length !== 1) return child;
+        const stdout = Buffer.from(child.stdout);
+        const index = stdout.indexOf(replacement);
+        if (index === -1) return child;
+        const corrupt = Buffer.concat([stdout.subarray(0, index), Buffer.from([0x80]), stdout.subarray(index + replacement.length)]);
+        child.stdout = typeof child.stdout === 'string' ? corrupt.toString('utf8') : corrupt;
+        injected = true;
+        return child;
+      });
+      syncBuiltinESMExports();
+
+      await assert.rejects(() => target.execute(artifact, root), { code: encodingError });
+      assert.equal(injected, true);
+      assert.equal(target.controllerLedger().length, ledgerLength);
+      assert.equal((await target.execute(artifact, root)).result.state.label, '�');
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      try { await target?.dispose(); }
+      finally { fs.rmSync(directory, { recursive: true, force: true }); }
+    }
+  });
+}

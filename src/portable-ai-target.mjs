@@ -2,14 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
-import {spawnSync} from 'node:child_process';
 import {performance} from 'node:perf_hooks';
 import {compileReality} from './compiler.mjs';
 import {compileRealityToBytecode} from './bytecode.mjs';
 import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
-import {verifyNativeSemanticStateRoot,semanticStateRootForAlgorithm} from './semantic-state-root.mjs';
+import {semanticStateRootForAlgorithm} from './semantic-state-root.mjs';
+import {runBoundNativeProcess} from './native-vm-process.mjs';
 import {nativeDataLiteral} from './native-data-literals.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),DONOR='examples/native-ai/general-mlp.rcl',GATE='examples/runtime-hosts/ai-gate.rcl';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex'),modelCache=new Map(),gateCache=new Map();
@@ -36,10 +36,9 @@ export function buildNativeInferenceSource(donor,model,samples){
     '  facet inference.authority_granted : Truth = false\n}\n';
 }
 function runNative(binary,file,sourceRoot,timeout=8000){
-  const started=performance.now(),p=spawnSync(binary,[file],{encoding:'utf8',windowsHide:true,timeout,maxBuffer:16*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}}),ended=performance.now();
-  if(p.error)throw p.error;let payload;try{payload=JSON.parse(p.stdout);}catch{throw new Error(p.stderr);}if(p.status!==0||payload.status!=='ok')throw new Error(JSON.stringify(payload));
-  const result=verifyNativeSemanticStateRoot(payload,{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});if(result.sourceRoot!==sourceRoot)throw fail('RCL_AI_SOURCE_ROOT_MISMATCH');
-  return{result,trace:{processPid:p.pid,status:p.status,signal:p.signal,started,ended,stdoutHash:sha(p.stdout),stderrHash:sha(p.stderr)}};
+  return runBoundNativeProcess(binary, file, sourceRoot, {
+    timeout, utf8ErrorCode: 'RCL_AI_NATIVE_UTF8_INVALID', sourceRootErrorCode: 'RCL_AI_SOURCE_ROOT_MISMATCH',
+  });
 }
 export async function createPortableAiTarget({host='windows'}={}){
   if(host!=='windows'&&host!=='linux')throw fail('RCL_AI_HOST_UNSUPPORTED');

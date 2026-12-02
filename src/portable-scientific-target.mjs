@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
-import {spawn,spawnSync} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import readline from 'node:readline';
 import {performance} from 'node:perf_hooks';
 import {compileReality} from './compiler.mjs';
@@ -10,7 +10,7 @@ import {compileRealityToBytecode} from './bytecode.mjs';
 import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
-import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
+import {runBoundNativeProcess} from './native-vm-process.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),GATE='examples/runtime-hosts/scientific-gate.rcl',KERNEL='examples/scientific/statistics.rcl',WORKER='native/scientific-runtime/oracle.py';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex'),cache=new Map();
 const fail=code=>Object.assign(new Error(JSON.stringify({code})),{code});
@@ -89,11 +89,9 @@ export async function createPortableScientificTarget(options={}){
     catch(error){ledger.push({index,command,before,error:{code:error.code,message:error.message},after:controller.snapshot()});throw error;}}
   function ready(){if(closed)throw fail('RCL_SCIENCE_CLOSED');if(busy)throw fail('RCL_SCIENCE_BACKPRESSURE');}
   function runNative(file,expectedSourceRoot){
-    const started=performance.now(),p=spawnSync(binary,[file],{encoding:'utf8',windowsHide:true,timeout:8000,maxBuffer:16*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}}),ended=performance.now();
-    if(p.error)throw p.error;let payload;try{payload=JSON.parse(p.stdout);}catch{throw new Error(p.stderr);}
-    if(p.status!==0||payload.status!=='ok')throw new Error(JSON.stringify(payload));const result=verifyNativeSemanticStateRoot(payload,{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});
-    if(result.sourceRoot!==expectedSourceRoot)throw fail('RCL_SCIENCE_SOURCE_ROOT_MISMATCH');
-    return{result,trace:{processPid:p.pid,status:p.status,signal:p.signal,started,ended,stdoutHash:sha(p.stdout),stderrHash:sha(p.stderr)}};
+    return runBoundNativeProcess(binary, file, expectedSourceRoot, {
+      utf8ErrorCode: 'RCL_SCIENCE_NATIVE_UTF8_INVALID', sourceRootErrorCode: 'RCL_SCIENCE_SOURCE_ROOT_MISMATCH',
+    });
   }
   async function analyse(values,template=kernel){
     validateVector(values);const text=bindScientificSamples(template,values),file=path.join(directory,randomUUID()+'.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,text);
