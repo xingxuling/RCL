@@ -26,6 +26,17 @@ const binding={owner:'RCL_RESIDENT_COMPILER_HTTP',serverPid:process.pid,compiler
   transport:'AUTHENTICATED_HTTP_LOOPBACK',referenceCompilationUsed:false,referenceExecutionUsed:false,hostedDeploymentClaimed:false,securitySandboxClaimed:false};
 function send(response,status,body){response.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});response.end(JSON.stringify({serverPid:process.pid,...body}));}
 function decode(body,name,hash){if(typeof body[name]!=='string'||!/^[0-9a-f]{64}$/u.test(body[hash]??''))throw new Error('RCLC_HTTP_INPUT_FORMAT');const bytes=Buffer.from(body[name],'base64');if(sha(bytes)!==body[hash])throw new Error('RCLC_HTTP_INPUT_BINDING');return bytes;}
+async function withStagedFiles(files,run){
+  const directory=fs.mkdtempSync(path.join(owned,'request-'));
+  try{
+    const inputs=files.map(([name,bytes])=>{
+      const file=path.join(directory,name);
+      fs.writeFileSync(file,bytes);
+      return file;
+    });
+    return await run(...inputs);
+  }finally{fs.rmSync(directory,{recursive:true,force:true});}
+}
 const server=http.createServer(async(request,response)=>{
   if(request.headers.authorization!=='Bearer '+token)return send(response,403,{ok:false,code:'RCLC_HTTP_AUTHORITY_DENIED'});
   if(request.method==='GET'&&request.url==='/health')return send(response,200,{ok:true,binding,sequence,busy});
@@ -45,14 +56,17 @@ const server=http.createServer(async(request,response)=>{
       if(typeof body.source!=='string')throw new Error('RCLC_HTTP_SOURCE_BINDING');
       const sourceBytes=Buffer.from(body.source,'utf8');
       if(sourceBytes.toString('utf8')!==body.source||sha(sourceBytes)!==body.sourceHash)throw new Error('RCLC_HTTP_SOURCE_BINDING');
-      const input=path.join(owned,body.compilerHash+'.rbc'),source=path.join(owned,body.sourceHash+'.rcl');fs.writeFileSync(input,seed);fs.writeFileSync(source,sourceBytes);
-      const result=await compiler.compile(input,source);send(response,200,{ok:true,requestId,requestHash,requestSequence,
+      const result=await withStagedFiles([[body.compilerHash+'.rbc',seed],[body.sourceHash+'.rcl',sourceBytes]],
+        (input,source)=>compiler.compile(input,source));
+      send(response,200,{ok:true,requestId,requestHash,requestSequence,
         sourceHash:body.sourceHash,compilerHash:body.compilerHash,artifactHash:sha(result.bytecode),bytecodeBase64:result.bytecode.toString('base64'),nativeCompilerTrace:result.compilerTrace});return;
     }
     const artifact=decode(body,'bytecodeBase64','artifactHash');if(!/^[0-9a-f]{64}$/u.test(body.sourceRoot??''))throw new Error('RCLC_HTTP_SOURCE_ROOT');
-    const file=path.join(owned,body.artifactHash+'.rbc');fs.writeFileSync(file,artifact);
-    const native=await new Promise(resolve=>{const child=execFile(vm,[file],{encoding:'utf8',windowsHide:true,timeout:300000,maxBuffer:32*1024*1024,
-      env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}},(error,stdout,stderr)=>resolve({pid:child.pid,command:vm,args:[file],status:error?(Number.isInteger(error.code)?error.code:null):0,signal:error?.signal??null,stdout,stderr}));});
+    const native=await withStagedFiles([[body.artifactHash+'.rbc',artifact]],file=>new Promise(resolve=>{
+      const child=execFile(vm,[file],{encoding:'utf8',windowsHide:true,timeout:300000,maxBuffer:32*1024*1024,
+        env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}},
+        (error,stdout,stderr)=>resolve({pid:child.pid,command:vm,args:[file],status:error?(Number.isInteger(error.code)?error.code:null):0,signal:error?.signal??null,stdout,stderr}));
+    }));
     native.stdoutHash=sha(native.stdout);native.stderrHash=sha(native.stderr);
     if(native.status!==0){const error=new Error(native.stdout+'\n'+native.stderr);error.nativeExecutionTrace=native;throw error;}
     const result=verifyNativeSemanticStateRoot(JSON.parse(native.stdout),{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});

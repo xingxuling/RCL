@@ -31,6 +31,9 @@ test('authenticated HTTP worker self-compiles dynamic generations, owns native e
     const file=path.join(directory,'case.rcl'),text='reality HttpCompiler { facet value : Number = 9 + 2 }';fs.writeFileSync(file,text);
     const artifact=file+'.rbc',compiled=await target.compile(seed,file,artifact);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));
     const executed=await target.execute(artifact,compileReality(text).programRoot);assert.equal(executed.result.state.value,11);assert.equal(executed.nativeExecutionTrace.status,0);
+    const staged=executed.nativeExecutionTrace.args[0],workspace=path.dirname(path.dirname(staged));
+    assert.equal(fs.existsSync(path.dirname(staged)),false);
+    assert.deepEqual(fs.readdirSync(workspace),[]);
     await assert.rejects(()=>target.execute(artifact,'0'.repeat(64)),{code:'RCLC_HTTP_REQUEST_FAILED'});
     fs.writeFileSync(file,Buffer.from([0xc0,0x80]));
     await assert.rejects(()=>target.compile(seed,file,artifact),/RCLC_HTTP_SOURCE_UTF8/u);
@@ -38,6 +41,7 @@ test('authenticated HTTP worker self-compiles dynamic generations, owns native e
     fs.writeFileSync(file,'realty Invalid {}');await assert.rejects(()=>target.compile(seed,file),/RCL_SEMANTIC_ASSERT/u);
     fs.writeFileSync(file,text);assert.deepEqual((await target.compile(seed,file)).bytecode,compiled.bytecode);
     const corrupt=path.join(directory,'corrupt.rbc');fs.writeFileSync(corrupt,'RCLB');await assert.rejects(()=>target.compile(corrupt,file),/RCL_NATIVE_TRUNCATED/u);
+    assert.deepEqual(fs.readdirSync(workspace),[]);
     const accepted=target.compile(seed,file),closing=target.dispose();
     assert.equal(target.dispose(),closing);
     await assert.rejects(()=>target.compile(seed,file),/RCLC_HTTP_CLOSED/u);
