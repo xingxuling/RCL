@@ -27,7 +27,7 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
   const session=randomUUID(),peers=[],workerFile='src/compiler-dataflow-worker.mjs';let busy=false,closed=false,active,disposed;
   function create(role){
     const worker=new Worker(new URL('./compiler-dataflow-worker.mjs',import.meta.url),{workerData:{role,session,host},execArgv:[]});
-    let pending, sequence = 0, readyResolve, readyReject, ended = false, expiredId, shutdown;
+    let pending, sequence = 0, readyResolve, readyReject, ended = false, retiredRequestId, shutdown;
     const greeting = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
     const startupTimer = setTimeout(() => {
       const code = 'RCLC_FLOW_STARTUP_TIMEOUT';
@@ -60,8 +60,12 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
         readyResolve(reported);
         return;
       }
-      if (message?.id === expiredId && expiredId !== undefined) return;
-      const item=pending;if(!item||item.id!==message?.id){worker.terminate();return;}
+      if (retiredRequestId !== undefined && message?.id === retiredRequestId) return;
+      const item = pending;
+      if (!item || item.id !== message?.id) {
+        if (!shutdown) retirePeer('RCLC_FLOW_REPLY_BINDING');
+        return;
+      }
       pending=undefined;clearTimeout(item.timer);const t=message.trace;
       if(t?.role!==role||t.session!==session||t.threadId!==peer.threadId||t.hostPid!==process.pid||t.id!==item.id||t.flowId!==item.flowId||t.operation!==item.operation){
         const code = 'RCLC_FLOW_REPLY_BINDING';
@@ -71,39 +75,47 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
       if(!message.ok){const error=new Error(message.message);error.code=message.code;error.stageTrace=t;item.reject(error);}else item.resolve(message);
     });
     peer.request=(operation,body,flowId)=>{
-      if(ended)return Promise.reject(new Error('RCLC_FLOW_WORKER_CLOSED'));if(pending)return Promise.reject(new Error('RCLC_FLOW_STAGE_BACKPRESSURE'));
+      if (ended || (shutdown && operation !== 'shutdown')) return Promise.reject(new Error('RCLC_FLOW_WORKER_CLOSED'));
+      if (pending) return Promise.reject(new Error('RCLC_FLOW_STAGE_BACKPRESSURE'));
       const id = ++sequence;
       const promise = new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          const code = 'RCLC_FLOW_STAGE_TIMEOUT';
-          const error = Object.assign(new Error(code), { code });
-          if (operation === 'shutdown') {
-            rejectPending(error);
-            return;
-          }
-          expiredId = id;
-          pending = undefined;
-          peer.shutdown().then(async trace => {
-            error.shutdownTrace = trace;
-            error.workerExit = await exit;
-            reject(error);
-          }, cleanupError => reject(Object.assign(error, { cleanupError })));
-        }, operation === 'shutdown' ? 10_000 : 300_000);
+        const timer = operation === 'shutdown' ? undefined : setTimeout(() => retirePeer('RCLC_FLOW_STAGE_TIMEOUT'), 300_000);
         pending = { id, flowId, operation, resolve, reject, timer };
       });
       try { worker.postMessage({ id, flowId, operation, ...body }); }
       catch (error) { rejectPending(error); }
       return promise;
     };
+    function retirePeer(code) {
+      const item = pending;
+      pending = undefined;
+      retiredRequestId = item?.id;
+      clearTimeout(item?.timer);
+      const error = Object.assign(new Error(code), { code });
+      peer.shutdown().then(async trace => {
+        if (item) item.reject(Object.assign(error, { shutdownTrace: trace, workerExit: await exit }));
+      }, cleanupError => item?.reject(Object.assign(error, { cleanupError })));
+    }
     peer.shutdown = () => shutdown ??= (async () => {
+      let timer;
       try {
-        const { trace } = await peer.request('shutdown', {}, randomUUID());
-        await exit;
-        return trace;
+        const deadline = new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            const code = 'RCLC_FLOW_SHUTDOWN_TIMEOUT';
+            reject(Object.assign(new Error(code), { code }));
+          }, 10_000);
+        });
+        const completed = peer.request('shutdown', {}, randomUUID()).then(async ({ trace }) => {
+          const workerExit = await exit;
+          if (workerExit.code !== 0) throw Object.assign(new Error('RCLC_FLOW_UNCLEAN_WORKER_EXIT'), { workerExit });
+          return trace;
+        });
+        return await Promise.race([completed, deadline]);
       } catch (error) {
+        rejectPending(error);
         await worker.terminate();
         throw error;
-      }
+      } finally { clearTimeout(timer); }
     })();
     return peer;
   }
