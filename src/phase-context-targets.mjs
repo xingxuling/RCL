@@ -10,15 +10,20 @@ const ROOT=path.resolve(import.meta.dirname,'..'),sha=bytes=>createHash('sha256'
 const sources={'simulation-runtime':'examples/runtime-hosts/simulation-clock.rcl','automation-runtime':'examples/runtime-hosts/automation-gate.rcl'};
 
 /** Reuse RCL-owned persistent native sessions to own clock advancement and job admission. */
-export async function createPhaseContextTarget(environment){
-  const sourcePath=sources[environment];if(!sourcePath)throw new Error('RCL_PHASE_CONTEXT_UNKNOWN:'+environment);
-  const native = createPortableNativeTarget('windows');
-  const source=fs.readFileSync(path.join(ROOT,sourcePath),'utf8'),sourceHash=sha(source),key=environment+':'+sourceHash;
-  let compiled=cache.get(key);if(!compiled){compiled=compileRealitySessionNative(source);cache.set(key,compiled);}
-  const controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode});
+export async function createPhaseContextTarget(environment,{host='windows'}={}){
+  if(!Object.hasOwn(sources,environment))throw new Error('RCL_PHASE_CONTEXT_UNKNOWN:'+environment);
+  if(host!=='windows'&&host!=='linux')throw new Error('RCL_PHASE_HOST_UNSUPPORTED');
+  if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw new Error('RCL_PHASE_LINUX_X64_REQUIRED');
+  const native=createPortableNativeTarget(host,{requireSourceBinding:true});
+  const compilerPath=host==='linux'?path.join(ROOT,native.binding.compilerBinary.path):undefined;
+  const daemonPath=host==='linux'?path.join(ROOT,'native/linux/rclvmd'):undefined;
+  const sourcePath=sources[environment],source=fs.readFileSync(path.join(ROOT,sourcePath),'utf8'),sourceHash=sha(source);
+  const key=[sourceHash,native.binding.compilerBinary.sha256,native.binding.compilerArtifact.sha256].join(':');
+  let compiled=cache.get(key);if(!compiled){compiled=compileRealitySessionNative(source,{compilerPath});cache.set(key,compiled);}
+  const controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode,daemonPath});
   const initial=controller.snapshot(),programRoot=compileReality(source).programRoot;
-  if(!initial.native.sourceBound||!initial.native.stateRootsIndependentlyVerified){await controller.close();throw new Error('RCL_PHASE_CONTROLLER_SOURCE_BINDING');}
-  let executions=0,pending=Promise.resolve();const ledger=[];
+  if(!initial.native.sourceBound||!initial.native.stateRootsIndependentlyVerified){await controller.close();native.dispose();throw new Error('RCL_PHASE_CONTROLLER_SOURCE_BINDING');}
+  let executions=0,pending=Promise.resolve(),disposed;const ledger=[];
   async function invoke(command){
     const index=ledger.length,before=controller.snapshot();
     try{
@@ -55,18 +60,20 @@ export async function createPhaseContextTarget(environment){
     return{...execution,ms:performance.now()-started,controllerTrace:{processId:initial.native.processId,programRoot,
       entry,completion:completion??null,snapshot:controller.snapshot(),execution:executions,ledgerRange:{start:ledgerStart,end:ledger.length}}};
   }
-  function execute(file,sourceRoot){
-    const operation=pending.then(()=>executeOne(file,sourceRoot));pending=operation.catch(()=>{});return operation;
+  async function enqueue(run){
+    if(disposed)throw new Error('RCL_PHASE_CLOSED');
+    const operation=pending.then(run);pending=operation.catch(()=>{});return operation;
   }
   return{environment,binding:{...native.binding,context:environment,
     execution:environment==='simulation-runtime'?'Native RCL clock gates deterministic kernel frames':'Native RCL admission/completion sessions gate local kernel jobs',
     controller:{sourcePath,sourceHash,programRoot,bytecodeHash:sha(compiled.bytecode),compilerEvidence:compiled.evidence,
       daemonRoot:initial.native.daemonRoot,daemonSourceRoot:initial.native.sourceRoot,processId:initial.native.processId},
     physicalTimeOrWorldClaimed:false,externalToolEffectsClaimed:false},
-    compile(sourceFile,output){return native.compile(sourceFile,output);},execute,
+    compile(sourceFile,output){if(disposed)throw new Error('RCL_PHASE_CLOSED');return native.compile(sourceFile,output);},
+    execute:(file,sourceRoot)=>enqueue(()=>executeOne(file,sourceRoot)),
     snapshotController(){return controller.snapshot();},
     controllerLedger(){return structuredClone(ledger);},
-    async verifyContextGuard(file,sourceRoot){
+    verifyContextGuard:(file,sourceRoot)=>enqueue(async()=>{
       let timeReversalRejected;const guardStart=ledger.length;
       if(environment==='simulation-runtime'){
         const before=controller.snapshot().stateRoot;
@@ -74,11 +81,14 @@ export async function createPhaseContextTarget(environment){
         if(!timeReversalRejected||controller.snapshot().stateRoot!==before)throw new Error('RCL_SIMULATION_REVERSAL_CONTROL_FAILED');
       }
       await invoke({rule:'pause'});const paused=controller.snapshot().stateRoot;let sourceAuthorityDenied=false;
-      try{await execute(file,sourceRoot);}catch(error){if(error.code==='RCL_AUTHORITY_DENIED')sourceAuthorityDenied=true;else throw error;}
+      try{await executeOne(file,sourceRoot);}catch(error){if(error.code==='RCL_AUTHORITY_DENIED')sourceAuthorityDenied=true;else throw error;}
       if(!sourceAuthorityDenied||controller.snapshot().stateRoot!==paused)throw new Error('RCL_PHASE_DISABLED_DISPATCH_CONTROL_FAILED');
-      await invoke({rule:'resume'});const resumed=await execute(file,sourceRoot);
+      await invoke({rule:'resume'});const resumed=await executeOne(file,sourceRoot);
       return{status:'PASS',sourceAuthorityDenied,pausedStateRoot:paused,timeReversalRejected:timeReversalRejected??null,
         stateRoot:resumed.result.stateRoot,sourceRoot:resumed.result.sourceRoot,controllerTrace:resumed.controllerTrace,guardRange:{start:guardStart,end:ledger.length}};
-    },async dispose(){await pending;await controller.close();native.dispose();},
+    }),
+    dispose(){
+      return disposed??=pending.then(async()=>{try{await controller.close();}finally{native.dispose();}});
+    },
   };
 }
