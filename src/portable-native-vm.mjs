@@ -54,15 +54,16 @@ export function createPortableNativeTarget(environment, options = {}) {
   const compilerArtifact = path.resolve(options.compilerArtifact ?? path.join(ROOT, 'selfhost/compiler.rbc'));
   const compilerBinding = binding(compilerArtifact);
   if (environment === 'windows' || environment === 'wasm-vm') {
-    if (process.platform !== 'win32') throw new Error('RCL_WINDOWS_COMPILER_HOST_REQUIRED');
     const isWasi = environment === 'wasm-vm';
+    const linuxCompiler = isWasi && process.platform === 'linux' && process.arch === 'x64';
+    if (process.platform !== 'win32' && !linuxCompiler) throw new Error('RCL_WINDOWS_COMPILER_HOST_REQUIRED');
     const binary = path.join(ROOT, isWasi ? 'native/wasi/rclvm.wasm' : 'native/rclvm.exe');
-    const nativeCompiler = path.join(ROOT, 'native/rclc.exe');
+    const nativeCompiler = path.join(ROOT, linuxCompiler ? 'native/linux/rclc' : 'native/rclc.exe');
     return {
       environment,
       binding: { execution: isWasi ? 'Node WASI Preview 1, wasm32 native C VM' : 'Windows native C VM',
         os: isWasi ? 'WASI' : process.platform, arch: isWasi ? 'wasm32' : process.arch,
-        compilerLocation: 'Windows native host executing RCL compiler RBC',
+        compilerLocation: `${linuxCompiler ? 'Linux' : 'Windows'} native host executing RCL compiler RBC`,
         binary: binding(binary), compilerBinary: binding(nativeCompiler), compilerArtifact: compilerBinding,
         nodeVersion: isWasi ? process.version : undefined, securitySandboxClaimed: false },
       compile(source, output) {

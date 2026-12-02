@@ -114,7 +114,7 @@ The native VM and `rcl run` default to `rcl.semantic-state-root.v2`, using exact
 
 The [native-core genome campaign](docs/K400_GENOME_CAMPAIGN_2026-10-13.md) also verifies bounded learning, agent deliberation, workflow, logical events, governance/reactive and mixed-paradigm programs on all four targets. Each has ten pre-sealed cases and three independently repaired-source replays. The `createPortableHttpTarget` API provides authenticated loopback compilation/execution; its [completed execution-context campaign](docs/K400_EXECUTION_CONTEXTS_2026-10-13.md) also verifies persistent embedded instances and two-worker recovery.
 
-The same native C VM now runs as a Windows executable, wasm32-WASI module, Linux executable and x86_64 Android emulator native process. Linux/Android compile source on their actual target with the RCL-authored compiler RBC; WASI uses that compiler on the Windows host. The current profiles cover algorithms/CLI, in-memory relational transactions and discrete simulation/scientific calculations. They have identical RBC bytes and semantic roots across credited targets.
+The same native C VM now runs as a Windows executable, wasm32-WASI module, Linux executable and x86_64 Android emulator native process. Linux and Android compile source on their target with the RCL-authored compiler RBC. The `wasm-vm` target uses the RCL compiler on a Windows or x86-64 Linux host and executes the resulting bytecode in Node WASI. The current profiles cover algorithms/CLI, in-memory relational transactions and discrete simulation/scientific calculations. They have identical RBC bytes and semantic roots across credited targets.
 
 ```sh
 rcl portable-run wasm-vm examples/universal-stress/expansion-wave1/algorithm.rcl

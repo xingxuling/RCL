@@ -78,13 +78,16 @@ test('unhandled advanced commands delegate to the existing CLI', () => {
 
 test('portable-run exposes real WASI native-core execution through the public CLI', () => {
   const result = invoke(['portable-run', 'wasm-vm', 'examples/universal-stress/expansion-wave1/algorithm.rcl']);
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
   const payload = JSON.parse(result.stdout);
   assert.equal(payload.ok, true);
   assert.equal(payload.target, 'wasm-vm');
   assert.equal(payload.result.state['result.gcd'], 21);
   assert.equal(payload.result.stateRootVerified, true);
+  assert.equal(payload.targetBinding.os, 'WASI');
+  assert.equal(payload.targetBinding.arch, 'wasm32');
   assert.equal(payload.targetBinding.binary.path, 'native/wasi/rclvm.wasm');
+  assert.equal(payload.targetBinding.compilerBinary.path, process.platform === 'linux' ? 'native/linux/rclc' : 'native/rclc.exe');
 });
 
 test('portable-run rejects unknown targets, surplus flags and invalid source with structured failures', () => {
