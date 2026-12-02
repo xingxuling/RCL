@@ -42,11 +42,28 @@ export function bindScientificSamples(source,values){
 }
 async function createObserver(python){
   const child=spawn(python,['-u',path.join(ROOT,WORKER)],{windowsHide:true,stdio:['pipe','pipe','pipe'],env:{...process.env,PYTHONDONTWRITEBYTECODE:'1',OMP_NUM_THREADS:'1',OPENBLAS_NUM_THREADS:'1'}}),pending=new Map();
-  let stderr='',binding,readyResolve,readyReject;const ready=new Promise((resolve,reject)=>{readyResolve=resolve;readyReject=reject;});
+  let stderr='',binding,readyResolve,readyReject,observerError;const ready=new Promise((resolve,reject)=>{readyResolve=resolve;readyReject=reject;});
   const closed=new Promise(resolve=>child.once('close',(code,signal)=>resolve({processPid:child.pid,code,signal,exitObserved:true})));
   child.stderr.on('data',data=>{stderr=(stderr+data).slice(-8192);});
-  child.once('error',error=>{readyReject(error);for(const p of pending.values())p.reject(error);pending.clear();});
-  child.once('close',()=>{const error=fail('RCL_SCIENCE_OBSERVER_EXIT:'+stderr);readyReject(error);for(const p of pending.values())p.reject(error);pending.clear();});
+  function requestError() {
+    return Object.assign(new Error(observerError.message, { cause: observerError.cause }), { code: observerError.code });
+  }
+  function rejectRequests(error) {
+    observerError ??= error;
+    readyReject(observerError);
+    for (const request of pending.values()) {
+      clearTimeout(request.timer);
+      request.reject(requestError());
+    }
+    pending.clear();
+  }
+  function exitError(cause) {
+    const code = 'RCL_SCIENCE_OBSERVER_EXIT';
+    return Object.assign(new Error(stderr ? `${code}: ${stderr}` : code, { cause }), { code });
+  }
+  child.once('error', rejectRequests);
+  child.stdin.on('error', error => rejectRequests(exitError(error)));
+  child.once('close', () => rejectRequests(exitError()));
   readline.createInterface({input:child.stdout}).on('line',line=>{
     let payload;try{payload=JSON.parse(line);}catch{readyReject(fail('RCL_SCIENCE_OBSERVER_JSON'));return;}
     if(payload.status==='READY'){binding=payload.binding;if(binding.processPid!==child.pid){readyReject(fail('RCL_SCIENCE_OBSERVER_PID'));return;}readyResolve();return;}
@@ -55,13 +72,19 @@ async function createObserver(python){
   const startTimer=setTimeout(()=>{readyReject(fail('RCL_SCIENCE_OBSERVER_START_TIMEOUT'));child.kill();},10000);
   try{await ready;}catch(error){child.kill();await closed;throw error;}finally{clearTimeout(startTimer);}
   return{binding,
-    async observe(values){const id=randomUUID(),started=performance.now();
+    async observe(values){
+      if (observerError) throw requestError();
+      const id=randomUUID(),started=performance.now();
       const numbers=values.map(value=>Object.is(value,-0)?'-0.0':JSON.stringify(value));
       const wire=`{"id":${JSON.stringify(id)},"operation":"observe","values":[${numbers.join(',')}]}\n`;
       const payload=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(id);reject(fail('RCL_SCIENCE_OBSERVER_TIMEOUT'));},5000);pending.set(id,{resolve,reject,timer});child.stdin.write(wire);});
       if(payload.status!=='OK')throw fail(payload.code??'RCL_SCIENCE_OBSERVER_FAILED');if(payload.processPid!==child.pid||payload.vectorHash!==scientificVectorHash(values))throw fail('RCL_SCIENCE_OBSERVER_BINDING');
       return{...payload,ms:performance.now()-started};},
-    async close(){child.stdin.end(JSON.stringify({operation:'close'})+'\n');return closed;}};
+    async close(){
+      if (observerError && child.exitCode === null && child.signalCode === null) child.kill();
+      else if (!child.stdin.destroyed) child.stdin.end(JSON.stringify({ operation: 'close' }) + '\n');
+      return closed;
+    }};
 }
 
 /** Actual native numerical workbench, independently observed by NumPy/SciPy. */

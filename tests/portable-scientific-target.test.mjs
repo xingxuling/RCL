@@ -7,6 +7,29 @@ import {createPortableScientificTarget} from '../src/portable-scientific-target.
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
+
+test('observer exit rejects pending and subsequent requests with the same terminal error', { skip: !linuxHost }, async () => {
+  const target = await createPortableScientificTarget({ host: 'linux' });
+  const observer = target.binding.observer.processPid;
+  try {
+    process.kill(observer, 'SIGSTOP');
+    const pending = target.analyse([1, 2, 4]);
+    process.kill(observer, 'SIGKILL');
+    let firstError;
+    await assert.rejects(pending, error => {
+      firstError = error;
+      return error.code === 'RCL_SCIENCE_OBSERVER_EXIT';
+    });
+    await assert.rejects(() => target.analyse([1, 2, 4]), error => error !== firstError && error.code === firstError.code);
+    const exit = await target.dispose();
+    assert.equal(exit.processPid, observer);
+    assert.equal(exit.exitObserved, true);
+    assert.equal(exit.signal, 'SIGKILL');
+  } finally {
+    await target.dispose();
+  }
+});
+
 test('actual native statistics, independent NumPy/SciPy, large-offset accuracy and source-owned mismatch rejection',{
   skip:!linuxHost&&process.platform!=='win32',
 },async()=>{
