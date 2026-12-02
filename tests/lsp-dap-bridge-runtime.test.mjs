@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   DEFAULT_DEBUG_REPLAY_SOURCE,
   DEFAULT_DEBUG_REPLAY_TYPE_MODULES,
@@ -106,6 +106,29 @@ test('LSP syntax diagnostics use the raw source range, including UTF-16 and EOF'
     assert.equal(result[0].code, 'RCL_SYNTAX_ERROR', suffix);
     assert.deepEqual(result[0].range, { start, end }, suffix);
   }
+});
+
+test('LSP type-module diagnostics retain the module URI and its reported range', () => {
+  const source = 'reality Valid { facet value : Number = 1 }';
+  const moduleName = 'bad module.rcltype';
+  const typeSource = 'module bad\n\nexport alias Value = Unknown';
+  const directory = tmpdir('lsp-type-module');
+  const file = path.join(directory, moduleName);
+  try {
+    fs.writeFileSync(file, typeSource);
+    for (const [input, uri] of [
+      [{ typePath: directory }, pathToFileURL(file).href],
+      [{ typePath: file }, pathToFileURL(file).href],
+      [{ typeModuleSources: { [moduleName]: typeSource } }, 'rcl://memory/bad%20module.rcltype'],
+    ]) {
+      const { ok, lspIndex } = buildLspIndex({ source, sourceFile: 'app.rcl', ...input });
+      assert.equal(ok, false);
+      const { result } = queryLspIndex(lspIndex, { kind: 'diagnostics' });
+      const diagnostic = result.find(item => item.code === 'RCL_TYPE_REFERENCE_MISSING');
+      assert.equal(diagnostic.data.uri, uri);
+      assert.deepEqual(diagnostic.range, { start: { line: 2, character: 20 }, end: { line: 2, character: 21 } });
+    }
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
 test('P4.3 DAP Bridge exposes trace-backed initialize, breakpoints, stack, scopes, variables and step plan', () => {

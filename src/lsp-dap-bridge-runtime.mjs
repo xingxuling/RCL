@@ -146,15 +146,22 @@ function syntaxDiagnosticRange(source, location) {
   }
 }
 
-function diagnosticToLsp(diagnostic, index, uri, source) {
-  const location = diagnostic?.code === 'RCL_SYNTAX_ERROR' ? diagnostic.details : diagnostic;
-  const syntaxRange = location && diagnostic.code === 'RCL_SYNTAX_ERROR' ? syntaxDiagnosticRange(source, location) : null;
+function diagnosticToLsp(diagnostic, index, { uri, source, typeDirectory }) {
+  const moduleLocation = diagnostic?.location?.modulePath ? diagnostic.location : null;
+  const syntaxError = !moduleLocation && diagnostic?.code === 'RCL_SYNTAX_ERROR';
+  const location = moduleLocation ?? (syntaxError ? diagnostic.details : diagnostic);
+  const syntaxRange = syntaxError && location ? syntaxDiagnosticRange(source, location) : null;
+  if (moduleLocation) {
+    const { modulePath } = moduleLocation;
+    if (typeDirectory || path.isAbsolute(modulePath)) uri = sourceUri(path.resolve(typeDirectory ?? '', modulePath));
+    else uri = `rcl://memory/${encodeURIComponent(modulePath)}`;
+  }
   return {
     source: 'rcl',
     code: diagnostic?.code ?? `RCL_DIAGNOSTIC_${index}`,
     message: diagnostic?.message ?? String(diagnostic ?? 'RCL diagnostic'),
     severity: 1,
-    range: syntaxRange ? { start: syntaxRange.start, end: syntaxRange.end } : lspRange(location),
+    range: syntaxRange ? { start: syntaxRange.start, end: syntaxRange.end } : lspRange(location, moduleLocation?.length),
     data: {
       uri,
       nodeKind: diagnostic?.nodeKind ?? null,
@@ -360,7 +367,8 @@ export function buildLspIndex(sourceOrOptions = {}, options = {}) {
   const normalized = normalizeSourceInput(sourceOrOptions, options);
   const sourcePath = normalized.sourcePath ?? null;
   const source = normalized.source ?? readText(sourcePath, DEFAULT_DEBUG_REPLAY_SOURCE);
-  const typeModuleSources = normalized.typeModuleSources ?? (normalized.typePath ? readTypeSources(normalized.typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
+  const typePath = normalized.typeModuleSources == null ? normalized.typePath : null;
+  const typeModuleSources = normalized.typeModuleSources ?? (typePath ? readTypeSources(typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
   const runtimeResult = buildSourceMapRuntime({
     source,
     sourcePath,
@@ -371,6 +379,7 @@ export function buildLspIndex(sourceOrOptions = {}, options = {}) {
   });
   const uri = sourceUri(sourcePath, normalized.sourceFile ?? sourcePath);
   if (!runtimeResult.ok) {
+    const typeDirectory = typePath && (fs.statSync(typePath).isDirectory() ? typePath : path.dirname(typePath));
     const index = {
       format: RCL_LSP_INDEX_FORMAT,
       version: RCL_IDE_BRIDGE_VERSION,
@@ -410,7 +419,7 @@ export function buildLspIndex(sourceOrOptions = {}, options = {}) {
       definitionIndex: {},
       semanticNodeDefinitions: {},
       facetOccurrences: [],
-      diagnostics: (runtimeResult.diagnostics ?? []).map((diag, index) => diagnosticToLsp(diag, index, uri, source)),
+      diagnostics: (runtimeResult.diagnostics ?? []).map((diag, index) => diagnosticToLsp(diag, index, { uri, source, typeDirectory })),
       boundary: 'LSP Index v0.41 diagnostic-only mode is emitted when compilation/source-map construction fails.',
     };
     index.indexRoot = sha256(index);
