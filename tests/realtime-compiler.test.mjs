@@ -126,7 +126,7 @@ test('complete realtime compiler settles file publication only after the actual 
   const text = 'reality TimedPublication { facet value : Number = 72 }';
   const retained = Buffer.from('previous artifact');
   const spawn = childProcess.spawn;
-  let target, abortAuthorization;
+  let target, abortAuthorization, stopCompletion = false;
   try {
     fs.writeFileSync(source, text);
     fs.writeFileSync(destination, retained);
@@ -135,6 +135,10 @@ test('complete realtime compiler settles file publication only after the actual 
       if (!/^rclvmd(?:\.exe)?$/iu.test(path.basename(command))) return child;
       const write = child.stdin.write;
       child.stdin.write = function (frame, ...args) {
+        if (stopCompletion && typeof frame === 'string' && frame.startsWith('STEP 1 publish ')) {
+          assert.equal(child.kill('SIGKILL'), true);
+          return false;
+        }
         const written = write.call(this, frame, ...args);
         if (typeof frame === 'string' && frame.startsWith('STEP 0 publish ')) abortAuthorization?.();
         return written;
@@ -198,6 +202,30 @@ test('complete realtime compiler settles file publication only after the actual 
     assert.equal(trace.filePublished, true);
     assert.deepEqual(fs.readFileSync(destination), compileRealityToBytecode(text));
     assert.deepEqual(fs.readdirSync(directory).sort(), ['output.rbc', 'source.rcl']);
+
+    await t.test('the owner disconnects after the file was replaced', async () => {
+      const newText = text.replace('72', '96');
+      fs.writeFileSync(source, newText);
+      stopCompletion = true;
+      await assert.rejects(target.compile(compiler, source, destination), error => {
+        assert.equal(error.code, 'RCL_SESSION_NATIVE_CLOSED');
+        const failure = error.realtimeFailure;
+        assert.equal(failure.publicationAuthorization.status, 'projected');
+        assert.equal(failure.filePublished, true);
+        assert.equal(failure.completion, null);
+        assert.equal(failure.settlement, null);
+        assert.equal(failure.settlementError.code, 'RCL_SESSION_NATIVE_CLOSED');
+        assert.equal(failure.nativeTrace.exitObserved, true);
+        assert.equal(failure.snapshot.native.peerStatus, 'CLOSED');
+        assert.equal(failure.snapshot.state['job.active'], true);
+        return true;
+      });
+      const ledger = target.controllerLedger().slice(-3);
+      assert.deepEqual(ledger.map(item => item.command.rule), ['admit', 'publish', 'fail']);
+      assert.deepEqual(ledger.slice(1).map(item => item.error.code), ['RCL_SESSION_NATIVE_CLOSED', 'RCL_SESSION_NATIVE_CLOSED']);
+      assert.deepEqual(fs.readFileSync(destination), compileRealityToBytecode(newText));
+      assert.deepEqual(fs.readdirSync(directory).sort(), ['output.rbc', 'source.rcl']);
+    });
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();

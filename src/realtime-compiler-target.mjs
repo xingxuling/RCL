@@ -101,17 +101,23 @@ export async function createRealtimeCompilerTarget({host='windows'}={}){
         } };
       } catch (caught) {
         nativeTrace = caught.nativeTrace ?? nativeTrace;
+        let settlementError;
         if (controller.snapshot().state['job.active']) {
-          settlement = await invoke({ rule: 'fail', inputs: {
-            'event.now': performance.now(), 'event.success': false,
-            'event.cancelled': signal.aborted || caught.code === 'RCL_REALTIME_CANCELLED',
-          } });
+          try {
+            settlement = await invoke({ rule: 'fail', inputs: {
+              'event.now': performance.now(), 'event.success': false,
+              'event.cancelled': signal.aborted || caught.code === 'RCL_REALTIME_CANCELLED',
+            } });
+          } catch (error) {
+            settlementError = { code: error.code, message: error.message };
+          }
         }
         caught.compilerTrace ??= value?.compilerTrace;
         caught.realtimeFailure = {
           kind, index, nonce, inputRoot, inputCompilerHash, artifactHash: kind === 'compile' && value ? sha(value.bytecode) : artifactHash,
           nativeCalled, before, started, release, deadline, admittedAt: admittedAt ?? null, publishedAt: publishedAt ?? null,
           timerCount, nativeTrace: nativeTrace ?? null, entry: entry ?? null, completion: completion ?? null, settlement: settlement ?? null,
+          ...(settlementError ? { settlementError } : {}),
           ...(outputFile ? { publicationAuthorization: publicationAuthorization ?? null, filePublished } : {}),
           snapshot: controller.snapshot(), ledgerRange: { start, end: ledger.length },
         };
