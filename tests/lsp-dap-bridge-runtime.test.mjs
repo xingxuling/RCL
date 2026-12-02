@@ -113,7 +113,15 @@ test('P4.3 LSP Index emits diagnostic-only reports for invalid source', () => {
 
 test('LSP keeps the same document URI across invalid and repaired inline source', () => {
   const named = path.join(PACKAGE_ROOT, 'editor document.rcl');
-  for (const [sourceFile, uri] of [[undefined, 'rcl://memory/debug-replay.rcl'], [named, pathToFileURL(named).href]]) {
+  const cases = [
+    [undefined, 'rcl://memory/debug-replay.rcl', 'debug-replay.rcl'],
+    [named, pathToFileURL(named).href, 'editor document.rcl'],
+    [pathToFileURL(named).href, pathToFileURL(named).href, 'editor document.rcl'],
+    [String.raw`C:\remote\editor document.rcl`, 'file:///C:/remote/editor%20document.rcl', 'editor document.rcl'],
+    [String.raw`\\server\share\editor document.rcl`, 'file://server/share/editor%20document.rcl', 'editor document.rcl'],
+    ['/recorded/src/example file.rcl', 'file:///recorded/src/example%20file.rcl', 'example file.rcl'],
+  ];
+  for (const [sourceFile, uri, name] of cases) {
     const options = { sourceFile, typeModuleSources: {} };
     const emptied = buildLspIndex({ source: '', ...options });
     const broken = buildLspIndex({ source: 'reality Editor { facet value : Number = 1', ...options });
@@ -127,6 +135,7 @@ test('LSP keeps the same document URI across invalid and repaired inline source'
     assert.equal(broken.lspIndex.document.uri, uri);
     assert.equal(broken.lspIndex.diagnostics[0].data.uri, uri);
     assert.equal(repaired.lspIndex.document.uri, uri);
+    assert.equal(repaired.lspIndex.document.name, name);
     assert.equal(repaired.lspIndex.definitionIndex.value.uri, uri);
   }
   const demo = buildLspIndex();
@@ -193,6 +202,8 @@ test('LSP type-module diagnostics retain the module URI and its reported range',
       [{ typePath: directory }, pathToFileURL(file).href],
       [{ typePath: file }, pathToFileURL(file).href],
       [{ typeModuleSources: { [moduleName]: typeSource } }, 'rcl://memory/bad%20module.rcltype'],
+      [{ typeModuleSources: { [String.raw`C:\remote\bad module.rcltype`]: typeSource } }, 'file:///C:/remote/bad%20module.rcltype'],
+      [{ typeModuleSources: { 'file://server/share/bad%20module.rcltype': typeSource } }, 'file://server/share/bad%20module.rcltype'],
     ]) {
       const { ok, lspIndex } = buildLspIndex({ source, sourceFile: 'app.rcl', ...input });
       assert.equal(ok, false);

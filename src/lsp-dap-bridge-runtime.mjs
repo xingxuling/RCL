@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL, fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { parseDebugSourcePath } from './debug-source-path.mjs';
 import { buildFacetOccurrences } from './lsp-facet-occurrences.mjs';
@@ -76,7 +76,9 @@ function sourceUri(sourcePath, sourceFile = null) {
   const p = sourcePath ?? sourceFile;
   if (!p) return 'rcl://memory/debug-replay.rcl';
   try {
-    return pathToFileURL(path.resolve(p)).href;
+    const recorded = parseDebugSourcePath(p);
+    const pathStyle = recorded.pathStyle ?? path;
+    return pathToFileURL(pathStyle.resolve(recorded.file), { windows: pathStyle === path.win32 }).href;
   } catch {
     return `rcl://source/${encodeURIComponent(String(p))}`;
   }
@@ -85,7 +87,10 @@ function sourceUri(sourcePath, sourceFile = null) {
 function sourceNameFromUri(uri) {
   if (!uri) return 'debug-replay.rcl';
   if (uri.startsWith('file://')) {
-    try { return path.basename(fileURLToPath(uri)); } catch { return path.basename(uri); }
+    try {
+      const { file, pathStyle } = parseDebugSourcePath(uri);
+      return pathStyle.basename(file);
+    } catch { return path.basename(uri); }
   }
   return path.basename(uri) || 'debug-replay.rcl';
 }
@@ -162,7 +167,8 @@ function diagnosticToLsp(diagnostic, index, { uri, source, typeDirectory }) {
     uri = sourceUri(diagnostic.filePath);
   } else if (moduleLocation) {
     const { modulePath } = moduleLocation;
-    if (typeDirectory || path.isAbsolute(modulePath)) uri = sourceUri(path.resolve(typeDirectory ?? '', modulePath));
+    if (modulePath.startsWith('file://') || parseDebugSourcePath(modulePath).pathStyle) uri = sourceUri(modulePath);
+    else if (typeDirectory) uri = sourceUri(path.resolve(typeDirectory, modulePath));
     else uri = `rcl://memory/${encodeURIComponent(modulePath)}`;
   }
   return {
