@@ -188,11 +188,17 @@ reality RCLGeneralSelfHostCompiler {
 
   reckon tokenize(source : Text) -> Sequence = tokenize_from(source, 0, 1, 1, 0, empty_sequence(), empty_sequence())
 
+  reckon reject_decimal_path_segment(value : Text, span : Span) -> Sequence =
+    choose(semantic_check_at(false, "RCL_PATH_SEGMENT", slice_text(value, 1, span_length(span) - 1),
+      make_span(span_offset(span) + 1, span_line(span), span_column(span) + 1, span_length(span) - 1)),
+      empty_sequence(), empty_sequence())
+
   reckon parse_path_tail(tokens : Sequence, index : Number, value : Text) -> Sequence =
     choose(token_kind_at(tokens, index) == "SYMBOL" and token_text_at(tokens, index) == ".",
       choose(semantic_check_at(token_kind_at(tokens, index + 1) == "IDENT", "RCL_PATH_SEGMENT", token_text_at(tokens, index + 1), token_span_at(tokens, index + 1)),
         parse_path_tail(tokens, index + 2, value + "." + token_text_at(tokens, index + 1)), empty_sequence()),
-      make_text_state(index, value))
+      choose(token_kind_at(tokens, index) == "NUMBER" and starts_with(token_text_at(tokens, index), "."),
+        reject_decimal_path_segment(token_text_at(tokens, index), token_span_at(tokens, index)), make_text_state(index, value)))
 
   reckon parse_path(tokens : Sequence, index : Number) -> Sequence =
     choose(semantic_check_at(token_kind_at(tokens, index) == "IDENT", "RCL_PATH_NAME", token_text_at(tokens, index), token_span_at(tokens, index)),

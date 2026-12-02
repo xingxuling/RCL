@@ -28,6 +28,8 @@ const base = `reality PathAdmission {
 }`;
 const fixtures = [
   ['numeric capability segment', base.replaceAll('world.write', 'world.7'), '7', 'RCL_PATH_SEGMENT'],
+  ['spaced numeric capability segment', base.replaceAll('world.write', 'world. 7'), '7', 'RCL_PATH_SEGMENT'],
+  ['nested numeric capability segment', base.replaceAll('world.write', 'world.scope.7'), '7', 'RCL_PATH_SEGMENT'],
   ['quoted capability', base.replaceAll('world.write', '"world.write"'), '"world.write"', 'RCL_PATH_NAME'],
   ['wildcard source target', base.replaceAll('on value', 'on *'), '*', 'RCL_PATH_NAME'],
   ['numeric source target', base.replaceAll('on value', 'on 9'), '9', 'RCL_PATH_NAME'],
@@ -57,6 +59,14 @@ for (const [name, original, needle, diagnostic] of fixtures) for (const newline 
 
 test('Unicode and hierarchical identifier paths preserve general and session byte parity', () => {
   const source = base.replaceAll('world.write', '领域.写').replaceAll(/\bvalue\b/gu, '世界.数值');
+  const input = path.join(directory, 'input.rcl'), output = path.join(directory, 'output.rbc');
+  fs.writeFileSync(input, source);
+  assert.deepEqual(runNativeCompiler(compilers[0], input, output).bytecode, compileRealityToBytecode(source));
+  assert.deepEqual(runNativeCompiler(compilers[1], input, output).bytecode, compileRealitySessionBytecode(source));
+});
+
+test('leading decimals remain valid numeric literals in general and session source', () => {
+  const source = base.replace('Number = 0', 'Number = .7').replace('value <- 1', 'value <- value + .3');
   const input = path.join(directory, 'input.rcl'), output = path.join(directory, 'output.rbc');
   fs.writeFileSync(input, source);
   assert.deepEqual(runNativeCompiler(compilers[0], input, output).bytecode, compileRealityToBytecode(source));
