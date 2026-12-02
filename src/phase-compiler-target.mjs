@@ -8,6 +8,7 @@ import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
 import {createCompilerDataflowTarget} from './compiler-dataflow-target.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
+import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 const SOURCES={'automation-runtime':'examples/runtime-hosts/automation-gate.rcl','simulation-runtime':'examples/runtime-hosts/simulation-clock.rcl'};
 const failure=code=>Object.assign(new Error(code),{code});
@@ -58,7 +59,24 @@ export async function createPhaseCompilerTarget(environment,{host='windows'}={})
     });
   }
   return{environment,binding,
-    async compile(compilerFile,sourceFile,outputFile){const sourceBytes=fs.readFileSync(sourceFile),compilerBytes=fs.readFileSync(compilerFile);if(!Buffer.from(sourceBytes.toString('utf8')).equals(sourceBytes))throw failure('RCLC_PHASE_SOURCE_UTF8');const frozen=snapshotFiles([compilerBytes,sourceBytes]);try{const result=await operation('compile',sha(sourceBytes),()=>graph.compile(...frozen.paths));if(outputFile)publishBytecode(outputFile,result.bytecode);return result;}finally{frozen.cleanup();}},
+    async compile(compilerFile, sourceFile, outputFile) {
+      const inputs = [compilerFile, sourceFile];
+      if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+      const sourceBytes = fs.readFileSync(sourceFile);
+      const compilerBytes = fs.readFileSync(compilerFile);
+      if (!Buffer.from(sourceBytes.toString('utf8')).equals(sourceBytes)) throw failure('RCLC_PHASE_SOURCE_UTF8');
+      const frozen = snapshotFiles([compilerBytes, sourceBytes]);
+      try {
+        const result = await operation('compile', sha(sourceBytes), () => graph.compile(...frozen.paths));
+        if (outputFile) {
+          ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+          publishBytecode(outputFile, result.bytecode);
+        }
+        return result;
+      } finally {
+        frozen.cleanup();
+      }
+    },
     async execute(file,sourceRoot){const frozen=snapshotFiles([fs.readFileSync(file)]);try{return await operation('execute',sourceRoot,()=>graph.execute(frozen.paths[0],sourceRoot));}finally{frozen.cleanup();}},
     controllerLedger:()=>structuredClone(ledger),snapshotController:()=>controller.snapshot(),
     async pause(){return runExclusive(()=>invoke({rule:'pause'}));},

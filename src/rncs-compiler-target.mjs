@@ -5,6 +5,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {createPhaseCompilerTarget} from './phase-compiler-target.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
+import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {packRncsValue} from './portable-rncs-target.mjs';
 import * as rncs from './vendor/rncs-reality-branch/src/index.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex'),vendorRoot=path.join(ROOT,'src/vendor/rncs-reality-branch'),failure=code=>Object.assign(new Error(code),{code});
@@ -18,7 +19,7 @@ export async function createRncsCompilerTarget(options){
   const snapshot=()=>({state:structuredClone(state),stateRoot:rncs.rootHash(state),generation,generationRoot,contextToken});
   function ready(){if(closed)throw failure('RCLC_RNCS_CLOSED');if(busy)throw failure('RCLC_RNCS_BACKPRESSURE');}
   function payload(kind,value,root,artifactHash,compilerHash){return kind==='compile'?{kind,inputRoot:root,inputCompilerHash:compilerHash,artifactHash,outputBytes:value.bytecode.length}:{kind,inputRoot:root,artifactHash,stateRoot:value.result.stateRoot,result:packRncsValue({state:value.result.state,history:value.result.history??[],projections:value.result.projections??[]})};}
-  async function operation(kind,root,compilerHash,artifactHash,run,outputFile,options){ready();busy=true;active=(async()=>{
+  async function operation(kind,root,compilerHash,artifactHash,run,outputFile,options,inputs){ready();busy=true;active=(async()=>{
     const started=performance.now(),before=snapshot(),ledgerStart=phase.controllerLedger().length;let preview,executed,workspace,simulation,comparison,plan,execution,proposal,authorityRequest,authorityDecision,providerCalls=0,rollbacks=0,nativeCalled=false;
     try{
       verifyVendor();preview=await run();nativeCalled=true;const actualHash=kind==='compile'?sha(preview.bytecode):artifactHash,body=payload(kind,preview,root,actualHash,compilerHash),branchId='branch:'+randomUUID(),capability=kind==='compile'?'rcl.compile':'rcl.execute';
@@ -32,14 +33,21 @@ export async function createRncsCompilerTarget(options){
       const entry=executed.phaseTrace.entry,completion=executed.phaseTrace.completion;if(entry.status!=='realized'||completion.status!=='realized'||entry.transition.authority.needs[0]?.capability!=='pipeline.dispatch')throw failure('RCLC_RNCS_NATIVE_AUTHORITY_REQUIRED');
       proposal=rncs.createMergeProposal(workspace,comparison,branchId,{actor:'rcl:dispatcher',execution_receipt:execution.receipt});authorityRequest=rncs.createAuthorityRequest(proposal,{resolver:'rcl:source-owned-local-admission',risk_class:'reversible-local-candidate'});authorityDecision=rncs.issueAuthorityDecision(authorityRequest,{decision:options.denyMerge?'denied':'approved',authority_actor:'rcl:source-owned-local-admission',reason:'Actual source-declared native RCL admission/completion bound this local candidate',conditions:[{kind:'rcl-native-admission',root:entry.transition.afterRoot},{kind:'rcl-native-completion',root:completion.transition.afterRoot}]});
       const merged=rncs.applyMergeProposal(state,proposal,{current_generation_root:options.currentGenerationRoot??generationRoot,authority_decision:authorityDecision});if(merged.state_root!==execution.receipt.final_state_root||rncs.rootHash(merged.state.body)!==rncs.rootHash(body))throw failure('RCLC_RNCS_MATERIALIZATION_BINDING');
-      if(kind==='compile'&&outputFile)publishBytecode(outputFile,executed.bytecode);
+
+      if (kind === 'compile' && outputFile) {
+        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+        publishBytecode(outputFile, executed.bytecode);
+      }
       state=merged.state;generation++;generationRoot=rncs.rootHash({generation,previous:before.generationRoot,stateRoot:merged.state_root,proposalRoot:proposal.proposal_root});
       return{...executed,ms:performance.now()-started,rncsTrace:{kind,inputRoot:root,inputCompilerHash:compilerHash,artifactHash:actualHash,before,after:snapshot(),preview:{stageTrace:preview.stageTrace,phaseTrace:preview.phaseTrace},provider:{stageTrace:executed.stageTrace,phaseTrace:executed.phaseTrace},workspace,simulation,comparison,plan,executionReceipt:execution.receipt,proposal,authorityRequest,authorityDecision,providerCalls,rollbacks,ledgerRange:{start:ledgerStart,end:phase.controllerLedger().length}}};
     }catch(error){error.rncsFailure={kind,inputRoot:root,inputCompilerHash:compilerHash,artifactHash:kind==='compile'&&preview?sha(preview.bytecode):artifactHash,nativeCalled:nativeCalled||error.phaseTrace?.nativeCalled===true,before,after:snapshot(),preview:preview?{stageTrace:preview.stageTrace,phaseTrace:preview.phaseTrace}:null,provider:executed?{stageTrace:executed.stageTrace,phaseTrace:executed.phaseTrace}:null,phaseFailure:error.phaseTrace??null,workspace:workspace??null,simulation:simulation??null,comparison:comparison??null,plan:plan??null,executionReceipt:execution?.receipt??null,rolledBackState:execution?.state??null,proposal:proposal??null,authorityRequest:authorityRequest??null,authorityDecision:authorityDecision??null,providerCalls,rollbacks,ledgerRange:{start:ledgerStart,end:phase.controllerLedger().length}};throw error;}
     finally{busy=false;}
   })();return active;}
   return{environment:'rncs-runtime',binding,
-    async compile(compilerFile,sourceFile,outputFile,options={}){ready();const source=fs.readFileSync(sourceFile),compiler=fs.readFileSync(compilerFile);if(!Buffer.from(source.toString('utf8')).equals(source))throw failure('RCLC_RNCS_SOURCE_UTF8');const frozen=snapshotFiles([compiler,source]);try{return await operation('compile',sha(source),sha(compiler),null,()=>phase.compile(...frozen.paths),outputFile,options);}finally{frozen.close();}},
+    async compile(compilerFile,sourceFile,outputFile,options={}){ready();
+      const inputs = [compilerFile, sourceFile];
+      if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+      const source=fs.readFileSync(sourceFile),compiler=fs.readFileSync(compilerFile);if(!Buffer.from(source.toString('utf8')).equals(source))throw failure('RCLC_RNCS_SOURCE_UTF8');const frozen=snapshotFiles([compiler,source]);try{return await operation('compile',sha(source),sha(compiler),null,()=>phase.compile(...frozen.paths),outputFile,options,inputs);}finally{frozen.close();}},
     async execute(file,sourceRoot,options={}){ready();if(!/^[0-9a-f]{64}$/u.test(sourceRoot??''))throw failure('RCLC_RNCS_SOURCE_ROOT_REQUIRED');const bytes=fs.readFileSync(file),frozen=snapshotFiles([bytes]);try{return await operation('execute',sourceRoot,null,sha(bytes),()=>phase.execute(frozen.paths[0],sourceRoot),null,options);}finally{frozen.close();}},
     snapshotCandidate:snapshot,snapshotController:()=>phase.snapshotController(),controllerLedger:()=>phase.controllerLedger(),
     async pause(){ready();return phase.pause();},async resume(){ready();return phase.resume();},

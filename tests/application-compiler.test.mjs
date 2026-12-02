@@ -17,6 +17,20 @@ for(const environment of ['ai-runtime','scientific-runtime'])test('complete comp
     const seed=linuxHost?DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH:path.resolve('selfhost/variants/utf16-columns/compiler.rbc');
     const source=linuxHost?path.join(directory,'compiler.rcl'):path.resolve('selfhost/variants/utf16-columns/compiler.rcl');
     if(linuxHost){fs.writeFileSync(source,readSelfHostedCompilerSource());assert.equal(target.binding.compiler.platform,'linux');assert.match(target.binding.workflow.nativeSourceRoot,/^[0-9a-f]{64}$/u);}
+    const aliasSource = path.join(directory, 'output-alias.rcl');
+    const privateSeed = path.join(directory, 'compiler-input.rbc');
+    const aliasSeed = path.join(directory, 'compiler-input-alias.rbc');
+    const aliasText = 'reality AliasGuard { facet value : Number = 1 }';
+    fs.writeFileSync(aliasSource, aliasText);
+    fs.copyFileSync(seed, privateSeed);
+    fs.linkSync(privateSeed, aliasSeed);
+    const ledgerLength = target.controllerLedger().length;
+    await assert.rejects(() => target.compile(seed, aliasSource, aliasSource), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    await assert.rejects(() => target.compile(privateSeed, aliasSource, aliasSeed), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    assert.equal(target.controllerLedger().length, ledgerLength);
+    assert.equal(fs.readFileSync(aliasSource, 'utf8'), aliasText);
+    assert.deepEqual(fs.readFileSync(aliasSeed), fs.readFileSync(seed));
+    assert.deepEqual(fs.readFileSync(privateSeed), fs.readFileSync(seed));
     const firstOutput=path.join(directory,'c1.rbc'),pending=target.compile(seed,source,firstOutput);await assert.rejects(()=>target.compile(seed,source),/RCLC_APPLICATION_BACKPRESSURE/u);const first=await pending;assert.deepEqual(first.bytecode,fs.readFileSync(seed));assert.deepEqual(first.workflowTrace.observation.samples,first.workflowTrace.features);assert.equal(first.workflowTrace.completion.status,'realized');
     const file=path.join(directory,'case.rcl'),text='reality ApplicationCompiler { facet value : Number = 9 + 2 }';fs.writeFileSync(file,text);const compiledPending=target.compile(firstOutput,file,file+'.rbc');fs.writeFileSync(file,'realty Replaced {}');fs.writeFileSync(firstOutput,Buffer.from('RCLB'));const compiled=await compiledPending;assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));fs.writeFileSync(firstOutput,first.bytecode);fs.writeFileSync(file,text);
     const runPending=target.execute(file+'.rbc',compileReality(text).programRoot);fs.writeFileSync(file+'.rbc',Buffer.from('RCLB'));const run=await runPending;assert.equal(run.result.state.value,11);assert.equal(run.applicationTrace.preflight.status,'projected');fs.writeFileSync(file+'.rbc',compiled.bytecode);

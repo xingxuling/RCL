@@ -17,6 +17,20 @@ test('supplied complete compiler enters native game preview, commits rooted fram
     const compiler=linuxHost?DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH:path.resolve('selfhost/variants/utf16-columns/compiler.rbc');
     const source=linuxHost?path.join(directory,'compiler.rcl'):path.resolve('selfhost/variants/utf16-columns/compiler.rcl');
     if(linuxHost){fs.writeFileSync(source,readSelfHostedCompilerSource());assert.equal(target.binding.compiler.platform,'linux');assert.match(target.binding.game.nativeSourceRoot,/^[0-9a-f]{64}$/u);}
+    const aliasSource = path.join(directory, 'output-alias.rcl');
+    const privateSeed = path.join(directory, 'compiler-input.rbc');
+    const aliasSeed = path.join(directory, 'compiler-input-alias.rbc');
+    const aliasText = 'reality AliasGuard { facet value : Number = 1 }';
+    fs.writeFileSync(aliasSource, aliasText);
+    fs.copyFileSync(compiler, privateSeed);
+    fs.linkSync(privateSeed, aliasSeed);
+    const ledgerLength = target.controllerLedger().length;
+    await assert.rejects(() => target.compile(compiler, aliasSource, aliasSource), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    await assert.rejects(() => target.compile(privateSeed, aliasSource, aliasSeed), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    assert.equal(target.controllerLedger().length, ledgerLength);
+    assert.equal(fs.readFileSync(aliasSource, 'utf8'), aliasText);
+    assert.deepEqual(fs.readFileSync(aliasSeed), fs.readFileSync(compiler));
+    assert.deepEqual(fs.readFileSync(privateSeed), fs.readFileSync(compiler));
     const out=path.join(directory,'c1.rbc'),pending=target.compile(compiler,source,out);await assert.rejects(()=>target.execute(compiler,'0'.repeat(64)),/RCLC_GAME_BACKPRESSURE/u);const first=await pending;assert.deepEqual(first.bytecode,fs.readFileSync(compiler));assert.equal(first.gameCompilerTrace.preflight.status,'projected');assert.equal(first.gameCompilerTrace.publication.status,'projected');assert.equal(first.gameCompilerTrace.frames.length,3);for(const frame of first.gameCompilerTrace.frames){assert.equal(frame.snapshot.state['plugin.result_root'],sha(first.bytecode));assert.equal(frame.commit.transition.actor,'engine');assert.ok(frame.scene.svg.includes('<svg'));}
     const file=path.join(directory,'case.rcl'),text='reality GameCompiler { facet value : Number = 9 + 2 }';fs.writeFileSync(file,text);const compilePending=target.compile(out,file,file+'.rbc');fs.writeFileSync(out,Buffer.from('RCLB'));fs.writeFileSync(file,'realty Changed {}');const compiled=await compilePending;assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));fs.writeFileSync(out,first.bytecode);fs.writeFileSync(file,text);
     const executePending=target.execute(file+'.rbc',compileReality(text).programRoot);fs.writeFileSync(file+'.rbc',Buffer.from('RCLB'));const executed=await executePending;assert.equal(executed.result.state.value,11);assert.equal(executed.gameTrace.frames.length,3);assert.deepEqual(executed.gameTrace.frames.map(f=>f.snapshot.state['player.y']),[128,122,118]);fs.writeFileSync(file+'.rbc',compiled.bytecode);

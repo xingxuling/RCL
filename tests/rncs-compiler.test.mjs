@@ -20,6 +20,20 @@ test('RNCS executes the supplied complete compiler provider, binds local candida
       assert.equal(target.binding.phase.graph.stages[0].compiler.platform,'linux');
       assert.match(target.binding.phase.controller.daemonSourceRoot,/^[0-9a-f]{64}$/u);
     }
+    const aliasSource = path.join(directory, 'output-alias.rcl');
+    const privateSeed = path.join(directory, 'compiler-input.rbc');
+    const aliasSeed = path.join(directory, 'compiler-input-alias.rbc');
+    const aliasText = 'reality AliasGuard { facet value : Number = 1 }';
+    fs.writeFileSync(aliasSource, aliasText);
+    fs.copyFileSync(compiler, privateSeed);
+    fs.linkSync(privateSeed, aliasSeed);
+    const ledgerLength = target.controllerLedger().length;
+    await assert.rejects(() => target.compile(compiler, aliasSource, aliasSource), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    await assert.rejects(() => target.compile(privateSeed, aliasSource, aliasSeed), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    assert.equal(target.controllerLedger().length, ledgerLength);
+    assert.equal(fs.readFileSync(aliasSource, 'utf8'), aliasText);
+    assert.deepEqual(fs.readFileSync(aliasSeed), fs.readFileSync(compiler));
+    assert.deepEqual(fs.readFileSync(privateSeed), fs.readFileSync(compiler));
     const pending=target.compile(compiler,source,firstOutput);await assert.rejects(()=>target.compile(compiler,source),/RCLC_RNCS_BACKPRESSURE/u);const first=await pending;assert.deepEqual(first.bytecode,fs.readFileSync(compiler));assert.equal(first.rncsTrace.providerCalls,1);assert.equal(first.rncsTrace.rollbacks,0);assert.equal(first.rncsTrace.after.generation,1);assert.equal(first.rncsTrace.executionReceipt.status,'completed');assert.equal(first.rncsTrace.after.state.body.artifactHash,sha(first.bytecode));
     const file=path.join(directory,'case.rcl'),text='reality RncsCompiler { facet value : Number = 9 + 2 }';fs.writeFileSync(file,text);const compilePending=target.compile(firstOutput,file,file+'.rbc');fs.writeFileSync(firstOutput,Buffer.from('RCLB'));fs.writeFileSync(file,'realty Changed {}');const compiled=await compilePending;assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));fs.writeFileSync(firstOutput,first.bytecode);fs.writeFileSync(file,text);
     const executePending=target.execute(file+'.rbc',compileReality(text).programRoot);fs.writeFileSync(file+'.rbc',Buffer.from('RCLB'));const executed=await executePending;assert.equal(executed.result.state.value,11);assert.equal(executed.rncsTrace.providerCalls,1);fs.writeFileSync(file+'.rbc',compiled.bytecode);
