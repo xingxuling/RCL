@@ -46,6 +46,28 @@ test('actual compiler and VM workers transfer complete generations and linked pr
     await assert.rejects(() => target.compile(seed, file, alias), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
     await assert.rejects(() => target.compileAndExecute(seed, file, compileReality(text).programRoot, file), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
     assert.equal(fs.readFileSync(alias, 'utf8'), text);
+    const publicCompiler = target.binding.stages.find(stage => stage.role === 'compile').compiler;
+    const compilerPid = publicCompiler.pid;
+    publicCompiler.pid = -1;
+    try {
+      const checked = await target.compile(seed, file);
+      assert.equal(checked.stageTrace.nativeCompilerTrace.nativePid, compilerPid);
+      assert.deepEqual(checked.bytecode, compileRealityToBytecode(text));
+    } finally { publicCompiler.pid = compilerPid; }
+    if (linuxHost) {
+      const publicVm = target.binding.stages.find(stage => stage.role === 'execute').vm;
+      const vmPath = publicVm.path, vm = path.resolve(vmPath);
+      const vmOutput = path.join(directory, 'vm-output.rbc');
+      fs.linkSync(vm, vmOutput);
+      publicVm.path = 'other-caller-path';
+      try {
+        await assert.rejects(target.compile(seed, file, vmOutput), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+        await assert.rejects(target.compileAndExecute(seed, file, compileReality(text).programRoot, vmOutput),
+          { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+        assert.equal(fs.statSync(vmOutput).ino, fs.statSync(vm).ino);
+        assert.equal(sha(fs.readFileSync(vm)), publicVm.sha256);
+      } finally { publicVm.path = vmPath; }
+    }
     const linked=await target.compileAndExecute(path.join(directory,'c1.rbc'),file,compileReality(text).programRoot);assert.deepEqual(linked.compiled.bytecode,compileRealityToBytecode(text));assert.equal(linked.executed.result.state.value,11);
     assert.equal(linked.compiled.stageTrace.sourceHash,sha(fs.readFileSync(file)));
     assert.equal(linked.executed.result.state.label,'中国😀');

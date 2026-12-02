@@ -54,8 +54,11 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     }));
     throw error;
   }
+  const assets = [execution.binding.vm, compiler.binding.compiler.binary, ...compiler.binding.compiler.sourceBindings];
+  const runtimeFiles = [path.join(ROOT, workerFile), process.execPath,
+    ...assets.filter(asset => typeof asset?.path === 'string').map(asset => path.resolve(ROOT, asset.path))];
   const binding={owner:'RCL_COMPLETE_COMPILER_DATAFLOW',environment:'dataflow-runtime',session,hostPid:process.pid,maxInFlight:1,
-    stages:[compiler.binding,execution.binding],worker:{path:workerFile,sha256:sha(fs.readFileSync(path.join(ROOT,workerFile)))},
+    stages:structuredClone([compiler.binding,execution.binding]),worker:{path:workerFile,sha256:sha(fs.readFileSync(path.join(ROOT,workerFile)))},
     hostRuntime:{path:process.execPath,sha256:sha(fs.readFileSync(process.execPath)),version:process.version},referenceCompilationUsed:false,referenceExecutionUsed:false,externalStreamClaimed:false,multiHostClaimed:false,securitySandboxClaimed:false};
   async function flow(operation){
     if(closed)throw new Error('RCLC_FLOW_CLOSED');if(busy)throw new Error('RCLC_FLOW_BACKPRESSURE');busy=true;
@@ -82,10 +85,11 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
   }
   return{environment:'dataflow-runtime',binding,
     compile:(compilerFile,sourceFile,outputFile)=>flow(async id=>{
-      const inputs = [compilerFile, sourceFile].map(bindFilePath);
+      const files = [compilerFile, sourceFile].map(bindFilePath);
+      const inputs = [...files, ...runtimeFiles];
       const destination = bindFilePath(outputFile);
       if (destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
-      const result = await compileStage(...inputs, id);
+      const result = await compileStage(...files, id);
       if (destination) {
         publishFlowOutput(destination, inputs, result.bytecode, { stageTrace: result.stageTrace });
       }
@@ -93,10 +97,11 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     }),
     execute:(file,sourceRoot)=>flow(id=>executeStage(fs.readFileSync(file),sourceRoot,id,null)),
     compileAndExecute:(compilerFile,sourceFile,sourceRoot,outputFile)=>flow(async id=>{
-      const inputs = [compilerFile, sourceFile].map(bindFilePath);
+      const files = [compilerFile, sourceFile].map(bindFilePath);
+      const inputs = [...files, ...runtimeFiles];
       const destination = bindFilePath(outputFile);
       if (destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
-      const compiled=await compileStage(...inputs,id),edge={flowId:id,threadId:compiler.threadId,id:compiled.stageTrace.id,artifactHash:sha(compiled.bytecode)};
+      const compiled=await compileStage(...files,id),edge={flowId:id,threadId:compiler.threadId,id:compiled.stageTrace.id,artifactHash:sha(compiled.bytecode)};
       const executed = await executeStage(compiled.bytecode, sourceRoot, id, edge);
       if (destination) {
         publishFlowOutput(destination, inputs, compiled.bytecode, {
