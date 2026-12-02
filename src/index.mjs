@@ -8,6 +8,7 @@ export { createPortableNativeTarget } from './portable-native-vm.mjs';
 export { createPortableHttpTarget } from './portable-http-target.mjs';
 export { createPortableEmbeddedTarget } from './portable-embedded-target.mjs';
 export { createResidentSequenceCompiler } from './resident-sequence-compiler.mjs';
+export { createLinuxResidentCompiler } from './linux-resident-compiler.mjs';
 export { createResidentCompilerHttpTarget } from './resident-compiler-http-target.mjs';
 export { createPortableReplicaTarget } from './portable-replica-target.mjs';
 export { createExecutionContextTarget } from './execution-context-targets.mjs';
