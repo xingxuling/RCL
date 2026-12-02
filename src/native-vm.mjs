@@ -113,8 +113,8 @@ function resolveRunnableNativeVm(options) {
 }
 
 export function runNativeBytecode(bytecodeOrPath, options = {}) {
-  const stagedBytecode = Buffer.isBuffer(bytecodeOrPath) || bytecodeOrPath instanceof Uint8Array;
-  if (!stagedBytecode && typeof bytecodeOrPath !== 'string') {
+  const inMemory = bytecodeOrPath instanceof Uint8Array;
+  if (!inMemory && typeof bytecodeOrPath !== 'string') {
     throw new TypeError('runNativeBytecode expects a bytecode Buffer, Uint8Array, or path');
   }
   const stateRootAlgorithm = options.stateRootAlgorithm
@@ -123,19 +123,18 @@ export function runNativeBytecode(bytecodeOrPath, options = {}) {
     ?? RCL_DEFAULT_NATIVE_STATE_ROOT_ALGORITHM;
   semanticStateRootForAlgorithm({}, stateRootAlgorithm);
   options = { ...options, stateRootAlgorithm };
-  const materialization = resolveRunnableNativeVm(options);
-  const vmPath = materialization.vmPath;
-
-  let bytecodePath = bytecodeOrPath;
-  let temporaryDir = null;
-  if (stagedBytecode) {
-    temporaryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-'));
-    bytecodePath = path.join(temporaryDir, 'program.rbc');
-  }
-
+  const temporaryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-'));
+  const bytecodePath = path.join(temporaryDir, 'program.rbc');
   try {
-    if (temporaryDir) fs.writeFileSync(bytecodePath, bytecodeOrPath);
-    const result = spawnSync(vmPath, [bytecodePath], {
+    if (inMemory) fs.writeFileSync(bytecodePath, bytecodeOrPath);
+    else {
+      try { fs.copyFileSync(bytecodeOrPath, bytecodePath); }
+      catch (error) {
+        throw new RCLNativeVMError({ code: 'RCL_NATIVE_OPEN_FAILED', message: `Cannot open bytecode '${bytecodeOrPath}': ${error.message}` }, { inputPath: bytecodeOrPath });
+      }
+    }
+    const materialization = resolveRunnableNativeVm(options);
+    const result = spawnSync(materialization.vmPath, [bytecodePath], {
       env: {
         ...process.env,
         ...(options.env ?? {}),
@@ -166,7 +165,7 @@ export function runNativeBytecode(bytecodeOrPath, options = {}) {
     if (isNativeExecutionError(verified)) return verified;
     return bindNativeExecutionAttestation(verified, materialization);
   } finally {
-    if (temporaryDir) fs.rmSync(temporaryDir, { recursive: true, force: true });
+    fs.rmSync(temporaryDir, { recursive: true, force: true });
   }
 }
 

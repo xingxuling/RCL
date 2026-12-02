@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { compileRealityToBytecode, decodeBytecode } from '../src/bytecode.mjs';
 import {
   DEFAULT_NATIVE_COMPILER_PATH,
+  DEFAULT_NATIVE_VM_PATH,
   RCLNativeVMError,
   runNativeBytecode,
   runNativeCompiler,
@@ -18,6 +19,36 @@ import {
 import { runReality } from '../src/runtime.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+
+test('the native VM executes the submitted file bytes after the original path changes', t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-vm-input-'));
+  const file = path.join(directory, 'program.rbc');
+  const source = 'reality CapturedBytecode { facet value : Number = 49 }';
+  const replacement = compileRealityToBytecode(source.replace('49', '9'));
+  let snapshot;
+  try {
+    fs.writeFileSync(file, compileRealityToBytecode(source));
+    const spawn = childProcess.spawnSync;
+    t.mock.method(childProcess, 'spawnSync', function (command, args, options) {
+      if (command === DEFAULT_NATIVE_VM_PATH && args.length === 1) {
+        snapshot = args[0];
+        fs.writeFileSync(file, replacement);
+      }
+      return spawn.call(this, command, args, options);
+    });
+    syncBuiltinESMExports();
+    assert.equal(runNativeBytecode(file).state.value, 49);
+    assert.ok(snapshot);
+    assert.notEqual(snapshot, file);
+    assert.equal(fs.existsSync(path.dirname(snapshot)), false);
+    assert.deepEqual(fs.readFileSync(file), replacement);
+    assert.throws(() => runNativeBytecode(path.join(directory, 'missing.rbc')), { code: 'RCL_NATIVE_OPEN_FAILED' });
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test('the bytecode decoder rejects invalid envelopes and malformed pool text', () => {
   const bytecode = compileRealityToBytecode('reality Framing { facet value : Text = "\uFFFD" }');
