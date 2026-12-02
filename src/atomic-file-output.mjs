@@ -16,7 +16,7 @@ export function findOutputInputAlias(outputPath, inputPaths) {
   });
 }
 
-export function publishFile(outputPath, content) {
+export function stageFile(outputPath, content) {
   const temporary = path.join(path.dirname(outputPath), `.rcl-output-${randomUUID()}.tmp`);
   let mode;
   if (process.platform !== 'win32') {
@@ -31,8 +31,21 @@ export function publishFile(outputPath, content) {
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(temporary, outputPath);
-  } finally {
+  } catch (error) {
     fs.rmSync(temporary, { force: true });
+    throw error;
+  }
+  return {
+    publish: () => fs.renameSync(temporary, outputPath),
+    dispose: () => fs.rmSync(temporary, { force: true }),
+  };
+}
+
+export function publishFile(outputPath, content) {
+  const staged = stageFile(outputPath, content);
+  try {
+    staged.publish();
+  } finally {
+    staged.dispose();
   }
 }

@@ -1,1 +1,1 @@
-export { publishFile as publishBytecode } from './atomic-file-output.mjs';
+export { publishFile as publishBytecode, stageFile as stageBytecode } from './atomic-file-output.mjs';
