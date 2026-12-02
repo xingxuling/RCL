@@ -158,6 +158,35 @@ test('portable real-time VM runs the captured artifact when its original file ch
   }
 });
 
+test('portable real-time VM keeps submitted bytecode through a delayed release', { skip: !linuxHost && process.platform !== 'win32' }, async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-realtime-test-'));
+  const source = 'reality TimedRelease { facet value : Number = 49 }';
+  const replacement = source.replace('49', '9');
+  const artifact = path.join(directory, 'program.rbc');
+  const submitted = compileRealityToBytecode(source);
+  const changed = compileRealityToBytecode(replacement);
+  const root = compileReality(source).programRoot;
+  let target;
+  try {
+    fs.writeFileSync(artifact, submitted);
+    target = await createPortableRealtimeTarget({ host: linuxHost ? 'linux' : 'windows' });
+    const queued = target.execute(artifact, root, { notBeforeMs: 25 });
+    fs.writeFileSync(artifact, changed);
+    const executed = await queued;
+    assert.equal(executed.result.state.value, 49);
+    assert.equal(executed.realtimeTrace.artifactHash, createHash('sha256').update(submitted).digest('hex'));
+    assert.deepEqual(fs.readFileSync(artifact), changed);
+
+    const latest = target.execute(artifact, compileReality(replacement).programRoot, { notBeforeMs: 25 });
+    fs.unlinkSync(artifact);
+    assert.equal((await latest).result.state.value, 9);
+    assert.equal(fs.existsSync(artifact), false);
+  } finally {
+    try { await target?.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  }
+});
+
 test('real monotonic release, child deadlines/cancellation, source-owned publication and recovery',{
   skip:!linuxHost&&process.platform!=='win32',
 },async()=>{

@@ -126,7 +126,6 @@ export async function createPortableRealtimeTarget({host='windows'}={}){
         timerCount=await waitUntil(Math.min(release,deadline),signal);const admittedAt=performance.now();
         entry=await invoke({rule:'admit',inputs:{'event.root':sourceRoot,'event.now':admittedAt,'event.release':release,'event.deadline':deadline,'event.cancelled':signal.aborted}});
         if(entry.status!=='realized')throw error('RCL_REALTIME_NOT_RELEASED_OR_EXPIRED');admitted=true;
-        if(sha(fs.readFileSync(file))!==artifactHash)throw error('RCL_REALTIME_INPUT_BINDING');
         const executed = await withCompilerRequestFiles(os.tmpdir(), [[artifactHash + '.rbc', bytes]],
           snapshot => childExecution(snapshot, sourceRoot, deadline, signal));
         nativeTrace = executed.nativeTrace;
