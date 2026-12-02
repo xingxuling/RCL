@@ -366,7 +366,19 @@ export class ProviderRuntimeV2 {
     const authProblems = authDiagnostics(this.policy, actor, providerId, capability, target, authorityNeeds);
     if (authProblems.length) return reject('RCL_PROVIDER_V2_AUTHORITY_DENIED', 'Provider invocation is outside the runtime policy', authProblems);
 
-    const domainQuota = isolationDomainId && this.resourceKernel ? this.resourceKernel.domainSnapshot(isolationDomainId).quota : null;
+    const rejectResource = error => {
+      const message = error?.message ?? String(error);
+      const typed = error instanceof RCLResourceIsolationError;
+      const code = typed ? error.code : 'RCL_RESOURCE_UNKNOWN';
+      const diagnostics = typed ? error.diagnostics : [{ message }];
+      return reject('RCL_PROVIDER_V2_RESOURCE_DENIED', 'Provider invocation is outside the resource isolation boundary', [{ code, message, diagnostics }]);
+    };
+    const isolated = this.resourceKernel && isolationDomainId != null;
+    let domainQuota = null;
+    if (isolated) {
+      try { domainQuota = this.resourceKernel.domainSnapshot(isolationDomainId).quota; }
+      catch (error) { return rejectResource(error); }
+    }
     const requestLimit = minDefined(offer.requestBytesLimit, provider.requestBytesLimit, this.defaultRequestBytesLimit, domainQuota?.requestBytes);
     if (byteLength(input ?? null) > requestLimit) {
       return reject('RCL_PROVIDER_V2_REQUEST_TOO_LARGE', `Provider request exceeds ${requestLimit} bytes`, [{ bytes: byteLength(input ?? null), limit: requestLimit }]);
@@ -381,7 +393,7 @@ export class ProviderRuntimeV2 {
     if (typeof handler !== 'function') return reject('RCL_PROVIDER_V2_SIMULATOR_MISSING', `Foresee mode requires a simulator for provider '${providerId}'`, [{ providerId, capability, target }]);
 
     let resourceHandle = null;
-    if (this.resourceKernel && isolationDomainId) {
+    if (isolated) {
       try {
         resourceHandle = this.resourceKernel.acquireResource({
           domainId: isolationDomainId,
@@ -396,9 +408,7 @@ export class ProviderRuntimeV2 {
           metadata: { requestId, mode, rule: request.rule ?? null },
         });
       } catch (error) {
-        const code = error instanceof RCLResourceIsolationError ? error.code : 'RCL_RESOURCE_UNKNOWN';
-        const diagnostics = error instanceof RCLResourceIsolationError ? error.diagnostics : [{ message: error?.message ?? String(error) }];
-        return reject('RCL_PROVIDER_V2_RESOURCE_DENIED', 'Provider invocation is outside the resource isolation boundary', [{ code, message: error?.message ?? String(error), diagnostics }]);
+        return rejectResource(error);
       }
     }
 

@@ -112,6 +112,26 @@ test('Provider Runtime v2 rejects isolated invocations without tickets or when d
   assert.equal((await first).status, 'succeeded');
 });
 
+test('Provider Runtime v2 records a rejected receipt for a malformed isolation domain identifier', async () => {
+  const kernel = createResourceIsolationKernel();
+  const domainCount = kernel.listDomains().domainCount;
+  const runtime = createProviderRuntimeV2({
+    resourceKernel: kernel,
+    policy: { subjects: { builder: ['console.emit@console'] } },
+    providers: [createConsoleProvider()],
+  });
+  const receipts = [];
+  for (const isolationDomainId of ['invalid domain', '']) {
+    const receipt = await runtime.safeInvoke({ providerId: 'console', capability: 'emit', actor: 'builder', isolationDomainId });
+    assert.equal(receipt.status, 'rejected');
+    assert.equal(receipt.code, 'RCL_PROVIDER_V2_RESOURCE_DENIED');
+    assert.equal(receipt.diagnostics[0].code, 'RCL_RESOURCE_IDENTIFIER_INVALID');
+    receipts.push(receipt);
+  }
+  assert.equal(kernel.listDomains().domainCount, domainCount);
+  assert.deepEqual(runtime.getEventLog(), receipts);
+});
+
 test('Provider Runtime v2 propagates isolation domain cancellation through abort signals', async () => {
   const kernel = createResourceIsolationKernel({
     defaultQuota: { maxHandles: 1, requestBytes: 128, responseBytes: 128, maxConcurrent: 1, timeoutMs: 1000 },
