@@ -111,7 +111,8 @@ export async function createPortableScientificTarget(options={}){
       daemonRoot:initial.native.daemonRoot,daemonSourceRoot:initial.native.sourceRoot,processId:initial.native.processId}};
   const target={environment:'scientific-runtime',binding,
     async compile(file,out){ready();const result=native.compile(file,out);return{...result,scientificCompileTrace:{owner:compileOwner,sourceHash:sha(fs.readFileSync(file)),artifactHash:sha(result.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
-    async execute(file,sourceRoot,options={}){ready();busy=true;const started=performance.now(),nonce=randomUUID(),ledgerStart=ledger.length,artifactHash=sha(fs.readFileSync(file));let admitted=false,execution,analysis,entry;
+    async execute(file,sourceRoot,options={}){ready();const started=performance.now(),nonce=randomUUID(),ledgerStart=ledger.length,artifactHash=sha(fs.readFileSync(file));let admitted=false,execution,analysis,entry;
+      busy = true;
       try{execution=runNative(file,sourceRoot);const samples=numericMeasurements(execution.result.state);entry=await invoke({rule:'prepare',inputs:{'event.source_root':sourceRoot,'event.sample_count':samples.length}});
         if(entry.status!=='realized')throw fail('RCL_SCIENCE_NOT_PREPARED');admitted=true;analysis=await analyse(samples,options.analysisSource??kernel);
         const completion=await invoke({rule:'publish',inputs:{'event.source_root':sourceRoot,'event.analysis_root':analysis.result.stateRoot,'event.sample_count':samples.length,'event.error':analysis.maxError}});

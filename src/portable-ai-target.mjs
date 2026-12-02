@@ -78,7 +78,8 @@ export async function createPortableAiTarget({host='windows'}={}){
         daemonRoot:initial.native.daemonRoot,daemonSourceRoot:initial.native.sourceRoot,processId:initial.native.processId}};
     const target={environment:'ai-runtime',binding,
       async compile(file,out){ready();const c=native.compile(file,out);return{...c,aiCompileTrace:{owner:compileOwner,sourceHash:sha(fs.readFileSync(file)),artifactHash:sha(c.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
-      async execute(file,sourceRoot,options={}){ready();busy=true;const started=performance.now(),nonce=randomUUID(),ledgerStart=ledger.length,artifactHash=sha(fs.readFileSync(file));let program,entry,inference,admitted=false;
+      async execute(file,sourceRoot,options={}){ready();const started=performance.now(),nonce=randomUUID(),ledgerStart=ledger.length,artifactHash=sha(fs.readFileSync(file));let program,entry,inference,admitted=false;
+        busy = true;
         try{program=runNative(binary,file,sourceRoot);const samples=aiMeasurements(program.result.state),expectedModel=options.expectedModelRoot??training.modelRoot;entry=await invoke({rule:'prepare',inputs:{'event.source_root':sourceRoot,'event.model_root':expectedModel}});if(entry.status!=='realized')throw fail('RCL_AI_NOT_PREPARED');admitted=true;
           inference=await infer(samples);const completion=await invoke({rule:'publish',inputs:{'event.source_root':sourceRoot,'event.model_root':expectedModel,'event.inference_root':inference.result.stateRoot,'event.advisory':true,'event.requests_authority':options.requestsAuthority??false}});
           if(completion.status!=='realized')throw fail('RCL_AI_NOT_PUBLISHED');return{result:program.result,ms:performance.now()-started,aiTrace:{nonce,sourceRoot,artifactHash,programTrace:program.trace,entry,inference,completion,snapshot:controller.snapshot(),ledgerRange:{start:ledgerStart,end:ledger.length}}};
