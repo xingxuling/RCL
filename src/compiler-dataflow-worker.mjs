@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {parentPort,threadId,workerData} from 'node:worker_threads';
 import {createHash} from 'node:crypto';
@@ -8,7 +7,8 @@ import {createLinuxResidentCompiler} from './linux-resident-compiler.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {createResidentSequenceCompiler} from './resident-sequence-compiler.mjs';
 import {runBoundNativeProcessAsync} from './native-vm-process.mjs';
-const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex'),{role,session,host='windows'}=workerData;
+import {dataflowCompilerSpawn} from './dataflow-resident-process.mjs';
+const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex'),{role,session,host='windows',directory,stageRoot,compilerPort}=workerData;
 if(!['compile','execute'].includes(role)||!/^[0-9a-f-]{36}$/u.test(session))throw new Error('RCLC_FLOW_WORKER_SCOPE');
 const relativeVm=host==='linux'?'native/linux/rclvm':'native/rclvm.exe';
 const vm=path.join(ROOT,relativeVm);
@@ -21,10 +21,14 @@ if(role==='execute'){
     vmBinding.sourceRoot=proof.sourceRoot;
   }
 }
-const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-compiler-flow-'));let compiler,active,closing=false,sequence=0;
-function cleanup(){if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-compiler-flow-'))throw new Error('RCLC_FLOW_CLEANUP_SCOPE');fs.rmSync(directory,{recursive:true,force:true});}
+if (path.dirname(directory) !== stageRoot || !path.basename(directory).startsWith('rcl-compiler-flow-')) throw new Error('RCLC_FLOW_CLEANUP_SCOPE');
+let compiler,active,closing=false,sequence=0;
+function cleanup(){fs.rmSync(directory,{recursive:true,force:true});}
 try{
-  if(role==='compile')compiler=await (host==='linux'?createLinuxResidentCompiler():createResidentSequenceCompiler());
+  if (role === 'compile') {
+    const spawnProcess = dataflowCompilerSpawn(compilerPort);
+    compiler = await (host === 'linux' ? createLinuxResidentCompiler({ spawnProcess }) : createResidentSequenceCompiler({ spawnProcess }));
+  }
 }catch(error){cleanup();throw error;}
 const binding={role,session,threadId,hostPid:process.pid,compiler:compiler?.binding??null,
   vm:vmBinding};

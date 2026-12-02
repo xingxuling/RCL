@@ -1,11 +1,13 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import {Worker} from 'node:worker_threads';
+import {MessageChannel,Worker} from 'node:worker_threads';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
+import {hostDataflowCompiler} from './dataflow-resident-process.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
@@ -33,7 +35,31 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
   if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw new Error('RCLC_FLOW_LINUX_X64_REQUIRED');
   const session=randomUUID(),peers=[],workerFile='src/compiler-dataflow-worker.mjs';let busy=false,closed=false,active,disposed;
   function create(role){
-    const worker=new Worker(new URL('./compiler-dataflow-worker.mjs',import.meta.url),{workerData:{role,session,host},execArgv:[]});
+    const stageRoot = path.resolve(os.tmpdir());
+    const directory = fs.mkdtempSync(path.join(stageRoot, 'rcl-compiler-flow-'));
+    let compilerRoot, channel, processHost, worker;
+    function removeWorkspaces() {
+      fs.rmSync(directory, { recursive: true, force: true });
+      if (compilerRoot) fs.rmSync(compilerRoot, { recursive: true, force: true });
+    }
+    try {
+      if (role === 'compile') {
+        compilerRoot = fs.mkdtempSync(path.join(stageRoot, 'rcl-flow-native-'));
+        channel = new MessageChannel();
+        processHost = hostDataflowCompiler(channel.port1, compilerRoot, host);
+      }
+      worker = new Worker(new URL('./compiler-dataflow-worker.mjs', import.meta.url), {
+        workerData: { role, session, host, directory, stageRoot, compilerPort: channel?.port2 },
+        transferList: channel ? [channel.port2] : [],
+        ...(compilerRoot ? { env: { ...process.env, TMPDIR: compilerRoot, TEMP: compilerRoot, TMP: compilerRoot } } : {}),
+        execArgv: [],
+      });
+    } catch (error) {
+      channel?.port1.close();
+      channel?.port2.close();
+      removeWorkspaces();
+      throw error;
+    }
     let pending, sequence = 0, readyResolve, readyReject, ended = false, retiredRequestId, shutdown;
     const greeting = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
     const startupTimer = setTimeout(() => {
@@ -48,11 +74,17 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
       clearTimeout(item.timer);
       item.reject(error);
     }
-    const exit = new Promise(resolve => worker.once('exit', code => {
+    const exit = new Promise(resolve => worker.once('exit', async code => {
       ended = true;
       readyReject(new Error('RCLC_FLOW_STARTUP_EXIT:' + code));
       rejectPending(new Error('RCLC_FLOW_WORKER_EXIT:' + code));
-      resolve({ role, threadId: peer.threadId, code });
+      const outcome = { role, threadId: peer.threadId, code };
+      try {
+        const compilerExit = await processHost?.close();
+        if (code !== 0 && compilerExit) outcome.compilerExit = compilerExit;
+        removeWorkspaces();
+      } catch (error) { outcome.cleanupError = error; }
+      resolve(outcome);
     }));
     const peer={role,threadId:worker.threadId,worker,ready,exit};peers.push(peer);
     worker.on('error',error=>{readyReject(error);rejectPending(error);});
@@ -117,6 +149,7 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
         });
         const completed = peer.request('shutdown', {}, randomUUID()).then(async ({ trace }) => {
           const workerExit = await exit;
+          if (workerExit.cleanupError) throw Object.assign(new Error('RCLC_FLOW_CLEANUP_FAILED', { cause: workerExit.cleanupError }), { workerExit });
           if (workerExit.code !== 0) throw Object.assign(new Error('RCLC_FLOW_UNCLEAN_WORKER_EXIT'), { workerExit });
           return trace;
         });
@@ -124,6 +157,7 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
       } catch (error) {
         rejectPending(error);
         await worker.terminate();
+        error.workerExit ??= await exit;
         throw error;
       } finally { clearTimeout(timer); }
     })();
@@ -138,7 +172,7 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     await Promise.allSettled(peers.map(async peer=>{
       try { await peer.ready; }
       catch {
-        if (!peer.greeted) { await peer.worker.terminate(); return; }
+        if (!peer.greeted) { await peer.worker.terminate(); await peer.exit; return; }
       }
       await peer.shutdown();
     }));

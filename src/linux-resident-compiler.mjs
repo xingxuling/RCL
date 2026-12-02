@@ -16,22 +16,22 @@ const errorWithCode = (code, message = code) => Object.assign(new Error(message)
 const bundledVmPath = process.arch === 'x64' ? path.resolve(import.meta.dirname, '../native/linux/rclvm') : undefined;
 
 /** Build a Linux native compiler from captured source files and keep one C ABI instance resident. */
-export async function createLinuxResidentCompiler() {
+export async function createLinuxResidentCompiler({ spawnProcess = spawn } = {}) {
   if (process.platform !== 'linux') throw errorWithCode('RCLC_RESIDENT_LINUX_REQUIRED');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-linux-resident-'));
   const cleanup = () => fs.rmSync(directory, { recursive: true, force: true });
   try {
     const build = await buildLinuxResidentCompiler(directory);
-    return await openCompiler(directory, build, cleanup);
+    return await openCompiler(directory, build, cleanup, spawnProcess);
   } catch (error) {
     cleanup();
     throw error;
   }
 }
 
-async function openCompiler(directory, build, cleanup) {
+async function openCompiler(directory, build, cleanup, spawnProcess) {
   const token = randomUUID();
-  const child = spawn(build.executable, [directory, token], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawnProcess(build.executable, [directory, token], { stdio: ['pipe', 'pipe', 'pipe'] });
   let pending, terminalError, active, disposed;
   let stderr = '', request = 0;
   const fail = error => {

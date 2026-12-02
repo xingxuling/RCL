@@ -4,11 +4,12 @@ import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {spawnSync} from 'node:child_process';
+import childProcess, {spawnSync} from 'node:child_process';
 import workerThreads, {Worker} from 'node:worker_threads';
 import {syncBuiltinESMExports} from 'node:module';
 import {createCompilerDataflowTarget,compileReality,compileRealityToBytecode} from '../src/index.mjs';
 import {DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,readSelfHostedCompilerSource} from '../src/selfhost-compiler.mjs';
+import {pauseResidentCompiler} from './fixtures/resident-compiler-pause-probe.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
 test('actual compiler and VM workers transfer complete generations and linked programs with bounded recovery and graceful exits',{skip:process.platform!=='win32'&&!linuxHost},async t=>{
@@ -369,14 +370,13 @@ test('dataflow timeout stops native work before removing the stage workspaces', 
     fs.writeFileSync(source, 'reality FlowPausedNative { facet value : Number = 12 }');
     fs.writeFileSync(artifact, compileRealityToBytecode(vmSource));
     fs.writeFileSync(vmMode, 'pause');
+    t.mock.method(childProcess, 'spawn', pauseResidentCompiler(childProcess.spawn, compilerPid));
     workerThreads.Worker = class PausedNativeWorker extends originalWorker {
       constructor(file, options) {
-        const fixture = options.workerData.role === 'compile' ? 'resident-compiler-pause-probe' : 'bound-native-vm-probe';
-        super(file, {
-          ...options, execArgv: ['--import', new URL(`./fixtures/${fixture}.mjs`, import.meta.url).href],
+        super(file, options.workerData.role === 'compile' ? options : {
+          ...options, execArgv: ['--import', new URL('./fixtures/bound-native-vm-probe.mjs', import.meta.url).href],
           env: {
-            ...process.env,
-            RCL_TEST_PAUSED_COMPILER: compilerPid,
+            ...(options.env ?? process.env),
             RCL_TEST_BOUND_VM_PATH: path.resolve(import.meta.dirname, '../native/linux/rclvm'),
             RCL_TEST_BOUND_VM_MODE: vmMode,
             RCL_TEST_BOUND_VM_DISPATCH: vmPid,
@@ -420,6 +420,60 @@ test('dataflow timeout stops native work before removing the stage workspaces', 
       try {
         const args = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
         if (args.some(arg => arg.startsWith(directory + path.sep))) process.kill(pid, 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+      }
+    }
+    if (previousTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmp;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('the host reaps the paused compiler after forced dataflow worker termination', { skip: !linuxHost }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-flow-forced-cleanup-'));
+  const previousTmp = process.env.TMPDIR;
+  const originalWorker = Worker;
+  const schedule = setTimeout;
+  const marker = path.join(directory, 'compiler.pid');
+  const source = path.join(directory, 'source.rcl');
+  const preload = new URL('./fixtures/dataflow-thread-block-probe.mjs', import.meta.url).href;
+  let target, compiler;
+  try {
+    process.env.TMPDIR = directory;
+    fs.writeFileSync(source, 'reality FlowForcedCleanup { facet value : Number = 12 }');
+    t.mock.method(childProcess, 'spawn', pauseResidentCompiler(childProcess.spawn, marker));
+    workerThreads.Worker = class BlockedCompilerWorker extends originalWorker {
+      constructor(file, options) {
+        super(file, options.workerData.role === 'compile' ? { ...options, execArgv: ['--import', preload] } : options);
+      }
+    };
+    syncBuiltinESMExports();
+    target = await createCompilerDataflowTarget({ host: 'linux' });
+    compiler = target.binding.stages.find(stage => stage.role === 'compile').compiler;
+    t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) =>
+      schedule(callback, delay === 300_000 ? 1000 : delay === 10_000 ? 750 : delay, ...args));
+    await assert.rejects(target.compile(DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH, source), error => {
+      assert.equal(error.code, 'RCLC_FLOW_STAGE_TIMEOUT');
+      const pid = Number(fs.readFileSync(marker, 'utf8'));
+      assert.equal(pid, compiler.pid);
+      assert.equal(error.cleanupError.code, 'RCLC_FLOW_SHUTDOWN_TIMEOUT');
+      assert.equal(error.cleanupError.workerExit.code, 1);
+      assert.deepEqual(error.cleanupError.workerExit.compilerExit, { pid, code: null, signal: 'SIGKILL' });
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+      return true;
+    });
+    await assert.rejects(target.dispose(), { code: 'RCLC_FLOW_SHUTDOWN_TIMEOUT' });
+    assert.deepEqual(fs.readdirSync(directory).sort(), ['compiler.pid', 'source.rcl']);
+  } finally {
+    t.mock.restoreAll();
+    workerThreads.Worker = originalWorker;
+    syncBuiltinESMExports();
+    await target?.dispose().catch(() => {});
+    if (compiler) {
+      try {
+        const args = fs.readFileSync(`/proc/${compiler.pid}/cmdline`, 'utf8').split('\0');
+        if (args.includes(compiler.token)) process.kill(compiler.pid, 'SIGKILL');
       } catch (error) {
         if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
       }

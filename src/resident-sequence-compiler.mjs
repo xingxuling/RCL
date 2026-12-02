@@ -12,7 +12,7 @@ import {decodeUtf8} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 const errorWithCode = (code, cause) => Object.assign(new Error(code, { cause }), { code });
 
-export async function createResidentSequenceCompiler(){
+export async function createResidentSequenceCompiler({spawnProcess=spawn}={}){
   if(process.platform!=='win32')throw new Error('RCLC_RESIDENT_WINDOWS_REQUIRED');
   const token=randomUUID(),binary=path.join(ROOT,'native/sequence-compiler/rclcd.exe');
   const build=JSON.parse(fs.readFileSync(path.join(ROOT,'native/sequence-compiler/build.json'),'utf8'));
@@ -27,7 +27,7 @@ export async function createResidentSequenceCompiler(){
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-compiler-resident-'));
   function cleanup(){if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-compiler-resident-'))throw new Error('RCLC_RESIDENT_CLEANUP_SCOPE');fs.rmSync(directory,{recursive:true,force:true});}
   let child;
-  try { child = spawn(binary, [directory, token], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }); }
+  try { child = spawnProcess(binary, [directory, token], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }); }
   catch (error) { cleanup(); throw error; }
   let pending, terminalError, active, disposed;
   let stderr = '', request = 0;
