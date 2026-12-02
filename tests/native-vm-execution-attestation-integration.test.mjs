@@ -32,6 +32,21 @@ test('runNativeBytecode binds a successful VM result to the exact external execu
   }
 });
 
+test('different admitted bytecode yields different evidence even with the same source root', () => {
+  const first = assembleLiteralProgram({ path: 'probe', value: 17 });
+  const second = assembleLiteralProgram({ path: 'probe', value: 18 });
+  const results = [first, second].map(bytecode => runNativeBytecode(bytecode));
+  const attestations = results.map(result => result.nativeVmExecutionAttestation);
+  assert.equal(results[0].sourceRoot, results[1].sourceRoot);
+  assert.notEqual(attestations[0].attestationRoot, attestations[1].attestationRoot);
+  for (const [index, bytecode] of [first, second].entries()) {
+    const expectedProgramBytecodeSha256 = crypto.createHash('sha256').update(bytecode).digest('hex');
+    assert.equal(attestations[index].programBytecodeSha256, expectedProgramBytecodeSha256);
+    assert.equal(verifyNativeVmExecutionAttestation(attestations[index], { expectedProgramBytecodeSha256 }).ok, true);
+    assert.equal(verifyNativeVmExecutionAttestation(attestations[1 - index], { expectedProgramBytecodeSha256 }).ok, false);
+  }
+});
+
 test('native stdout must be valid UTF-8 before semantic verification', { skip: process.platform === 'win32' }, (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-stdout-utf8-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

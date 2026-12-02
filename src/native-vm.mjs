@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { compileRealityToBytecode, decodeBytecode, RCL_BYTECODE_VERSION, RCL_BYTECODE_SESSION_FEATURE_VERSION } from './bytecode.mjs';
 import { findOutputInputAlias } from './atomic-file-output.mjs';
@@ -77,9 +78,9 @@ function verifyNativePayload(payload, options) {
   }
 }
 
-function bindNativeExecutionAttestation(payload, materialization) {
-  const attestation = createNativeVmExecutionAttestation(materialization, payload);
-  const verdict = verifyNativeVmExecutionAttestation(attestation);
+function bindNativeExecutionAttestation(payload, materialization, programBytecodeSha256) {
+  const attestation = createNativeVmExecutionAttestation(materialization, payload, { programBytecodeSha256 });
+  const verdict = verifyNativeVmExecutionAttestation(attestation, { expectedProgramBytecodeSha256: programBytecodeSha256 });
   if (!verdict.ok) {
     throw new RCLNativeVMError({
       code: 'RCL_NATIVE_VM_EXECUTION_ATTESTATION_FAILED',
@@ -87,6 +88,19 @@ function bindNativeExecutionAttestation(payload, materialization) {
     }, { materialization, attestation, attestationVerification: verdict });
   }
   return { ...payload, nativeVmExecutionAttestation: attestation };
+}
+
+function hashBytecodeSnapshot(file) {
+  const hash = createHash('sha256');
+  const bytes = Buffer.allocUnsafe(64 * 1024);
+  const fd = fs.openSync(file, 'r');
+  try {
+    let count;
+    while ((count = fs.readSync(fd, bytes, 0, bytes.length, null)) > 0) hash.update(bytes.subarray(0, count));
+    return hash.digest('hex');
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function resolveRunnableNativeVm(options) {
@@ -133,6 +147,7 @@ export function runNativeBytecode(bytecodeOrPath, options = {}) {
         throw new RCLNativeVMError({ code: 'RCL_NATIVE_OPEN_FAILED', message: `Cannot open bytecode '${bytecodeOrPath}': ${error.message}` }, { inputPath: bytecodeOrPath });
       }
     }
+    const programBytecodeSha256 = hashBytecodeSnapshot(bytecodePath);
     const materialization = resolveRunnableNativeVm(options);
     const result = spawnSync(materialization.vmPath, [bytecodePath], {
       env: {
@@ -163,7 +178,7 @@ export function runNativeBytecode(bytecodeOrPath, options = {}) {
     const payload = parsePayload(stdout, { status: 'error', code: 'RCL_NATIVE_OUTPUT', message: 'Native VM returned invalid JSON', raw: stdout });
     const verified = verifyNativePayload(payload, options);
     if (isNativeExecutionError(verified)) return verified;
-    return bindNativeExecutionAttestation(verified, materialization);
+    return bindNativeExecutionAttestation(verified, materialization, programBytecodeSha256);
   } finally {
     fs.rmSync(temporaryDir, { recursive: true, force: true });
   }

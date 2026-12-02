@@ -54,3 +54,19 @@ test('missing binary digest cannot verify as an execution attestation', () => {
   assert.equal(verdict.ok, false);
   assert.equal(verdict.checks.binarySha256, false);
 });
+
+test('bytecode-bound evidence verifies the expected artifact and preserves legacy receipts', () => {
+  const programBytecodeSha256 = '4'.repeat(64);
+  const options = { expectedProgramBytecodeSha256: programBytecodeSha256 };
+  const legacy = createNativeVmExecutionAttestation(materialization, payload);
+  const current = createNativeVmExecutionAttestation(materialization, payload, { programBytecodeSha256 });
+  const inheritedDigest = Object.assign(Object.create({ programBytecodeSha256 }), legacy);
+  assert.equal(verifyNativeVmExecutionAttestation(legacy).ok, true);
+  assert.equal(verifyNativeVmExecutionAttestation(legacy, options).ok, false);
+  assert.equal(verifyNativeVmExecutionAttestation(inheritedDigest, options).ok, false);
+  assert.equal(verifyNativeVmExecutionAttestation(current, options).ok, true);
+  assert.notEqual(current.attestationRoot, legacy.attestationRoot);
+  current.programBytecodeSha256 = '5'.repeat(64);
+  assert.equal(verifyNativeVmExecutionAttestation(current).ok, false);
+  assert.equal(verifyNativeVmExecutionAttestation(current, options).ok, false);
+});
