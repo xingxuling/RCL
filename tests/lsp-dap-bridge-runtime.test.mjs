@@ -317,6 +317,27 @@ test('DAP verifies trace-bound breakpoints and preserves the distinction between
   assert.deepEqual(bridge.messages.find(message => message.command === 'setBreakpoints').body.breakpoints, bridge.breakpoints);
 });
 
+test('DAP and the debugger reject empty breakpoint selectors while preserving zero and partial locations', () => {
+  const breakpoints = [
+    { id: 'index', kind: 'rbc-instruction', instructionIndex: 0 },
+    { id: 'string-index', kind: 'rbc-instruction', instructionIndex: '0' },
+    { id: 'file-only', kind: 'source-location', location: { file: 'program.rcl' } },
+    { id: 'line-only', kind: 'source-location', location: { line: 2 } },
+    { id: 'null-index', kind: 'rbc-instruction', instructionIndex: null },
+    { id: 'blank-index', kind: 'rbc-instruction', instructionIndex: ' ' },
+    { id: 'boolean-index', kind: 'rbc-instruction', instructionIndex: false },
+    { id: 'empty-location', kind: 'source-location', location: {} },
+  ];
+  const source = 'reality EmptySelector {\n facet value : Number = 7\n}';
+  const built = runDebugSession({ source, sourceFile: 'program.rcl', typeModuleSources: {}, debugConfig: { breakpoints } });
+  assert.equal(built.ok, true);
+  const hits = new Set(built.session.frames.flatMap(frame => frame.breakHits.map(hit => hit.id)));
+  const expected = ['file-only', 'index', 'line-only', 'string-index'];
+  const verified = buildDapBridge(built.session).breakpoints.filter(item => item.verified).map(item => item.data.rclBreakpointId);
+  assert.deepEqual([...hits].sort(), expected);
+  assert.deepEqual(verified.sort(), expected);
+});
+
 test('DAP preserves recorded source paths independently of the exporting platform', t => {
   const directory = tmpdir('dap-source-paths');
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));

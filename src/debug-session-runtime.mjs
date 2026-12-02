@@ -111,11 +111,19 @@ export function normalizeDebugConfig(config = {}) {
   };
 }
 
+function normalizeInstructionIndex(value) {
+  const index = typeof value === 'string' && value.trim() ? Number(value) : value;
+  return Number.isSafeInteger(index) && index >= 0 ? index : null;
+}
+
 export function matchBreakpointShape(breakpoint, event) {
   if (breakpoint.kind === 'facet') return event.facet === breakpoint.facet;
   if (breakpoint.kind === 'semantic-node' || breakpoint.kind === 'semantic') return event.semanticNodeId === breakpoint.semanticNodeId;
   if (breakpoint.kind === 'source-location' || breakpoint.kind === 'location') return matchesDebugSourceLocation(event.source, breakpoint.location ?? breakpoint);
-  if (breakpoint.kind === 'rbc-instruction') return Number(event.rbc?.instructionIndex) === Number(breakpoint.instructionIndex);
+  if (breakpoint.kind === 'rbc-instruction') {
+    const index = normalizeInstructionIndex(breakpoint.instructionIndex);
+    return index !== null && index === normalizeInstructionIndex(event.rbc?.instructionIndex);
+  }
   if (breakpoint.kind === 'event-kind') return (event.kind ?? event.eventKind) === breakpoint.eventKind;
   return false;
 }

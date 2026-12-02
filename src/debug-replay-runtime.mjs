@@ -93,6 +93,7 @@ function expressionNodeId(kind, facetPath, index, payload = {}) {
 
 export function matchesDebugSourceLocation(source, requested) {
   if (!source || !requested) return false;
+  if (!requested.file && requested.line == null && requested.column == null) return false;
   if (requested.file && !matchesDebugSourceFile(source.file, requested.file)) return false;
   if (requested.line != null && Number(requested.line) !== Number(source.line)) return false;
   if (requested.column != null && Number(requested.column) !== Number(source.column)) return false;
