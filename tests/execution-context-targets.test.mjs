@@ -66,17 +66,24 @@ test('embedded execution keeps queued bytecode bound to the submitted bytes', { 
     fs.writeFileSync(input, otherSource);
     target.compile(input, other);
 
-    const earlier = target.execute(other, compileReality(otherSource).programRoot);
+    const otherRoot = compileReality(otherSource).programRoot;
+    const earlier = target.execute(other, otherRoot);
+    const reset = target.verifyReset(other, otherRoot);
     fs.copyFileSync(original, other);
     const later = target.execute(other, compileReality(source).programRoot);
     const disposal = target.dispose();
-    const [first, second] = await Promise.all([earlier, later]);
+    const [first, control, second] = await Promise.all([earlier, reset, later]);
     assert.equal(first.result.state.value, 9);
     assert.equal(second.result.state.value, 49);
     assert.notEqual(first.instancePid, second.instancePid);
-    assert.equal(second.instanceRun, first.instanceRun + 1);
+    assert.equal(control.instancePid, first.instancePid);
+    assert.equal(control.sourceRoot, otherRoot);
+    assert.equal(control.firstRun, first.instanceRun + 1);
+    assert.equal(control.nextRun, control.firstRun + 1);
+    assert.equal(second.instanceRun, control.nextRun + 1);
     await disposal;
     assert.equal(target.inspectInstance().live, false);
+    await assert.rejects(() => target.verifyReset(other, otherRoot), /RCL_EMBEDDED_TARGET_CLOSED/u);
   } finally { await target.dispose(); removeOwnedTemporary(temporary); }
 });
 

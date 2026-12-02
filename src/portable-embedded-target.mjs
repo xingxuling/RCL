@@ -59,6 +59,15 @@ export function createPortableEmbeddedTarget({ host = 'windows' } = {}) {
     return { result, ms: performance.now() - started, instancePid: instance.process.pid, instanceRun: ++runs };
   }
 
+  async function enqueue(file, run) {
+    if (disposed) throw new Error('RCL_EMBEDDED_TARGET_CLOSED');
+    const bytes = fs.readFileSync(file);
+    const artifactHash = sha256(bytes);
+    const operation = pending.then(() => run(bytes, artifactHash));
+    pending = operation.catch(() => {});
+    return operation;
+  }
+
   return {
     environment: 'embedded-runtime',
     binding: { ...compiler.binding, context: 'embedded-runtime', execution: 'Caller-owned native C ABI instance via rclvmd RUN_RESET',
@@ -67,23 +76,17 @@ export function createPortableEmbeddedTarget({ host = 'windows' } = {}) {
       if (disposed) throw new Error('RCL_EMBEDDED_TARGET_CLOSED');
       return compiler.compile(source, output);
     },
-    async execute(file, expectedSourceRoot) {
-      if (disposed) throw new Error('RCL_EMBEDDED_TARGET_CLOSED');
-      const bytes = fs.readFileSync(file);
-      const artifactHash = sha256(bytes);
-      const operation = pending.then(() => execute(bytes, artifactHash, expectedSourceRoot));
-      pending = operation.catch(() => {});
-      return operation;
-    },
+    execute: (file, expectedSourceRoot) => enqueue(file, (bytes, hash) => execute(bytes, hash, expectedSourceRoot)),
     inspectInstance() { return { pid: instance?.process.pid, artifactHash: loadedHash, runs, live: live() }; },
-    async verifyReset(file, expectedSourceRoot) {
-      const first = await this.execute(file, expectedSourceRoot), next = await this.execute(file, expectedSourceRoot);
+    verifyReset: (file, expectedSourceRoot) => enqueue(file, async (bytes, hash) => {
+      const first = await execute(bytes, hash, expectedSourceRoot);
+      const next = await execute(bytes, hash, expectedSourceRoot);
       if (first.instancePid !== next.instancePid || first.result.stateRoot !== next.result.stateRoot) {
         throw new Error('RCL_EMBEDDED_RESET_OR_INSTANCE_REUSE_FAILED');
       }
       return { status: 'PASS', sameInstance: true, stateRoot: first.result.stateRoot, instancePid: first.instancePid,
         firstRun: first.instanceRun, nextRun: next.instanceRun, sourceRoot: first.result.sourceRoot };
-    },
+    }),
     dispose() {
       disposed ??= pending.then(async () => {
         try { await closeInstance(); }
