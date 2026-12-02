@@ -71,7 +71,7 @@ export async function createPortableGameTarget({host='windows'}={}){
     controller:{sourcePath:SOURCE,sourceHash,programRoot:compileReality(source).programRoot,bytecodeHash:sha(compiled.bytecode),compilerEvidence:compiled.evidence,
       daemonRoot:initial.native.daemonRoot,daemonSourceRoot:initial.native.sourceRoot,processId:initial.native.processId}};
   const target={environment:'game-runtime',binding,
-    async compile(file,out){ready();const compilation=native.compile(file,out);return{...compilation,gameCompileTrace:{owner:compileOwner,sourceHash:sha(fs.readFileSync(file)),artifactHash:sha(compilation.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
+    async compile(file,out){ready();const compilation=native.compile(file,out);return{...compilation,gameCompileTrace:{owner:compileOwner,sourceHash:compilation.sourceHash,artifactHash:sha(compilation.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
     async execute(file,sourceRoot){
       ready();if(!/^[0-9a-f]{64}$/u.test(sourceRoot??''))throw failure('RCL_GAME_SOURCE_ROOT_REQUIRED');
       const started=performance.now(),bytes=fs.readFileSync(file),artifactHash=sha(bytes),ledgerStart=ledger.length,nonce=randomUUID(),frames=[];

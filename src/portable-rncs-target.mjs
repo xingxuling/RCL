@@ -116,7 +116,7 @@ export async function createPortableRncsTarget({host='windows'}={}){
     controller:initialPhaseBinding.controller,initialController,initialContextToken:token,hostNativeRclExecution:true,
     productionRfeCommit:false,humanAuthorityClaimed:false,externalEffectsClaimed:false,securitySandboxClaimed:false},
     async compile(source,out){
-      ready();const result=native.compile(source,out);return{...result,rncsCompileTrace:{compilationOwner:compileOwner,sourceHash:sha(fs.readFileSync(source)),
+      ready();const result=native.compile(source,out);return{...result,rncsCompileTrace:{compilationOwner:compileOwner,sourceHash:result.sourceHash,
         artifactHash:sha(result.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};
     },execute: (file, sourceRoot, options) => withCandidate(file, sourceRoot, (artifact, hash) => executeOne(artifact, hash, sourceRoot, options)),
     verifyReset: (file, sourceRoot) => withCandidate(file, sourceRoot, async (artifact, artifactHash) => {

@@ -146,7 +146,7 @@ export async function createPortableScientificTarget(options={}){
     controller:{sourcePath:GATE,sourceHash,programRoot:compileReality(source).programRoot,bytecodeHash:sha(compiled.bytecode),compilerEvidence:compiled.evidence,
       daemonRoot:initial.native.daemonRoot,daemonSourceRoot:initial.native.sourceRoot,processId:initial.native.processId}};
   const target={environment:'scientific-runtime',binding,
-    async compile(file,out){ready();const result=native.compile(file,out);return{...result,scientificCompileTrace:{owner:compileOwner,sourceHash:sha(fs.readFileSync(file)),artifactHash:sha(result.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
+    async compile(file,out){ready();const result=native.compile(file,out);return{...result,scientificCompileTrace:{owner:compileOwner,sourceHash:result.sourceHash,artifactHash:sha(result.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
     async execute(file,sourceRoot,options={}){ready();const started=performance.now(),nonce=randomUUID(),ledgerStart=ledger.length,bytes=fs.readFileSync(file),artifactHash=sha(bytes);let admitted=false,execution,analysis,entry;
       busy = true;
       try{

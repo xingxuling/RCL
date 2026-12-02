@@ -99,7 +99,7 @@ export async function createPortableRealtimeTarget({host='windows'}={}){
       hardRealtimeClaimed:false,osInterruptGuaranteeClaimed:false,externalEffectsClaimed:false,maxInFlight:1},
     async compile(file,out){
       ready();
-      const compilation=native.compile(file,out);return{...compilation,realtimeCompileTrace:{owner:compileOwner,sourceHash:sha(fs.readFileSync(file)),artifactHash:sha(compilation.bytecode),
+      const compilation=native.compile(file,out);return{...compilation,realtimeCompileTrace:{owner:compileOwner,sourceHash:compilation.sourceHash,artifactHash:sha(compilation.bytecode),
         compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};
     },
     async execute(file,sourceRoot,options={}){

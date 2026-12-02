@@ -93,7 +93,7 @@ export async function createPortableAiTarget({host='windows'}={}){
       controller:{sourcePath:GATE,sourceHash:sha(source),programRoot:compileReality(source).programRoot,bytecodeHash:sha(compiled.bytecode),compilerEvidence:compiled.evidence,
         daemonRoot:initial.native.daemonRoot,daemonSourceRoot:initial.native.sourceRoot,processId:initial.native.processId}};
     const target={environment:'ai-runtime',binding,
-      async compile(file,out){ready();const c=native.compile(file,out);return{...c,aiCompileTrace:{owner:compileOwner,sourceHash:sha(fs.readFileSync(file)),artifactHash:sha(c.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
+      async compile(file,out){ready();const c=native.compile(file,out);return{...c,aiCompileTrace:{owner:compileOwner,sourceHash:c.sourceHash,artifactHash:sha(c.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
       async execute(file,sourceRoot,options={}){ready();const started=performance.now(),nonce=randomUUID(),ledgerStart=ledger.length,bytes=fs.readFileSync(file),artifactHash=sha(bytes);let program,entry,inference,admitted=false;
         busy = true;
         try{

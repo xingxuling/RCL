@@ -10,6 +10,7 @@ import { ensureNativeCompilerOutputIsSeparate, validateNativeCompilerArtifact } 
 import { compileSourceFileSelfHosted } from './selfhost-compiler.mjs';
 import { verifyNativeSemanticStateRoot } from './semantic-state-root.mjs';
 import { decodeUtf8 } from './utf8-file.mjs';
+import { withCompilerRequestFilesSync } from './compiler-request-files.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const ALGORITHM = 'rcl.semantic-state-root.v2';
@@ -56,6 +57,18 @@ export function wslPath(file) {
   return '/mnt/' + absolute[0].toLowerCase() + absolute.slice(2);
 }
 
+function compileStagedSource(source, output, assets, compile) {
+  const sourcePath = path.resolve(source);
+  const destination = path.resolve(output);
+  const inputs = [sourcePath, ...assets];
+  ensureNativeCompilerOutputIsSeparate(destination, inputs);
+  const bytes = fs.readFileSync(sourcePath);
+  const result = withCompilerRequestFilesSync(os.tmpdir(), [['source.rcl', bytes]], file => compile(file, file + '.rbc'));
+  ensureNativeCompilerOutputIsSeparate(destination, inputs);
+  publishBytecode(destination, result.bytecode);
+  return { ...result, sourceHash: sha(bytes) };
+}
+
 /** Explicit target adapters. No fallback to another environment is permitted. */
 export function createPortableNativeTarget(environment, options = {}) {
   const compilerArtifact = path.resolve(options.compilerArtifact ?? path.join(ROOT, 'selfhost/compiler.rbc'));
@@ -75,8 +88,12 @@ export function createPortableNativeTarget(environment, options = {}) {
         nodeVersion: isWasi ? process.version : undefined, securitySandboxClaimed: false },
       compile(source, output) {
         const started = performance.now();
-        const result = compileSourceFileSelfHosted(source, output, { compilerArtifactPath: compilerArtifact, compilerPath: nativeCompiler });
-        return { bytecode: result.bytecode, ms: performance.now() - started };
+        const result = compileStagedSource(source, output, [binary, nativeCompiler, compilerArtifact], (file, artifact) => {
+          fs.mkdirSync(path.dirname(path.resolve(output)), { recursive: true });
+          const compiled = compileSourceFileSelfHosted(file, artifact, { compilerArtifactPath: compilerArtifact, compilerPath: nativeCompiler });
+          return { bytecode: compiled.bytecode };
+        });
+        return { ...result, ms: performance.now() - started };
       },
       execute(file, expectedSourceRoot) {
         const run = isWasi
@@ -111,8 +128,20 @@ export function createPortableNativeTarget(environment, options = {}) {
       nativeSourceRoot = vm.sourceRoot;
     }
     function compileInto(source, output) {
-      const execution = run(toTarget(nativeCompiler), [toTarget(compilerArtifact), toTarget(source), toTarget(output)], { timeout: 60_000 });
-      return { bytecode: fs.readFileSync(output), ms: execution.elapsedMs };
+      const nativeOutput = toTarget(output);
+      const execution = run(toTarget(nativeCompiler), [toTarget(compilerArtifact), toTarget(source), nativeOutput], { timeout: 60_000 });
+      const code = 'RCL_PORTABLE_COMPILER_RECEIPT_INVALID';
+      const invalidReceipt = cause => Object.assign(new Error(code, { cause }), { code });
+      let receipt;
+      try { receipt = JSON.parse(decodeUtf8(execution.stdout, code)); }
+      catch (error) { throw invalidReceipt(error); }
+      if (receipt?.status !== 'ok' || receipt.output !== nativeOutput || !Number.isSafeInteger(receipt.bytes) || receipt.bytes <= 0) {
+        throw invalidReceipt();
+      }
+      const bytecode = fs.readFileSync(output);
+      if (bytecode.length !== receipt.bytes) throw invalidReceipt();
+      validateNativeCompilerArtifact(bytecode);
+      return { bytecode, ms: execution.elapsedMs };
     }
     return {
       environment, binding: { execution: useWsl ? 'Linux WSL2 native C process' : 'Linux native C process', os: 'Linux', arch: 'x86_64', identity,
@@ -120,18 +149,8 @@ export function createPortableNativeTarget(environment, options = {}) {
         binary: binaryBinding, compilerBinary: compilerBindingRecord, compilerArtifact: compilerBinding,
         ...(nativeSourceRoot ? { nativeSourceRoot } : {}) },
       compile(source, output) {
-        const sourcePath = path.resolve(source);
-        const destination = path.resolve(output);
-        const inputs = [sourcePath, binary, nativeCompiler, compilerArtifact];
-        ensureNativeCompilerOutputIsSeparate(destination, inputs);
-        if (useWsl) return compileInto(sourcePath, destination);
-        const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-portable-native-compile-'));
-        try {
-          const compilation = compileInto(sourcePath, path.join(directory, 'output.rbc'));
-          ensureNativeCompilerOutputIsSeparate(destination, inputs);
-          publishBytecode(destination, compilation.bytecode);
-          return compilation;
-        } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+        if (useWsl) { toTarget(source); toTarget(output); }
+        return compileStagedSource(source, output, [binary, nativeCompiler, compilerArtifact], compileInto);
       },
       execute(file, expectedSourceRoot) {
         const result = run(toTarget(binary), [toTarget(file)]);
@@ -208,8 +227,9 @@ export function createPortableNativeTarget(environment, options = {}) {
         const remoteSource = remote(nonce + '.rcl'), remoteOutput = remote(nonce + '.rbc');
         try {
           const sourceBytes = fs.readFileSync(source);
+          const sourceHash = sha(sourceBytes);
           fs.writeFileSync(localSource, sourceBytes);
-          pushInput(localSource, remoteSource, sha(sourceBytes));
+          pushInput(localSource, remoteSource, sourceHash);
           const compilation = run(['shell', remoteCompiler, remoteArtifact, remoteSource, remoteOutput]);
           const receipt = JSON.parse(decodeUtf8(compilation.stdout, 'RCL_ANDROID_COMPILER_RECEIPT_INVALID'));
           if (receipt?.status !== 'ok' || receipt.output !== remoteOutput || !Number.isSafeInteger(receipt.bytes) || receipt.bytes <= 0) {
@@ -222,7 +242,7 @@ export function createPortableNativeTarget(environment, options = {}) {
           validateNativeCompilerArtifact(bytecode);
           ensureNativeCompilerOutputIsSeparate(destination, inputs);
           publishBytecode(destination, bytecode);
-          return { bytecode, ms: performance.now() - started };
+          return { bytecode, ms: performance.now() - started, sourceHash };
         } finally {
           removeFiles([remoteSource, remoteOutput]);
           fs.rmSync(directory, { recursive: true, force: true });

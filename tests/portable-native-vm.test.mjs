@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import { createPortableNativeTarget } from '../src/index.mjs';
 import { compileReality } from '../src/compiler.mjs';
 import { compileRealityToBytecode } from '../src/bytecode.mjs';
@@ -26,7 +28,7 @@ test('portable WASI API compiles with the RCL compiler and rejects another progr
   } finally { target.dispose(); fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
-test('portable Linux compiler replaces an artifact only after successful compilation', { skip: process.platform !== 'linux' || process.arch !== 'x64' }, () => {
+test('portable Linux compiler replaces an artifact only after successful compilation', { skip: process.platform !== 'linux' || process.arch !== 'x64' }, t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-portable-linux-output-'));
   const seed = path.join(directory, 'compiler.rbc');
   fs.copyFileSync(new URL('../selfhost/compiler.rbc', import.meta.url), seed);
@@ -56,7 +58,36 @@ test('portable Linux compiler replaces an artifact only after successful compila
     assert.deepEqual(target.compile(file, artifact).bytecode, compileRealityToBytecode(updated));
     assert.equal(fs.statSync(artifact).mode & 0o777, 0o400);
     assert.equal(target.execute(artifact, compileReality(updated).programRoot).result.state.value, 42);
-  } finally { target.dispose(); fs.rmSync(directory, { recursive: true, force: true }); }
+
+    const spawn = childProcess.spawnSync;
+    const sha = text => createHash('sha256').update(text).digest('hex');
+    let fault = 'replace-source';
+    t.mock.method(childProcess, 'spawnSync', function (command, args, options) {
+      if (path.basename(command) !== 'rclc' || args.length !== 3) return spawn.call(this, command, args, options);
+      if (fault === 'replace-source') fs.writeFileSync(file, source);
+      const child = spawn.call(this, command, args, options);
+      if (fault === 'receipt-length') {
+        const receipt = JSON.parse(child.stdout);
+        child.stdout = Buffer.from(JSON.stringify({ ...receipt, bytes: receipt.bytes + 1 }));
+      } else if (fault === 'malformed-receipt') child.stdout = Buffer.from([0x80]);
+      return child;
+    });
+    syncBuiltinESMExports();
+    const captured = target.compile(file, artifact);
+    assert.deepEqual(captured.bytecode, compileRealityToBytecode(updated));
+    assert.equal(captured.sourceHash, sha(updated));
+    assert.equal(fs.readFileSync(file, 'utf8'), source);
+    for (fault of ['receipt-length', 'malformed-receipt']) {
+      assert.throws(() => target.compile(file, artifact), { code: 'RCL_PORTABLE_COMPILER_RECEIPT_INVALID' });
+      assert.deepEqual(fs.readFileSync(artifact), captured.bytecode);
+      assert.equal(fs.statSync(artifact).mode & 0o777, 0o400);
+    }
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    target.dispose();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test('Android compiler preserves local bytecode across failed or damaged ADB transfers', { skip: process.platform !== 'linux' || process.arch !== 'x64' }, (t) => {
