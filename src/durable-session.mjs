@@ -46,6 +46,7 @@ const MAX_JOURNAL_BYTES = 64 * 1024 * 1024;
 const MAX_COMMANDS = 10000;
 const MAX_CHECKPOINT_ARCHIVES = 4;
 const MAX_CHECKPOINT_MANIFEST_BYTES = 16 * 1024 * 1024;
+const APPEND_EXISTING = fs.constants.O_WRONLY | fs.constants.O_APPEND;
 const hashBytes = bytes => createHash('sha256').update(bytes).digest('hex');
 const root = semanticStateRootV2Stable;
 const isRoot = value => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
@@ -61,7 +62,7 @@ function regularFile(file) {
   if (fs.lstatSync(file).isSymbolicLink() || !fs.statSync(file).isFile()) throw sessionError('RCL_SESSION_STORAGE_FILE_INVALID');
 }
 
-function writeSyncedFile(file, flags, write) {
+function writeSyncedFile(file, flags, write, afterSync) {
   const fd = fs.openSync(file, flags, 0o600);
   let created;
   try {
@@ -69,6 +70,7 @@ function writeSyncedFile(file, flags, write) {
       if (flags === 'wx') created = fs.fstatSync(fd, { bigint: true });
       write(fd);
       fs.fsyncSync(fd);
+      return afterSync?.(fd);
     } finally { fs.closeSync(fd); }
   } catch (error) {
     // Append failures retain the acknowledged prefix for explicit recovery.
@@ -98,20 +100,53 @@ function syncDirectory(directory) {
   finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
-function appendRecord(file, record, create = false) {
+function journalFileStamp(file) {
+  const stamp = fs.lstatSync(file, { bigint: true });
+  if (!stamp.isFile()) throw sessionError('RCL_SESSION_STORAGE_FILE_INVALID');
+  return stamp;
+}
+
+function sameJournalFile(left, right) {
+  return left.dev === right.dev && left.ino === right.ino && left.size === right.size;
+}
+
+function sameJournalStamp(left, right) {
+  return sameJournalFile(left, right) && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
+}
+
+function settledJournalStamp(file, written, errorCode) {
+  const current = journalFileStamp(file);
+  // Windows can publish the final write timestamp when the handle closes.
+  const unchanged = process.platform === 'win32' ? sameJournalFile(written, current) : sameJournalStamp(written, current);
+  if (!unchanged) throw sessionError(errorCode);
+  return current;
+}
+
+function appendRecord(file, record, previous) {
   const bytes = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8');
-  const currentBytes = create ? 0 : fs.statSync(file).size;
-  if (currentBytes + bytes.length > MAX_JOURNAL_BYTES) throw sessionError('RCL_SESSION_JOURNAL_LIMIT');
-  writeSyncedFile(file, create ? 'wx' : 'a', fd => {
+  const currentBytes = previous ? previous.size : 0n;
+  if (currentBytes + BigInt(bytes.length) > BigInt(MAX_JOURNAL_BYTES)) throw sessionError('RCL_SESSION_JOURNAL_LIMIT');
+  const checkAppendedFile = previous && (fd => {
+    const stamped = fs.fstatSync(fd, { bigint: true });
+    if (stamped.size !== currentBytes + BigInt(bytes.length)) {
+      throw sessionError('RCL_SESSION_JOURNAL_SOURCE_CHANGED');
+    }
+    return stamped;
+  });
+  const stamp = writeSyncedFile(file, previous ? APPEND_EXISTING : 'wx', fd => {
+    if (previous && (!sameJournalStamp(previous, fs.fstatSync(fd, { bigint: true })) || !sameJournalStamp(previous, journalFileStamp(file)))) {
+      throw sessionError('RCL_SESSION_JOURNAL_SOURCE_CHANGED');
+    }
     let offset = 0;
     while (offset < bytes.length) {
       const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
       if (written <= 0) throw sessionError('RCL_SESSION_JOURNAL_WRITE_FAILED');
       offset += written;
     }
-  });
-  if (create) syncDirectory(path.dirname(file));
-  return bytes;
+  }, checkAppendedFile);
+  if (previous) return { bytes, stamp: settledJournalStamp(file, stamp, 'RCL_SESSION_JOURNAL_SOURCE_CHANGED') };
+  syncDirectory(path.dirname(file));
+  return { bytes };
 }
 
 function readBackupAsset(file, expected, maxBytes = Infinity) {
@@ -498,7 +533,7 @@ async function openDurableSession(directory, options, backupFiles) {
   const records = [];
   const requests = new Map();
   const journalHash = createHash('sha256');
-  let engine, journal, head, genesisRoot, initialStateRoot, revision = 0, sessionId, recovery = null, closing = false, poisoned = false;
+  let engine, journal, journalStamp, head, genesisRoot, initialStateRoot, revision = 0, sessionId, recovery = null, closing = false, poisoned = false;
   let legacyGenesis = false, baseRevision = 0;
   let stateBeforeCommit;
   let pending = Promise.resolve();
@@ -534,9 +569,11 @@ async function openDurableSession(directory, options, backupFiles) {
         initialStateRoot, stateRootAlgorithm: algorithm,
         compilation: compilation.evidence,
       });
-      appendRecord(journalPath, head, true);
+      appendRecord(journalPath, head);
     }
+    journalStamp = journalFileStamp(journalPath);
     journal = readJournal(journalPath, backupFiles?.['journal.jsonl']);
+    if (!sameJournalStamp(journalStamp, journalFileStamp(journalPath))) throw sessionError('RCL_SESSION_JOURNAL_SOURCE_CHANGED');
     if (checkpoint) {
       const expected = backupFiles?.[CHECKPOINT_MANIFEST] ?? { bytes: checkpoint.bytes.length, sha256: checkpoint.root };
       if (!readBackupAsset(path.join(storage, CHECKPOINT_MANIFEST), expected, MAX_CHECKPOINT_MANIFEST_BYTES).equals(checkpoint.bytes)) {
@@ -640,15 +677,20 @@ async function openDurableSession(directory, options, backupFiles) {
       const backupPath = path.join(storage, `recovery-tail-${randomUUID()}.bin`);
       regularFile(journalPath);
       const fd = fs.openSync(journalPath, 'r+');
+      let recovered;
       try {
         // Verify the same file descriptor used for truncation after the
         // asynchronous replay. The saved tail belongs to this exact snapshot.
-        if (!readJournalSnapshot(fd).equals(journal.bytes)) throw sessionError('RCL_SESSION_RECOVERY_SOURCE_CHANGED');
+        if (!sameJournalStamp(journalStamp, fs.fstatSync(fd, { bigint: true })) || !readJournalSnapshot(fd).equals(journal.bytes)) {
+          throw sessionError('RCL_SESSION_RECOVERY_SOURCE_CHANGED');
+        }
         immutableAsset(backupPath, journal.tail);
         syncDirectory(storage);
         fs.ftruncateSync(fd, journal.completeLength);
         fs.fsyncSync(fd);
+        recovered = fs.fstatSync(fd, { bigint: true });
       } finally { fs.closeSync(fd); }
+      journalStamp = settledJournalStamp(journalPath, recovered, 'RCL_SESSION_RECOVERY_SOURCE_CHANGED');
       recovery = { discardedIncompleteBytes: journal.tail.length, backupPath, verifiedPrefixRoot: head.root };
     }
     journalHash.update(journal.bytes.subarray(0, journal.completeLength));
@@ -814,7 +856,7 @@ async function openDurableSession(directory, options, backupFiles) {
           if (name !== 'journal.jsonl' && name !== CHECKPOINT_MANIFEST) immutableAsset(path.join(target, name), content);
         }
         immutableAsset(path.join(target, checkpointArchiveName(archives ? archives.length - 1 : 0)), assets['journal.jsonl']);
-        appendRecord(path.join(target, 'journal.jsonl'), resume, true);
+        appendRecord(path.join(target, 'journal.jsonl'), resume);
         immutableAsset(path.join(target, CHECKPOINT_MANIFEST), bytes);
         syncDirectory(target); syncDirectory(path.dirname(target));
         return {
@@ -866,7 +908,9 @@ async function openDurableSession(directory, options, backupFiles) {
             stateRootAlgorithm: algorithm,
           });
           if (reference && resultIdentity(program.programRoot, await reference.invoke(command), revision, commandFormat) !== record.resultRoot) throw sessionError('RCL_SESSION_REFERENCE_REPLAY_MISMATCH');
-          journalHash.update(appendRecord(journalPath, record));
+          const appended = appendRecord(journalPath, record, journalStamp);
+          journalHash.update(appended.bytes);
+          journalStamp = appended.stamp;
           recordCommit(requestId, record);
           const acknowledged = { receipt: structuredClone(record), result: structuredClone(result), replayed: false };
           return acknowledged;

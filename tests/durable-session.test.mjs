@@ -293,7 +293,7 @@ test('a partial journal append rejects queued work and preserves the committed p
     let appendFd;
     fs.openSync = (file, flags, ...options) => {
       const fd = open(file, flags, ...options);
-      if (file === journal && flags === 'a') appendFd = fd;
+      if (file === journal && typeof flags === 'number' && (flags & fs.constants.O_APPEND)) appendFd = fd;
       return fd;
     };
     fs.writeSync = (fd, bytes, offset, length, ...options) => {
@@ -319,6 +319,50 @@ test('a partial journal append rejects queued work and preserves the committed p
     assert.deepEqual(fs.readFileSync(journal), prefix);
     assert.equal((await session.invoke(second)).result.state['counter.value'], 6);
     assert.equal(session.snapshot().revision, 2);
+  } finally { await session?.close(); fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('a journal disappearing during append is not recreated around a new command', async () => {
+  const directory = temp(), open = fs.openSync;
+  let session;
+  try {
+    session = await openDurableRealitySession(directory, { source });
+    const saved = await session.invoke(first);
+    const journal = path.join(directory, 'journal.jsonl'), moved = path.join(directory, 'journal.saved');
+    const previous = fs.readFileSync(journal);
+    const next = { ...first, requestId: 'two', expectedRevision: 1 };
+    fs.openSync = (file, flags, ...options) => {
+      if (file === journal && (flags === 'a' || (typeof flags === 'number' && (flags & fs.constants.O_APPEND)))) {
+        fs.renameSync(journal, moved);
+      }
+      return open(file, flags, ...options);
+    };
+    try { await assert.rejects(session.invoke(next), { code: 'RCL_SESSION_DURABILITY_UNCERTAIN' }); }
+    finally { fs.openSync = open; }
+    assert.equal(fs.existsSync(journal), false);
+    assert.deepEqual(fs.readFileSync(moved), previous);
+    await session.close(); session = null;
+    fs.renameSync(moved, journal);
+    session = await openDurableRealitySession(directory, { expectedJournalRoot: saved.receipt.root });
+    assert.equal((await session.invoke(next)).result.state['counter.value'], 6);
+  } finally { await session?.close(); fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('a same-length journal edit during a live session is detected before any new bytes are appended', async () => {
+  const directory = temp(); let session;
+  try {
+    session = await openDurableRealitySession(directory, { source });
+    await session.invoke(first);
+    const journal = path.join(directory, 'journal.jsonl');
+    const edited = fs.readFileSync(journal);
+    edited[10] = edited[10] === 0x61 ? 0x62 : 0x61;
+    fs.writeFileSync(journal, edited);
+    await assert.rejects(session.invoke({ ...first, requestId: 'two', expectedRevision: 1 }), error => {
+      assert.equal(error.code, 'RCL_SESSION_DURABILITY_UNCERTAIN');
+      assert.equal(error.details.cause, 'RCL_SESSION_JOURNAL_SOURCE_CHANGED');
+      return true;
+    });
+    assert.deepEqual(fs.readFileSync(journal), edited);
   } finally { await session?.close(); fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
