@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compileRealityToBytecode } from './bytecode.mjs';
+import { publishBytecode } from './native-bytecode-output.mjs';
 import { defaultNativeExecutablePath, defaultNativeVmPath, materializeNativeVm } from './native-vm-materialization.mjs';
 import { nativeLinuxArtifactBinding } from './native-linux-build-contract.mjs';
 import {
@@ -165,25 +166,36 @@ export function runNativeCompiler(compilerBytecodePath, sourcePath, outputPath, 
   fs.mkdirSync(path.dirname(path.resolve(outputPath)), { recursive: true });
   const env = { ...process.env, ...options.env };
   if (options.outputState) env.RCLC_OUTPUT_STATE = options.outputState;
-  const result = spawnSync(compilerPath, [compilerBytecodePath, sourcePath, outputPath], {
-    encoding: 'utf8',
-    env,
-    maxBuffer: options.maxBuffer ?? 16 * 1024 * 1024,
-    timeout: options.timeout ?? 30_000,
-  });
-  if (result.error) throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_PROCESS', message: result.error.message }, { result });
-  if (result.status !== 0) {
-    const payload = parsePayload(result.stderr.trim(), {
-      code: 'RCL_NATIVE_COMPILER_PROCESS',
-      message: result.stderr.trim() || `Native compiler exited with ${result.status}`,
+  const directory = process.platform === 'win32' ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-compiler-'));
+  const nativeOutput = directory ? path.join(directory, 'program.rbc') : outputPath;
+  try {
+    const result = spawnSync(compilerPath, [compilerBytecodePath, sourcePath, nativeOutput], {
+      encoding: 'utf8',
+      env,
+      maxBuffer: options.maxBuffer ?? 16 * 1024 * 1024,
+      timeout: options.timeout ?? 30_000,
     });
-    throw new RCLNativeVMError(payload, { status: result.status, stdout: result.stdout, stderr: result.stderr });
+    if (result.error) throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_PROCESS', message: result.error.message }, { result });
+    if (result.status !== 0) {
+      const payload = parsePayload(result.stderr.trim(), {
+        code: 'RCL_NATIVE_COMPILER_PROCESS',
+        message: result.stderr.trim() || `Native compiler exited with ${result.status}`,
+      });
+      throw new RCLNativeVMError(payload, { status: result.status, stdout: result.stdout, stderr: result.stderr });
+    }
+    if (!fs.existsSync(nativeOutput)) {
+      throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_OUTPUT', message: `Native compiler did not create ${outputPath}` }, { result });
+    }
+    const bytecode = fs.readFileSync(nativeOutput);
+    const payload = parsePayload(result.stdout.trim(), { status: 'ok' });
+    if (directory) {
+      publishBytecode(outputPath, bytecode);
+      if (payload?.output === nativeOutput) payload.output = outputPath;
+    }
+    return { ...payload, ...(nativeCompilerBinding ? { nativeCompilerBinding } : {}), outputPath, bytecode };
+  } finally {
+    if (directory) fs.rmSync(directory, { recursive: true, force: true });
   }
-  if (!fs.existsSync(outputPath)) {
-    throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_OUTPUT', message: `Native compiler did not create ${outputPath}` }, { result });
-  }
-  const payload = parsePayload(result.stdout.trim(), { status: 'ok' });
-  return { ...payload, ...(nativeCompilerBinding ? { nativeCompilerBinding } : {}), outputPath, bytecode: fs.readFileSync(outputPath) };
 }
 
 function canonicalJson(value) {

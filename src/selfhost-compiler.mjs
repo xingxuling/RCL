@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compileRealityToBytecode } from './bytecode.mjs';
+import { publishBytecode } from './native-bytecode-output.mjs';
 import { runNativeCompiler } from './native-vm.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -51,7 +52,7 @@ export function bootstrapSelfHostedCompiler(options = {}) {
       throw new Error('RCL self-hosted compiler did not reach a byte-identical C0/C1/C2 fixed point');
     }
     fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-    fs.writeFileSync(outputPath, second.bytecode);
+    publishBytecode(outputPath, second.bytecode);
     return Object.freeze({
       ok: true,
       format: 'rcl.selfhost.compiler.fixed-point.v1',

@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { compileRealityToBytecode, decodeBytecode } from '../src/bytecode.mjs';
 import {
   DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,
+  compileSourceFileSelfHosted,
   compileSourceSelfHosted,
   readSelfHostedCompilerSource,
 } from '../src/selfhost-compiler.mjs';
@@ -47,6 +50,38 @@ test('production self-hosted compiler rejects invalid native-core sources', { ti
     assert.throws(() => compileRealityToBytecode(source));
     assert.throws(() => compileSourceSelfHosted(source));
   }
+});
+
+test('the Linux bytecode CLI preserves output permissions and retained bytes on failure', { skip: process.platform !== 'linux' }, () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-cli-bytecode-mode-'));
+  const input = path.join(directory, 'source.rcl'), output = path.join(directory, 'program.rbc');
+  const source = 'reality CliOutput { facet value : Number = 42 }';
+  const run = () => spawnSync(process.execPath, [path.join(ROOT, 'src/cli.mjs'), 'bytecode', input, output], {
+    encoding: 'utf8', timeout: 15_000,
+  });
+  try {
+    fs.writeFileSync(input, source);
+    fs.writeFileSync(output, 'sentinel');
+    fs.chmodSync(output, 0o400);
+    const result = run();
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).output, output);
+    const bytecode = compileRealityToBytecode(source);
+    assert.deepEqual(fs.readFileSync(output), bytecode);
+    assert.equal(fs.statSync(output).mode & 0o777, 0o400);
+    const api = compileSourceFileSelfHosted(input, output);
+    assert.equal(api.output, output);
+    assert.equal(api.outputPath, output);
+    fs.writeFileSync(input, 'realty Invalid {}');
+    const rejected = run();
+    assert.ifError(rejected.error);
+    assert.equal(rejected.status, 1);
+    assert.match(rejected.stderr, /RCL_SEMANTIC_ASSERT/u);
+    assert.deepEqual(fs.readFileSync(output), bytecode);
+    assert.equal(fs.statSync(output).mode & 0o777, 0o400);
+    assert.deepEqual(fs.readdirSync(directory).sort(), ['program.rbc', 'source.rcl']);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
 test('production self-hosted compiler selects RBC 1.2 only for feature instructions', { timeout: 120_000 }, () => {
