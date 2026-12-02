@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { compileRealityToBytecode, createLinuxResidentCompiler, runNativeBytecode } from '../src/index.mjs';
+import { compileReality, compileRealityToBytecode, createLinuxResidentCompiler } from '../src/index.mjs';
 import { DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH, readSelfHostedCompilerSource } from '../src/selfhost-compiler.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -47,15 +47,28 @@ test('Linux resident compiler self-hosts and recovers while keeping one native p
     const sourcePath = path.join(directory, 'simple.rcl');
     const source = 'reality ResidentLinux { facet result : Number = 9 + 33 }';
     fs.writeFileSync(sourcePath, source);
-    const active = compiler.compile(seed, sourcePath);
+    const programRoot = compileReality(source).programRoot;
+    await assert.rejects(() => compiler.compileAndExecute(seed, sourcePath, '0'.repeat(64), c1), {
+      code: 'RCLC_RESIDENT_SOURCE_ROOT_MISMATCH',
+    });
+    assert.deepEqual(fs.readFileSync(c1), reference);
+    const directoryOutput = path.join(directory, 'invalid-output');
+    fs.mkdirSync(directoryOutput);
+    await assert.rejects(() => compiler.compile(seed, sourcePath, directoryOutput), { code: 'EISDIR' });
+    assert.deepEqual(fs.readdirSync(directory).sort(), ['c1.rbc', 'compiler.rcl', 'invalid-output', 'invalid.rcl', 'simple.rcl']);
+    const active = compiler.compileAndExecute(seed, sourcePath, programRoot, c1);
     await assert.rejects(() => compiler.compile(seed, sourcePath), { code: 'RCLC_RESIDENT_BACKPRESSURE' });
     const exit = compiler.dispose();
     assert.equal(compiler.dispose(), exit);
     await assert.rejects(() => compiler.compile(seed, sourcePath), { code: 'RCLC_RESIDENT_CLOSED' });
-    const result = await active;
-    assert.equal(result.compilerTrace.instance, first.compilerTrace.instance);
-    assert.deepEqual(result.bytecode, compileRealityToBytecode(source));
-    assert.equal(runNativeBytecode(result.bytecode).state.result, 42);
+    const { compiled, executed } = await active;
+    assert.equal(compiled.compilerTrace.instance, first.compilerTrace.instance);
+    assert.deepEqual(compiled.bytecode, compileRealityToBytecode(source));
+    assert.deepEqual(fs.readFileSync(c1), compiled.bytecode);
+    assert.equal(executed.state.result, 42);
+    assert.equal(executed.stateRootVerified, true);
+    assert.equal(executed.sourceRoot, programRoot);
+    assert.equal(executed.nativeVmExecutionAttestation.programSourceRoot, programRoot);
     assert.deepEqual(await exit, { code: 0, signal: null, pid: compiler.binding.pid });
   } finally {
     try { await compiler?.dispose(); }

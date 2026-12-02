@@ -5,6 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
+import { decodeBytecode } from './bytecode.mjs';
+import { RCLNativeVMError, runNativeBytecode } from './native-vm.mjs';
+import { RCL_SEMANTIC_STATE_ROOT_V2 } from './semantic-state-root.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const executeFile = promisify(execFile);
@@ -14,6 +17,16 @@ const buildInputs = [
   'native/rclvm.c', 'native/rclvm.h', 'native/rclc.c', 'native/semantic_state_v2.h',
   'native/identifier_profile.h', 'native/number_format_ryu.h', 'native/sequence-compiler/compiler-daemon.c',
 ];
+
+function publishBytecode(outputPath, bytecode) {
+  const temporary = path.join(path.dirname(outputPath), `.rcl-resident-${randomUUID()}.rbc`);
+  const fd = fs.openSync(temporary, 'wx');
+  try {
+    try { fs.writeFileSync(fd, bytecode); }
+    finally { fs.closeSync(fd); }
+    fs.renameSync(temporary, outputPath);
+  } finally { fs.rmSync(temporary, { force: true }); }
+}
 
 async function buildCompiler(directory) {
   const stage = path.join(directory, 'build');
@@ -140,19 +153,40 @@ async function openCompiler(directory, build, cleanup) {
     }
     const bytecode = fs.readFileSync(output);
     if (bytecode.length !== metrics.bytes) throw errorWithCode('RCLC_RESIDENT_OUTPUT_LENGTH');
-    if (outputPath !== undefined) fs.writeFileSync(outputPath, bytecode);
+    if (outputPath !== undefined) publishBytecode(outputPath, bytecode);
     compilerTrace.artifactHash = sha256(bytecode);
     return { bytecode, ms: performance.now() - started, compilerTrace };
   }
 
+  async function runExclusive(operation) {
+    if (disposed || terminalError) throw errorWithCode('RCLC_RESIDENT_CLOSED');
+    if (active) throw errorWithCode('RCLC_RESIDENT_BACKPRESSURE');
+    active = operation();
+    try { return await active; }
+    finally { active = undefined; }
+  }
+
   return {
     binding,
-    async compile(compilerPath, sourcePath, outputPath) {
-      if (disposed || terminalError) throw errorWithCode('RCLC_RESIDENT_CLOSED');
-      if (active) throw errorWithCode('RCLC_RESIDENT_BACKPRESSURE');
-      active = compileOnce(compilerPath, sourcePath, outputPath);
-      try { return await active; }
-      finally { active = undefined; }
+    compile(compilerPath, sourcePath, outputPath) {
+      return runExclusive(() => compileOnce(compilerPath, sourcePath, outputPath));
+    },
+    compileAndExecute(compilerPath, sourcePath, expectedSourceRoot, outputPath) {
+      return runExclusive(async () => {
+        const compiled = await compileOnce(compilerPath, sourcePath);
+        const { sourceRoot } = decodeBytecode(compiled.bytecode);
+        if (!/^[0-9a-f]{64}$/u.test(sourceRoot ?? '') || (expectedSourceRoot !== undefined && sourceRoot !== expectedSourceRoot)) {
+          throw errorWithCode('RCLC_RESIDENT_SOURCE_ROOT_MISMATCH');
+        }
+        const executed = runNativeBytecode(compiled.bytecode, {
+          requireNativeStateRoot: true,
+          stateRootAlgorithm: RCL_SEMANTIC_STATE_ROOT_V2,
+        });
+        if (executed.status !== 'ok') throw new RCLNativeVMError(executed);
+        if (executed.sourceRoot !== sourceRoot) throw errorWithCode('RCLC_RESIDENT_SOURCE_ROOT_MISMATCH');
+        if (outputPath !== undefined) publishBytecode(outputPath, compiled.bytecode);
+        return { compiled, executed };
+      });
     },
     dispose() {
       disposed ??= (async () => {
