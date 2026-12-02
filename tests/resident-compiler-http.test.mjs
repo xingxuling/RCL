@@ -70,6 +70,17 @@ test('authenticated HTTP worker self-compiles dynamic generations, owns native e
     }
     assert.equal(fs.readFileSync(file, 'utf8'), text);
     assert.deepEqual(fs.readFileSync(seedCopy), fs.readFileSync(seed));
+    if (linuxHost) {
+      const vm = target.binding.vm;
+      const vmPath = vm.path;
+      const vmOutput = path.join(directory, 'vm-output.rbc');
+      fs.linkSync(path.resolve(vmPath), vmOutput);
+      vm.path = 'different-caller-path';
+      try {
+        await assert.rejects(target.compile(seed, file, vmOutput), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+        assert.equal(fs.statSync(vmOutput).ino, fs.statSync(path.resolve(vmPath)).ino);
+      } finally { vm.path = vmPath; }
+    }
     const unavailableOutput = path.join(directory, 'uncreated', 'output.rbc');
     target.binding.compiler.pid = compilerPid + 1;
     try {

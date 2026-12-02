@@ -9,7 +9,7 @@ import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
-import {createResidentCompilerHttpTarget} from './resident-compiler-http-target.mjs';
+import {createResidentCompilerHttpTarget,httpCompilerRuntimeFiles} from './resident-compiler-http-target.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 function artifact(file){
   const bytes=fs.readFileSync(path.join(ROOT,file));
@@ -35,6 +35,7 @@ export async function createColdCompilerHttpTarget({host='windows'}={}){
   const expected=host==='linux'?await linuxArtifacts():{
     compiler:artifact('native/sequence-compiler/rclcd.exe'),vm:artifact('native/rclvm.exe'),
   };
+  const runtimeFiles = httpCompilerRuntimeFiles(expected.vm, expected.compiler, expected.compilerSourceBindings);
   const binding={owner:'RCL_COLD_COMPILER_HTTP',environment:'serverless',transport:'FRESH_AUTHENTICATED_HTTP_LOOPBACK',
     ...structuredClone(expected),
     referenceCompilationUsed:false,referenceExecutionUsed:false,warmReuse:false,
@@ -45,7 +46,8 @@ export async function createColdCompilerHttpTarget({host='windows'}={}){
     if(active)throw new Error('RCLC_COLD_BACKPRESSURE');
     const inputs = files.map(bindFilePath);
     const destination = bindFilePath(outputFile);
-    if (destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
+    const protectedInputs = [...inputs, ...runtimeFiles];
+    if (destination) ensureNativeCompilerOutputIsSeparate(destination, protectedInputs);
     active=(async()=>{
       const started=performance.now(),invocation={format:'rcl.cold-compiler-invocation.v1',id:randomUUID(),sequence:++sequence};
       let directory,service,result,failure;
@@ -75,7 +77,7 @@ export async function createColdCompilerHttpTarget({host='windows'}={}){
       if(failure){failure.coldInvocation=invocation;throw failure;}
       if (destination) {
         try {
-          ensureNativeCompilerOutputIsSeparate(destination, inputs);
+          ensureNativeCompilerOutputIsSeparate(destination, protectedInputs);
           publishBytecode(destination, result.bytecode);
         } catch (error) {
           throw Object.assign(error, { coldInvocation: invocation, httpTrace: result.httpTrace, nativeCompilerTrace: result.nativeCompilerTrace });

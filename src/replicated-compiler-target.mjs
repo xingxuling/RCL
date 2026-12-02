@@ -8,7 +8,7 @@ import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
-import {createResidentCompilerHttpTarget} from './resident-compiler-http-target.mjs';
+import {createResidentCompilerHttpTarget,httpCompilerRuntimeFiles} from './resident-compiler-http-target.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 
 /** Two actual HTTP/native compiler peers; publication requires both complete results. */
@@ -19,15 +19,18 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
     for(let i=0;i<2;i++)peers.push(await createResidentCompilerHttpTarget({host}));
     if(peers[0].binding.serverPid===peers[1].binding.serverPid||peers[0].binding.compiler.pid===peers[1].binding.compiler.pid)throw new Error('RCLC_REPLICA_DISTINCT_PEERS_REQUIRED');
   }catch(error){await Promise.allSettled(peers.map(peer=>peer.dispose()));cleanup();throw error;}
+  const filesFor = ({ binding: { vm, compiler } }) => httpCompilerRuntimeFiles(vm, compiler.binary, compiler.sourceBindings);
+  const runtimeFiles = new Set(peers.flatMap(filesFor));
   const binding={owner:'RCL_COMPLETE_COMPILER_REPLICA',environment:'distributed-runtime',session,peers:peers.map(p=>p.binding),quorum:2,
     referenceCompilationUsed:false,referenceExecutionUsed:false,multiHostClaimed:false,independentImplementationClaimed:false,securitySandboxClaimed:false};
   async function flow(operation){if(closed)throw new Error('RCLC_REPLICA_CLOSED');if(busy)throw new Error('RCLC_REPLICA_BACKPRESSURE');busy=true;active=(async()=>{try{return await operation();}finally{busy=false;}})();return active;}
   async function broadcast(kind,compilerFile,sourceFile,artifactFile,sourceRoot,outputFile){
-    const inputs = [compilerFile, sourceFile].map(bindFilePath);
+    const [seedPath, sourcePath] = [compilerFile, sourceFile].map(bindFilePath);
+    const inputs = [seedPath, sourcePath, ...runtimeFiles];
     const destination = bindFilePath(outputFile);
     if (kind === 'compile' && destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
-    const started=performance.now(),id=randomUUID(),input=fs.readFileSync(kind==='compile'?inputs[0]:artifactFile),inputHash=sha(input);
-    const source=kind==='compile'?fs.readFileSync(inputs[1]):null,sourceHash=source===null?null:sha(source);
+    const started=performance.now(),id=randomUUID(),input=fs.readFileSync(kind==='compile'?seedPath:artifactFile),inputHash=sha(input);
+    const source=kind==='compile'?fs.readFileSync(sourcePath):null,sourceHash=source===null?null:sha(source);
     const files=[[id+'.rbc',input]];
     if(source!==null)files.push([id+'.rcl',source]);
     const outcomes=await withCompilerRequestFiles(directory,files,(ownedInput,ownedSource)=>
@@ -69,6 +72,7 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
         await replacement.dispose();
         throw new Error('RCLC_REPLICA_RECOVERY_IDENTITY');
       }
+      for (const file of filesFor(replacement)) runtimeFiles.add(file);
       peers[1]=replacement;
       return{lost,exit,partialFailure:failure,artifactPublished:false,replacement:replacement.binding};
     }),

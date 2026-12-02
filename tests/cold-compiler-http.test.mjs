@@ -42,6 +42,13 @@ test('cold HTTP compiler uses actual supplied generations and closes every worke
     const file=path.join(directory,'case.rcl'),text='reality ColdCompiler { facet value : Number = 9 + 2 }';fs.writeFileSync(file,text);
     await assert.rejects(() => target.compile(seed, file, file), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
     assert.equal(fs.readFileSync(file, 'utf8'), text);
+    if (linuxHost) {
+      const vm = path.resolve(target.binding.vm.path);
+      const vmOutput = path.join(directory, 'vm-output.rbc');
+      fs.linkSync(vm, vmOutput);
+      await assert.rejects(target.compile(seed, file, vmOutput), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+      assert.equal(fs.statSync(vmOutput).ino, fs.statSync(vm).ino);
+    }
     const artifact=file+'.rbc',pendingCompile=target.compile(seed,file,artifact);
     fs.writeFileSync(file,'realty Invalid {}');
     const compiled=await pendingCompile;ended(compiled);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));

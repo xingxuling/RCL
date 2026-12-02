@@ -11,6 +11,12 @@ import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 import {decodeUtf8} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
+const worker = path.join(ROOT, 'src/resident-compiler-http-worker.mjs');
+
+export function httpCompilerRuntimeFiles(vm, compiler, sourceBindings = []) {
+  const assets = [vm, compiler, ...sourceBindings].filter(asset => typeof asset?.path === 'string');
+  return [worker, process.execPath, ...assets.map(asset => path.resolve(ROOT, asset.path))];
+}
 
 /** Dynamic compiler generations through a separate authenticated HTTP worker. */
 export async function createResidentCompilerHttpTarget({host='windows'}={}){
@@ -18,7 +24,6 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   if(host==='windows'&&process.platform!=='win32')throw new Error('RCLC_HTTP_WINDOWS_REQUIRED');
   if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw new Error('RCLC_HTTP_LINUX_X64_REQUIRED');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-resident-http-')),token=randomBytes(32).toString('hex');
-  const worker=path.join(ROOT,'src/resident-compiler-http-worker.mjs');
   function cleanup(){if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-resident-http-'))throw new Error('RCLC_HTTP_CLEANUP_SCOPE');fs.rmSync(directory,{recursive:true,force:true});}
   let child;
   try { child=spawn(process.execPath,[worker,directory,token,host],{stdio:['ignore','pipe','pipe'],windowsHide:true}); }
@@ -33,6 +38,7 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   }catch(error){child.kill();await exit;lines.close();cleanup();throw error;}
   const endpoint='http://127.0.0.1:'+ready.port;
   const compilerPid = ready.binding.compiler.pid;
+  const runtimeFiles = httpCompilerRuntimeFiles(ready.binding.vm, ready.binding.compiler.binary, ready.binding.compiler.sourceBindings);
   const binding={...ready.binding,worker:{path:'src/resident-compiler-http-worker.mjs',sha256:sha(fs.readFileSync(worker))},endpoint,
     hostRuntime:{path:process.execPath,sha256:sha(fs.readFileSync(process.execPath)),version:process.version}};
   async function request(route,body,overrideToken=token){
@@ -56,10 +62,11 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   }
   return{environment:'server',binding,
     compile(compilerFile,sourceFile,outputFile){return exclusive(async()=>{
-      const inputs = [compilerFile, sourceFile].map(bindFilePath);
+      const [seedPath, sourcePath] = [compilerFile, sourceFile].map(bindFilePath);
+      const inputs = [seedPath, sourcePath, ...runtimeFiles];
       const destination = bindFilePath(outputFile);
       if (destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
-      const started=performance.now(),seed=fs.readFileSync(inputs[0]),sourceBytes=fs.readFileSync(inputs[1]);
+      const started=performance.now(),seed=fs.readFileSync(seedPath),sourceBytes=fs.readFileSync(sourcePath);
       const source=sourceBytes.toString('utf8'),sourceHash=sha(sourceBytes),compilerHash=sha(seed);
       if(!Buffer.from(source,'utf8').equals(sourceBytes))throw new Error('RCLC_HTTP_SOURCE_UTF8');
       const {reply,trace}=await request('/compile',{compilerHash,compilerBase64:seed.toString('base64'),sourceHash,source});

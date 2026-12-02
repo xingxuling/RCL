@@ -32,6 +32,13 @@ test('two actual HTTP/native peers self-compile, agree on execution and fail clo
     const file=path.join(directory,'case.rcl'),text='reality ReplicaCompiler { facet value : Number = 9 + 2 }';fs.writeFileSync(file,text);
     await assert.rejects(() => target.compile(seed, file, file), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
     assert.equal(fs.readFileSync(file, 'utf8'), text);
+    if (linuxHost) {
+      const vm = path.resolve(target.binding.peers[0].vm.path);
+      const vmOutput = path.join(directory, 'vm-output.rbc');
+      fs.linkSync(vm, vmOutput);
+      await assert.rejects(target.compile(seed, file, vmOutput), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+      assert.equal(fs.statSync(vmOutput).ino, fs.statSync(vm).ino);
+    }
     const artifact=file+'.rbc',compiled=await target.compile(seed,file,artifact);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));const run=await target.execute(artifact,compileReality(text).programRoot);assert.equal(run.result.state.value,11);assert.deepEqual(run.replicaTrace.peers[0].result,run.replicaTrace.peers[1].result);
     const unavailableOutput = path.join(directory, 'uncreated', 'output.rbc');
     await assert.rejects(target.compile(seed, file, unavailableOutput), error => {
