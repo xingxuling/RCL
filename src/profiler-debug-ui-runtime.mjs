@@ -275,8 +275,15 @@ export function verifyReplayInputBundle(bundleOrPath, traceOrPath) {
   const bundle = typeof bundleOrPath === 'string' ? readJson(bundleOrPath) : bundleOrPath;
   const trace = asTrace(traceOrPath);
   const expected = buildReplayInputBundle(trace, { includeEventFingerprints: bundle.eventFingerprints !== undefined });
+  const { bundleRoot, ...content } = bundle;
+  const expectedContent = { ...expected, inputHints: bundle.inputHints };
+  delete expectedContent.bundleRoot;
+  const actualContentRoot = sha256(content);
+  const expectedBundleRoot = sha256(expectedContent);
   const checks = {
     format: bundle.format === RCL_REPLAY_INPUT_BUNDLE_FORMAT,
+    bundleRoot: bundleRoot === actualContentRoot,
+    traceBinding: actualContentRoot === expectedBundleRoot,
     programRoot: bundle.programRoot === trace.programRoot,
     lockRoot: bundle.lockRoot === (trace.lockRoot ?? null),
     sourceMapRoot: bundle.sourceMapRoot === (trace.sourceMapRoot ?? null),
@@ -284,14 +291,14 @@ export function verifyReplayInputBundle(bundleOrPath, traceOrPath) {
     summaryRoot: bundle.summaryRoot === trace.summaryRoot,
     eventFingerprintRoot: bundle.eventFingerprintRoot === expected.eventFingerprintRoot,
     eventCount: bundle.eventCount === trace.events.length,
-    deterministicReplay: bundle.deterministicReplay === replayTrace(trace).deterministicReplay,
+    deterministicReplay: bundle.deterministicReplay === true && expected.deterministicReplay === true,
   };
   const result = {
     format: RCL_REPLAY_BUNDLE_VERIFICATION_FORMAT,
     version: RCL_PROFILER_DEBUG_UI_VERSION,
     ok: Object.values(checks).every(Boolean),
-    bundleRoot: bundle.bundleRoot ?? null,
-    expectedBundleRoot: expected.bundleRoot,
+    bundleRoot: bundleRoot ?? null,
+    expectedBundleRoot,
     checks,
   };
   result.verificationRoot = sha256(result);
@@ -390,17 +397,18 @@ export function runProfilerDebugUi(input = {}, options = {}) {
   return { ok: true, version: RCL_PROFILER_DEBUG_UI_VERSION, trace: result.trace, session: result.session, profiler, replayBundle, replayVerification, debugUiProtocol };
 }
 
-export function writeReplayInputBundle(tracePath, outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-replay-bundle-')), options = {}) {
+export function writeReplayInputBundle(tracePath, outputDir, options = {}) {
   const trace = asTrace(tracePath);
   const bundle = buildReplayInputBundle(trace, options);
   const verification = verifyReplayInputBundle(bundle, trace);
+  if (outputDir === undefined) outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-replay-bundle-'));
   fs.mkdirSync(outputDir, { recursive: true });
   const replayBundlePath = path.join(outputDir, 'replay-input-bundle.json');
   const verificationPath = path.join(outputDir, 'replay-bundle-verification.json');
   fs.writeFileSync(replayBundlePath, `${JSON.stringify(bundle, null, 2)}\n`);
   fs.writeFileSync(verificationPath, `${JSON.stringify(verification, null, 2)}\n`);
   return {
-    ok: true,
+    ok: verification.ok,
     version: RCL_PROFILER_DEBUG_UI_VERSION,
     outputDir,
     replayBundlePath,

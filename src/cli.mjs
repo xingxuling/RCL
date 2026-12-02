@@ -648,7 +648,9 @@ try {
     console.log(JSON.stringify(report, null, 2));
     process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'replay-bundle') {
-    console.log(JSON.stringify(writeReplayInputBundle(file, output), null, 2));
+    const report = writeReplayInputBundle(file, output);
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'debug-ui-demo') {
     console.log(JSON.stringify(runDebugUiDemo(), null, 2));
   } else if (command === 'debug-ui-protocol') {

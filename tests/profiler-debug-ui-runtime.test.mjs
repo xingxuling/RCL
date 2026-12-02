@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import {
   DEFAULT_DEBUG_REPLAY_SOURCE,
   DEFAULT_DEBUG_REPLAY_TYPE_MODULES,
@@ -75,6 +76,42 @@ test('P4.2 Deterministic Replay Input Bundle captures replay roots and verifies 
   assert.equal(verified.format, RCL_REPLAY_BUNDLE_VERIFICATION_FORMAT);
   assert.equal(verified.ok, true);
   assert.equal(verified.checks.eventFingerprintRoot, true);
+  assert.equal(verified.expectedBundleRoot, bundle.bundleRoot);
+});
+
+test('replay bundle verification binds the full content and requires deterministic replay', () => {
+  const run = runExecutionTrace({ source: 'reality Bundle { facet value : Truth = true }', typeModuleSources: {} });
+  assert.equal(run.ok, true);
+  const { trace } = run;
+  const brief = buildReplayInputBundle(trace, { includeEventFingerprints: false, debugConfig: DEBUG_CONFIG });
+  assert.equal(verifyReplayInputBundle(JSON.parse(JSON.stringify(brief)), trace).ok, true);
+
+  const altered = buildReplayInputBundle(trace);
+  altered.eventFingerprints[0].fingerprint = 'f'.repeat(64);
+  const unrooted = verifyReplayInputBundle(altered, trace);
+  assert.equal(unrooted.ok, false);
+  assert.equal(unrooted.checks.bundleRoot, false);
+  assert.equal(unrooted.checks.eventFingerprintRoot, true);
+
+  const sort = value => {
+    if (Array.isArray(value)) return value.map(sort);
+    if (!value || typeof value !== 'object') return value;
+    return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, sort(item)]));
+  };
+  delete altered.bundleRoot;
+  altered.bundleRoot = createHash('sha256').update(JSON.stringify(sort(altered))).digest('hex');
+  const rooted = verifyReplayInputBundle(altered, trace);
+  assert.equal(rooted.ok, false);
+  assert.equal(rooted.checks.bundleRoot, true);
+  assert.equal(rooted.checks.traceBinding, false);
+
+  const staleTrace = { ...trace, traceRoot: '0'.repeat(64) };
+  const staleBundle = buildReplayInputBundle(staleTrace);
+  const rejected = verifyReplayInputBundle(staleBundle, staleTrace);
+  assert.equal(rejected.ok, false);
+  assert.equal(rejected.checks.bundleRoot, true);
+  assert.equal(rejected.checks.traceBinding, true);
+  assert.equal(rejected.checks.deterministicReplay, false);
 });
 
 test('P4.2 Debug UI Protocol exposes DAP-shaped messages, variables, profiler and replay bundle', () => {
@@ -164,6 +201,16 @@ test('P4.2 replay-bundle CLI writes bundle and verification reports from a trace
   assert.equal(payload.deterministicReplay, true);
   assert.equal(fs.existsSync(path.join(bundleOut, 'replay-input-bundle.json')), true);
   assert.equal(fs.existsSync(path.join(bundleOut, 'replay-bundle-verification.json')), true);
+
+  const invalid = JSON.parse(fs.readFileSync(path.join(runOut, 'trace.json'), 'utf8'));
+  invalid.traceRoot = '0'.repeat(64);
+  const invalidPath = path.join(runOut, 'invalid-trace.json');
+  fs.writeFileSync(invalidPath, JSON.stringify(invalid));
+  const failure = spawnSync(process.execPath, [path.join(PACKAGE_ROOT, 'src', 'cli.mjs'), 'replay-bundle', invalidPath, bundleOut], { encoding: 'utf8' });
+  assert.equal(failure.status, 1, failure.stderr);
+  const report = JSON.parse(failure.stdout);
+  assert.equal(report.ok, false);
+  assert.equal(JSON.parse(fs.readFileSync(report.verificationPath, 'utf8')).checks.deterministicReplay, false);
 });
 
 test('P4.2 profiler-demo and debug-ui-demo return compact evidence', () => {
