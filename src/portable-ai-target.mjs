@@ -63,8 +63,15 @@ export async function createPortableAiTarget({host='windows'}={}){
     controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode,daemonPath});const initial=controller.snapshot(),ledger=[];let busy=false,closed=false,disposePromise;
     if(host==='linux'&&(!initial.native.sourceBound||!initial.native.stateRootsIndependentlyVerified))throw fail('RCL_AI_CONTROLLER_UNBOUND');
     async function invoke(command){const index=ledger.length,before=controller.snapshot();try{const result=await controller.invoke(command);ledger.push({index,command,before,result,after:controller.snapshot()});return result;}catch(error){ledger.push({index,command,before,error:{code:error.code,message:error.message},after:controller.snapshot()});throw error;}}
-    await invoke({rule:'installModel',inputs:{'event.model_root':training.modelRoot}});
+    const installModel = { rule: 'installModel', inputs: { 'event.model_root': training.modelRoot } };
+    await invoke(installModel);
     function ready(){if(closed)throw fail('RCL_AI_CLOSED');if(busy)throw fail('RCL_AI_BACKPRESSURE');}
+    async function runControl(action) {
+      ready();
+      busy = true;
+      try { return await action(); }
+      finally { busy = false; }
+    }
     async function infer(input){
       validateSamples(input);
       const samples = input.slice();
@@ -95,8 +102,27 @@ export async function createPortableAiTarget({host='windows'}={}){
           if(completion.status!=='realized')throw fail('RCL_AI_NOT_PUBLISHED');return{result:program.result,ms:performance.now()-started,aiTrace:{nonce,sourceRoot,artifactHash,programTrace:program.trace,entry,inference,completion,snapshot:controller.snapshot(),ledgerRange:{start:ledgerStart,end:ledger.length}}};
         }catch(error){const settlement=admitted&&controller.snapshot().state['request.active']?await invoke({rule:'fail'}):undefined;error.aiFailure={nonce,sourceRoot,artifactHash,program:program?.result,programTrace:program?.trace,entry,inference,settlement,snapshot:controller.snapshot(),ledgerRange:{start:ledgerStart,end:ledger.length}};throw error;}finally{busy=false;}},
       async infer(samples){ready();return infer(samples);},controllerLedger:()=>structuredClone(ledger),snapshotController:()=>controller.snapshot(),
-      async controlCommand(command){ready();return invoke(command);},async pause(){ready();return invoke({rule:'pause'});},async resume(){ready();return invoke({rule:'resume'});},
-      async reset(){ready();const before=controller.snapshot();await controller.close();controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode,daemonPath});const after=controller.snapshot();ledger.push({index:ledger.length,reset:true,before,after});await invoke({rule:'installModel',inputs:{'event.model_root':training.modelRoot}});return{before,after};},
+      controlCommand: command => runControl(() => invoke(command)),
+      pause: () => runControl(() => invoke({ rule: 'pause' })),
+      resume: () => runControl(() => invoke({ rule: 'resume' })),
+      reset: () => runControl(async () => {
+        const before = controller.snapshot();
+        const replacement = await createNativeRealitySession(source, { bytecode: compiled.bytecode, daemonPath });
+        const after = replacement.snapshot();
+        let installed;
+        try {
+          installed = await replacement.invoke(installModel);
+          if (installed.status !== 'realized') throw fail('RCL_AI_MODEL_NOT_INSTALLED');
+          await controller.close();
+        } catch (error) {
+          await replacement.close();
+          throw error;
+        }
+        controller = replacement;
+        ledger.push({ index: ledger.length, reset: true, before, after });
+        ledger.push({ index: ledger.length, command: installModel, before: after, result: installed, after: controller.snapshot() });
+        return { before, after };
+      }),
       async verifyRuntimeControl(file,sourceRoot){
         const controlStart=ledger.length,first=await this.execute(file,sourceRoot);await this.pause();const paused=controller.snapshot();let pausedDenied;
         try{await this.execute(file,sourceRoot);}catch(error){if(error.code!=='RCL_AUTHORITY_DENIED')throw error;pausedDenied={code:error.code,...error.aiFailure};}const pausedRollback=controller.snapshot();await this.resume();

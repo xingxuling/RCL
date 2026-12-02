@@ -89,6 +89,12 @@ export async function createPortableScientificTarget(options={}){
   async function invoke(command){const index=ledger.length,before=controller.snapshot();try{const result=await controller.invoke(command);ledger.push({index,command,before,result,after:controller.snapshot()});return result;}
     catch(error){ledger.push({index,command,before,error:{code:error.code,message:error.message},after:controller.snapshot()});throw error;}}
   function ready(){if(closed)throw fail('RCL_SCIENCE_CLOSED');if(busy)throw fail('RCL_SCIENCE_BACKPRESSURE');}
+  async function runControl(action) {
+    ready();
+    busy = true;
+    try { return await action(); }
+    finally { busy = false; }
+  }
   function runNative(file,expectedSourceRoot){
     return runBoundNativeProcess(binary, file, expectedSourceRoot, {
       utf8ErrorCode: 'RCL_SCIENCE_NATIVE_UTF8_INVALID', sourceRootErrorCode: 'RCL_SCIENCE_SOURCE_ROOT_MISMATCH',
@@ -129,9 +135,23 @@ export async function createPortableScientificTarget(options={}){
         return{result:execution.result,ms:performance.now()-started,scientificTrace:{nonce,sourceRoot,artifactHash,programTrace:execution.trace,entry,analysis,completion,snapshot:controller.snapshot(),ledgerRange:{start:ledgerStart,end:ledger.length}}};
       }catch(error){const settlement=admitted&&controller.snapshot().state['experiment.active']?await invoke({rule:'fail'}):undefined;error.scientificFailure={nonce,sourceRoot,artifactHash,program:execution?.result,programTrace:execution?.trace,entry,analysis,settlement,snapshot:controller.snapshot(),ledgerRange:{start:ledgerStart,end:ledger.length}};throw error;}finally{busy=false;}},
     controllerLedger:()=>structuredClone(ledger),snapshotController:()=>controller.snapshot(),observerRecords:()=>structuredClone(observerRecords),
-    async controlCommand(command){ready();return invoke(command);},async analyse(values,options={}){ready();return analyse(values,options.source??kernel);},
-    async pause(){ready();return invoke({rule:'pause'});},async resume(){ready();return invoke({rule:'resume'});},
-    async reset(){ready();const before=controller.snapshot();await controller.close();controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode,daemonPath});const after=controller.snapshot();ledger.push({index:ledger.length,reset:true,before,after});return{before,after};},
+    async analyse(values,options={}){ready();return analyse(values,options.source??kernel);},
+    controlCommand: command => runControl(() => invoke(command)),
+    pause: () => runControl(() => invoke({ rule: 'pause' })),
+    resume: () => runControl(() => invoke({ rule: 'resume' })),
+    reset: () => runControl(async () => {
+      const before = controller.snapshot();
+      const replacement = await createNativeRealitySession(source, { bytecode: compiled.bytecode, daemonPath });
+      try { await controller.close(); }
+      catch (error) {
+        await replacement.close();
+        throw error;
+      }
+      controller = replacement;
+      const after = controller.snapshot();
+      ledger.push({ index: ledger.length, reset: true, before, after });
+      return { before, after };
+    }),
     async verifyRuntimeControl(file,sourceRoot){
       const controlStart=ledger.length,first=await this.execute(file,sourceRoot);await this.pause();const paused=controller.snapshot();let pausedDenied;
       try{await this.execute(file,sourceRoot);}catch(error){if(error.code!=='RCL_AUTHORITY_DENIED')throw error;pausedDenied={code:error.code,...error.scientificFailure};}

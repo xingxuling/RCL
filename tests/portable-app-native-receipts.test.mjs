@@ -13,11 +13,11 @@ import { createPortableScientificTarget } from '../src/portable-scientific-targe
 const linux = process.platform === 'linux' && process.arch === 'x64';
 const enabled = linux || process.platform === 'win32';
 const targets = [
-  ['AI', createPortableAiTarget, 'RCL_AI_NATIVE_UTF8_INVALID'],
-  ['scientific', createPortableScientificTarget, 'RCL_SCIENCE_NATIVE_UTF8_INVALID'],
+  ['AI', createPortableAiTarget, 'RCL_AI_NATIVE_UTF8_INVALID', 'RCL_AI_BACKPRESSURE'],
+  ['scientific', createPortableScientificTarget, 'RCL_SCIENCE_NATIVE_UTF8_INVALID', 'RCL_SCIENCE_BACKPRESSURE'],
 ];
 
-for (const [name, createTarget, encodingError] of targets) {
+for (const [name, createTarget, encodingError, backpressure] of targets) {
   test(`${name} validates the bytes of the native VM receipt before publication`, { skip: !enabled }, async t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-app-receipt-'));
     const source = 'reality Receipt { facet value : Number = 49 facet label : Text = "�" }';
@@ -118,6 +118,46 @@ for (const [name, createTarget, encodingError] of targets) {
       t.mock.restoreAll();
       syncBuiltinESMExports();
       await target.dispose();
+    }
+  });
+
+  test(`${name} serializes reset and preserves the active controller after a failed replacement`, { skip: !enabled }, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-app-receipt-'));
+    const source = 'reality Reset { facet value : Number = 49 }';
+    const root = compileReality(source).programRoot;
+    const artifact = path.join(directory, 'program.rbc');
+    let target;
+    try {
+      fs.writeFileSync(artifact, compileRealityToBytecode(source));
+      target = await createTarget({ host: linux ? 'linux' : 'windows' });
+      const reset = target.reset();
+      await assert.rejects(() => target.execute(artifact, root), { code: backpressure });
+      await assert.rejects(() => target.reset(), { code: backpressure });
+      const completed = await reset;
+      assert.notEqual(completed.before.native.processId, completed.after.native.processId);
+      const running = target.snapshotController();
+      const ledger = target.controllerLedger();
+
+      const spawn = childProcess.spawn;
+      const failedStart = t.mock.method(childProcess, 'spawn', function (command, args, options) {
+        if (/^rclvmd(?:\.exe)?$/iu.test(path.basename(command))) command = path.join(directory, 'missing-controller');
+        return spawn.call(this, command, args, options);
+      });
+      syncBuiltinESMExports();
+      try { await assert.rejects(() => target.reset(), /ENOENT/u); }
+      finally {
+        failedStart.mock.restore();
+        syncBuiltinESMExports();
+      }
+
+      assert.deepEqual(target.snapshotController(), running);
+      assert.deepEqual(target.controllerLedger(), ledger);
+      assert.equal((await target.execute(artifact, root)).result.state.value, 49);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      try { await target?.dispose(); }
+      finally { fs.rmSync(directory, { recursive: true, force: true }); }
     }
   });
 }
