@@ -17,6 +17,12 @@ function startRoutedBridge({ root, navigation, eventMappings }, token) {
   const kind = (node) => prop(node, 'input_kind') ?? 'text';
   const textControls = new Set(['text', 'email', 'password', 'textarea']);
   const checkControls = new Set(['checkbox', 'switch']);
+  function viewElement(node) {
+    const element = elements.get(node.id);
+    return node.role === 'input' && checkControls.has(kind(node))
+      ? element.closest('label.rcl-control-label') ?? element
+      : element;
+  }
   const observer = window.rclNativeBridge = { ready: false, error: null, pending: false };
   let snapshot, activeModal = null, queue = Promise.resolve(), queued = 0;
 
@@ -31,7 +37,7 @@ function startRoutedBridge({ root, navigation, eventMappings }, token) {
       const properties = rendered[id] ?? {};
       const input = node.role === 'input';
       const inputKind = kind(node);
-      element.hidden = !visible(node);
+      viewElement(node).hidden = !visible(node);
       if (input || node.role === 'action') {
         const disabled = properties.disabled ?? prop(node, 'disabled') ?? false;
         const readOnly = properties.read_only ?? prop(node, 'read_only') ?? false;
@@ -50,7 +56,7 @@ function startRoutedBridge({ root, navigation, eventMappings }, token) {
     }
     const modal = visible(root) && root.children.find((child) => prop(child, 'modal') === true && visible(child));
     for (const child of root.children) {
-      const element = elements.get(child.id);
+      const element = viewElement(child);
       element.inert = Boolean(modal && modal !== child);
       if (element.inert) element.setAttribute('aria-hidden', 'true');
       else element.removeAttribute('aria-hidden');
@@ -59,7 +65,8 @@ function startRoutedBridge({ root, navigation, eventMappings }, token) {
     activeModal = modal || null;
     if (activeModal && activeModal !== priorModal) {
       const dialog = elements.get(activeModal.id);
-      const focusable = dialog.querySelector('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)');
+      const candidates = dialog.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)');
+      const focusable = [...candidates].find((element) => !element.closest('[hidden]'));
       (focusable ?? dialog).focus();
     }
     document.documentElement.dataset.rclState = JSON.stringify(state);
@@ -158,7 +165,8 @@ request('/api/state').then(s=>{render(s);window.rclNativeBridge.ready=true;}).ca
     ? '(' + startRoutedBridge.toString() + ')(JSON.parse('
       + JSON.stringify(JSON.stringify(client)).replaceAll('<', '\\u003c') + '), ' + JSON.stringify(token) + ');'
     : script.replaceAll('</script','<\\/script');
-  return html.replace(scripts[0][0], () => '<script>' + bridgeScript + '</script>');
+  const layout = client ? html.replace('</style>', '\n.rcl-control-label[hidden]{display:none}</style>') : html;
+  return layout.replace(scripts[0][0], () => '<script>' + bridgeScript + '</script>');
 }
 export async function createNativeUiWebBridge(source,options={}){
   const runtime=await createNativeUiEventRuntime(source,options),token=randomUUID(),requests=[];
