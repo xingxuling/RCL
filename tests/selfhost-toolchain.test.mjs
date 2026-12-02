@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { compileRealityToBytecode, decodeBytecode } from '../src/bytecode.mjs';
 import {
   DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,
+  bootstrapSelfHostedCompiler,
   compileSourceFileSelfHosted,
   compileSourceSelfHosted,
   readSelfHostedCompilerSource,
@@ -20,6 +21,25 @@ test('checked-in self-hosted compiler artifact is its current JS bootstrap fixed
   const source = readSelfHostedCompilerSource();
   const reference = Buffer.from(compileRealityToBytecode(source));
   assert.deepEqual(fs.readFileSync(DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH), reference);
+});
+
+test('self-host bootstrap protects original file inputs before starting a run', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-bootstrap-output-alias-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const corePath = path.join(dir, 'core.rcl');
+  const mainPath = path.join(dir, 'main.rcl');
+  const alias = path.join(dir, 'main-alias.rbc');
+  fs.copyFileSync(path.join(ROOT, 'selfhost/compiler-core.rcl'), corePath);
+  fs.copyFileSync(path.join(ROOT, 'selfhost/compiler-main.rcl'), mainPath);
+  fs.linkSync(mainPath, alias);
+  const core = fs.readFileSync(corePath);
+  const main = fs.readFileSync(mainPath);
+  for (const outputPath of [corePath, alias]) {
+    assert.throws(() => bootstrapSelfHostedCompiler({ corePath, mainPath, outputPath }), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+  }
+  assert.deepEqual(fs.readFileSync(corePath), core);
+  assert.deepEqual(fs.readFileSync(mainPath), main);
+  assert.deepEqual(fs.readFileSync(alias), main);
 });
 
 test('production self-hosted compiler compiles core and transactional rule programs', { timeout: 120_000 }, () => {

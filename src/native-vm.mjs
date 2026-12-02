@@ -185,7 +185,7 @@ function validateNativeCompilerArtifact(bytecode) {
   if (unsupported) throw new Error(`Unknown RBC opcode ${unsupported.op} at instruction ${unsupported.index}`);
 }
 
-function ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths) {
+export function ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths) {
   const inputPath = findOutputInputAlias(outputPath, inputPaths);
   if (inputPath !== undefined) {
     throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION', message: `Compiler output '${outputPath}' would replace input '${inputPath}'` }, { outputPath, inputPath });
