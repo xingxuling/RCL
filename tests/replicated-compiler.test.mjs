@@ -40,6 +40,16 @@ test('two actual HTTP/native peers self-compile, agree on execution and fail clo
       assert.equal(fs.statSync(vmOutput).ino, fs.statSync(vm).ino);
     }
     const artifact=file+'.rbc',compiled=await target.compile(seed,file,artifact);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));const run=await target.execute(artifact,compileReality(text).programRoot);assert.equal(run.result.state.value,11);assert.deepEqual(run.replicaTrace.peers[0].result,run.replicaTrace.peers[1].result);
+    const originalPid = compiled.replicaTrace.peers[0].nativeCompilerTrace.nativePid;
+    compiled.replicaTrace.peers[0].binding.compiler.pid = -1;
+    assert.equal(target.binding.peers[0].compiler.pid, originalPid);
+    compiled.replicaTrace.peers[0].binding.compiler.pid = originalPid;
+    target.binding.peers[0].compiler.pid = -2;
+    try {
+      const checked = await target.compile(seed, file);
+      assert.equal(checked.replicaTrace.peers[0].binding.compiler.pid, originalPid);
+      assert.equal(checked.replicaTrace.peers[0].nativeCompilerTrace.nativePid, originalPid);
+    } finally { target.binding.peers[0].compiler.pid = originalPid; }
     const unavailableOutput = path.join(directory, 'uncreated', 'output.rbc');
     await assert.rejects(target.compile(seed, file, unavailableOutput), error => {
       assert.equal(error.code, 'ENOENT');
@@ -64,8 +74,13 @@ test('two actual HTTP/native peers self-compile, agree on execution and fail clo
       assert.equal(recovery.replacement.compiler.platform,'linux');
       assert.equal(recovery.replacement.vm.sourceRoot,target.binding.peers[0].vm.sourceRoot);
     }
-    const recovered=await target.compile(seed,source);assert.deepEqual(recovered.bytecode,first.bytecode);
-    assert.equal(recovered.replicaTrace.peers[1].nativeCompilerTrace.nativePid,recovery.replacement.compiler.pid);
+    const replacementPid = recovery.replacement.compiler.pid;
+    recovery.replacement.compiler.pid = -3;
+    try {
+      const recovered=await target.compile(seed,source);assert.deepEqual(recovered.bytecode,first.bytecode);
+      assert.equal(recovered.replicaTrace.peers[1].binding.compiler.pid, replacementPid);
+      assert.equal(recovered.replicaTrace.peers[1].nativeCompilerTrace.nativePid, replacementPid);
+    } finally { recovery.replacement.compiler.pid = replacementPid; }
     const ended=await target.dispose();for(const exit of [...ended,recovery.exit]){assert.equal(exit.code,0);assert.equal(exit.compilerExit.code,0);assert.throws(()=>process.kill(exit.pid,0),e=>e.code==='ESRCH');assert.throws(()=>process.kill(exit.compilerExit.pid,0),e=>e.code==='ESRCH');}
     fs.mkdirSync('output/replica-selfhost-probe',{recursive:true});fs.writeFileSync('output/replica-selfhost-probe/report.json',JSON.stringify({status:'PASS_REPLICA_FULL_COMPILER_DIAGNOSTIC_NOT_K400',binding:target.binding,runtime:{environment:'distributed-runtime',compiler:target.binding.peers[0].compiler.binary,vm:target.binding.peers[0].vm},generation:{outputHash:sha(first.bytecode),replicaTrace:first.replicaTrace},recovery,ended},null,2)+'\n');
   }finally{

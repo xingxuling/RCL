@@ -19,9 +19,10 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
     for(let i=0;i<2;i++)peers.push(await createResidentCompilerHttpTarget({host}));
     if(peers[0].binding.serverPid===peers[1].binding.serverPid||peers[0].binding.compiler.pid===peers[1].binding.compiler.pid)throw new Error('RCLC_REPLICA_DISTINCT_PEERS_REQUIRED');
   }catch(error){await Promise.allSettled(peers.map(peer=>peer.dispose()));cleanup();throw error;}
-  const filesFor = ({ binding: { vm, compiler } }) => httpCompilerRuntimeFiles(vm, compiler.binary, compiler.sourceBindings);
-  const runtimeFiles = new Set(peers.flatMap(filesFor));
-  const binding={owner:'RCL_COMPLETE_COMPILER_REPLICA',environment:'distributed-runtime',session,peers:peers.map(p=>p.binding),quorum:2,
+  const filesFor = ({ vm, compiler }) => httpCompilerRuntimeFiles(vm, compiler.binary, compiler.sourceBindings);
+  const peerBindings = peers.map(peer => structuredClone(peer.binding));
+  const runtimeFiles = new Set(peerBindings.flatMap(filesFor));
+  const binding={owner:'RCL_COMPLETE_COMPILER_REPLICA',environment:'distributed-runtime',session,peers:structuredClone(peerBindings),quorum:2,
     referenceCompilationUsed:false,referenceExecutionUsed:false,multiHostClaimed:false,independentImplementationClaimed:false,securitySandboxClaimed:false};
   async function flow(operation){if(closed)throw new Error('RCLC_REPLICA_CLOSED');if(busy)throw new Error('RCLC_REPLICA_BACKPRESSURE');busy=true;active=(async()=>{try{return await operation();}finally{busy=false;}})();return active;}
   async function broadcast(kind,compilerFile,sourceFile,artifactFile,sourceRoot,outputFile){
@@ -36,7 +37,7 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
     const outcomes=await withCompilerRequestFiles(directory,files,(ownedInput,ownedSource)=>
       Promise.allSettled(peers.map(p=>kind==='compile'?p.compile(ownedInput,ownedSource):p.execute(ownedInput,sourceRoot))));
     const trace={id,session,kind,inputHash,sourceHash,sourceRoot:sourceRoot??null,quorum:2,peers:outcomes.map((o,index)=>{
-      const value=o.status==='fulfilled'?o.value:o.reason;return{index,binding:peers[index].binding,status:o.status==='fulfilled'?'OK':'ERROR',httpTrace:value.httpTrace??null,
+      const value=o.status==='fulfilled'?o.value:o.reason;return{index,binding:structuredClone(peerBindings[index]),status:o.status==='fulfilled'?'OK':'ERROR',httpTrace:value.httpTrace??null,
         nativeCompilerTrace:kind==='compile'?(value.nativeCompilerTrace??value.httpTrace?.reply.nativeCompilerTrace??null):null,
         nativeExecutionTrace:kind==='execute'?(value.nativeExecutionTrace??value.httpTrace?.reply.nativeExecutionTrace??null):null,
         artifactHash:o.status==='fulfilled'&&kind==='compile'?sha(value.bytecode):null,result:o.status==='fulfilled'&&kind==='execute'?value.result:null,
@@ -64,17 +65,19 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
     compile:(compilerFile,sourceFile,outputFile)=>flow(()=>broadcast('compile',compilerFile,sourceFile,null,null,outputFile)),
     execute:(artifactFile,sourceRoot)=>flow(()=>broadcast('execute',null,null,artifactFile,sourceRoot)),
     verifyPeerRecovery:(compilerFile,sourceFile)=>flow(async()=>{
-      const lost=peers[1].binding,exit=await peers[1].dispose(),unpublished=path.join(directory,'unpublished-'+randomUUID()+'.rbc');let failure;
+      const lost=peerBindings[1],exit=await peers[1].dispose(),unpublished=path.join(directory,'unpublished-'+randomUUID()+'.rbc');let failure;
       try{await broadcast('compile',compilerFile,sourceFile,null,null,unpublished);}catch(error){if(error.message==='RCLC_REPLICA_INCOMPLETE_QUORUM')failure={message:error.message,replicaTrace:error.replicaTrace};else throw error;}
       if(!failure||fs.existsSync(unpublished))throw new Error('RCLC_REPLICA_PARTIAL_RESULT_PUBLISHED');
       const replacement=await createResidentCompilerHttpTarget({host});
-      if(replacement.binding.compiler.token===lost.compiler.token||replacement.binding.serverPid===peers[0].binding.serverPid||replacement.binding.compiler.pid===peers[0].binding.compiler.pid){
+      const replacementBinding = structuredClone(replacement.binding);
+      if(replacementBinding.compiler.token===lost.compiler.token||replacementBinding.serverPid===peerBindings[0].serverPid||replacementBinding.compiler.pid===peerBindings[0].compiler.pid){
         await replacement.dispose();
         throw new Error('RCLC_REPLICA_RECOVERY_IDENTITY');
       }
-      for (const file of filesFor(replacement)) runtimeFiles.add(file);
+      for (const file of filesFor(replacementBinding)) runtimeFiles.add(file);
       peers[1]=replacement;
-      return{lost,exit,partialFailure:failure,artifactPublished:false,replacement:replacement.binding};
+      peerBindings[1] = replacementBinding;
+      return{lost:structuredClone(lost),exit,partialFailure:failure,artifactPublished:false,replacement:structuredClone(replacementBinding)};
     }),
     dispose(){if(disposed)return disposed;closed=true;disposed=(async()=>{
       await active?.catch(()=>{});
