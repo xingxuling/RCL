@@ -4,14 +4,25 @@ import path from 'node:path';
 import http from 'node:http';
 import {execFile} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
+import {createLinuxResidentCompiler} from './linux-resident-compiler.mjs';
+import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {createResidentSequenceCompiler} from './resident-sequence-compiler.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
-const [directory,token]=process.argv.slice(2),owned=path.resolve(directory??'');
+const [directory,token,host='windows']=process.argv.slice(2),owned=path.resolve(directory??'');
 if(path.dirname(owned)!==path.resolve(os.tmpdir())||!path.basename(owned).startsWith('rcl-resident-http-')||!/^[0-9a-f]{64}$/u.test(token??''))throw new Error('RCLC_HTTP_OWNED_SCOPE');
-const compiler=await createResidentSequenceCompiler(),vm=path.join(ROOT,'native/rclvm.exe');let busy=false,sequence=0;
+const vmPath=host==='linux'?'native/linux/rclvm':'native/rclvm.exe',vm=path.join(ROOT,vmPath);
+const vmBytes=fs.readFileSync(vm),vmBinding={path:vmPath,sha256:sha(vmBytes),bytes:vmBytes.length};
+if(host==='linux'){
+  const proof=nativeLinuxArtifactBinding(ROOT,'binary');
+  if(proof.binarySha256!==vmBinding.sha256)throw new Error('RCLC_HTTP_VM_BINARY_BINDING');
+  vmBinding.sourceRoot=proof.sourceRoot;
+}
+const compiler=await (host==='linux'?createLinuxResidentCompiler():createResidentSequenceCompiler());
+const utf8=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+let busy=false,sequence=0;
 const binding={owner:'RCL_RESIDENT_COMPILER_HTTP',serverPid:process.pid,compiler:compiler.binding,
-  vm:{path:'native/rclvm.exe',sha256:sha(fs.readFileSync(vm)),bytes:fs.statSync(vm).size},
+  vm:vmBinding,
   transport:'AUTHENTICATED_HTTP_LOOPBACK',referenceCompilationUsed:false,referenceExecutionUsed:false,hostedDeploymentClaimed:false,securitySandboxClaimed:false};
 function send(response,status,body){response.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});response.end(JSON.stringify({serverPid:process.pid,...body}));}
 function decode(body,name,hash){if(typeof body[name]!=='string'||!/^[0-9a-f]{64}$/u.test(body[hash]??''))throw new Error('RCLC_HTTP_INPUT_FORMAT');const bytes=Buffer.from(body[name],'base64');if(sha(bytes)!==body[hash])throw new Error('RCLC_HTTP_INPUT_BINDING');return bytes;}
@@ -23,7 +34,7 @@ const server=http.createServer(async(request,response)=>{
   busy=true;
   try{
     const chunks=[];let size=0;for await(const chunk of request){size+=chunk.length;if(size>8*1024*1024)throw new Error('RCLC_HTTP_INPUT_LIMIT');chunks.push(chunk);}
-    const bytes=Buffer.concat(chunks),body=JSON.parse(bytes.toString('utf8')||'{}');
+    const bytes=Buffer.concat(chunks),body=JSON.parse(utf8.decode(bytes)||'{}');
     if(!/^[0-9a-f-]{36}$/u.test(body.requestId??''))throw new Error('RCLC_HTTP_REQUEST_ID');
     const requestId=body.requestId,requestHash=sha(bytes),requestSequence=++sequence;
     if(request.url==='/shutdown'){
@@ -31,8 +42,10 @@ const server=http.createServer(async(request,response)=>{
     }
     if(request.url==='/compile'){
       const seed=decode(body,'compilerBase64','compilerHash');
-      if(typeof body.source!=='string'||sha(body.source)!==body.sourceHash)throw new Error('RCLC_HTTP_SOURCE_BINDING');
-      const input=path.join(owned,body.compilerHash+'.rbc'),source=path.join(owned,body.sourceHash+'.rcl');fs.writeFileSync(input,seed);fs.writeFileSync(source,body.source);
+      if(typeof body.source!=='string')throw new Error('RCLC_HTTP_SOURCE_BINDING');
+      const sourceBytes=Buffer.from(body.source,'utf8');
+      if(sourceBytes.toString('utf8')!==body.source||sha(sourceBytes)!==body.sourceHash)throw new Error('RCLC_HTTP_SOURCE_BINDING');
+      const input=path.join(owned,body.compilerHash+'.rbc'),source=path.join(owned,body.sourceHash+'.rcl');fs.writeFileSync(input,seed);fs.writeFileSync(source,sourceBytes);
       const result=await compiler.compile(input,source);send(response,200,{ok:true,requestId,requestHash,requestSequence,
         sourceHash:body.sourceHash,compilerHash:body.compilerHash,artifactHash:sha(result.bytecode),bytecodeBase64:result.bytecode.toString('base64'),nativeCompilerTrace:result.compilerTrace});return;
     }

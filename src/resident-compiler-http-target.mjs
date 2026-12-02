@@ -5,20 +5,23 @@ import readline from 'node:readline';
 import {spawn} from 'node:child_process';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
+import {publishBytecode} from './native-bytecode-output.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 
 /** Dynamic compiler generations through a separate authenticated HTTP worker. */
-export async function createResidentCompilerHttpTarget(){
-  if(process.platform!=='win32')throw new Error('RCLC_HTTP_WINDOWS_REQUIRED');
+export async function createResidentCompilerHttpTarget({host='windows'}={}){
+  if(host!=='windows'&&host!=='linux')throw new Error('RCLC_HTTP_HOST_UNSUPPORTED');
+  if(host==='windows'&&process.platform!=='win32')throw new Error('RCLC_HTTP_WINDOWS_REQUIRED');
+  if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw new Error('RCLC_HTTP_LINUX_X64_REQUIRED');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-resident-http-')),token=randomBytes(32).toString('hex');
-  const worker=path.join(ROOT,'src/resident-compiler-http-worker.mjs'),child=spawn(process.execPath,[worker,directory,token],{stdio:['ignore','pipe','pipe'],windowsHide:true});
-  const lines=readline.createInterface({input:child.stdout});let stderr='',closed=false,busy=false;
+  const worker=path.join(ROOT,'src/resident-compiler-http-worker.mjs'),child=spawn(process.execPath,[worker,directory,token,host],{stdio:['ignore','pipe','pipe'],windowsHide:true});
+  const lines=readline.createInterface({input:child.stdout});let stderr='',closed=false,active,disposed;
   child.stderr.on('data',b=>{stderr=(stderr+b.toString()).slice(-16384);});
   const exit=new Promise(resolve=>child.once('close',(code,signal)=>{closed=true;resolve({pid:child.pid,code,signal});}));
   function cleanup(){if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-resident-http-'))throw new Error('RCLC_HTTP_CLEANUP_SCOPE');fs.rmSync(directory,{recursive:true,force:true});}
   let ready;
-  try{ready=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('RCLC_HTTP_READY_TIMEOUT')),15000);lines.once('line',line=>{clearTimeout(timer);try{resolve(JSON.parse(line));}catch(e){reject(e);}});child.once('error',e=>{clearTimeout(timer);reject(e);});exit.then(e=>{clearTimeout(timer);reject(new Error('RCLC_HTTP_STARTUP_EXIT:'+e.code+':'+stderr));});});
-    if(ready.status!=='ready'||ready.pid!==child.pid||ready.binding.serverPid!==child.pid||!Number.isInteger(ready.port))throw new Error('RCLC_HTTP_READY_BINDING');
+  try{ready=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('RCLC_HTTP_READY_TIMEOUT')),host==='linux'?135000:15000);lines.once('line',line=>{clearTimeout(timer);try{resolve(JSON.parse(line));}catch(e){reject(e);}});child.once('error',e=>{clearTimeout(timer);reject(e);});exit.then(e=>{clearTimeout(timer);reject(new Error('RCLC_HTTP_STARTUP_EXIT:'+e.code+':'+stderr));});});
+    if(ready.status!=='ready'||ready.pid!==child.pid||ready.binding?.serverPid!==child.pid||!Number.isInteger(ready.port)||ready.port<1||ready.port>65535)throw new Error('RCLC_HTTP_READY_BINDING');
   }catch(error){child.kill();await exit;lines.close();cleanup();throw error;}
   const endpoint='http://127.0.0.1:'+ready.port;
   const binding={...ready.binding,worker:{path:'src/resident-compiler-http-worker.mjs',sha256:sha(fs.readFileSync(worker))},endpoint,
@@ -34,14 +37,21 @@ export async function createResidentCompilerHttpTarget(){
     if(data!==undefined&&(reply.requestHash!==sha(data)||reply.requestId!==JSON.parse(data).requestId))throw new Error('RCLC_HTTP_REPLY_BINDING');
     return{reply,trace};
   }
-  async function exclusive(fn){if(busy)throw new Error('RCLC_HTTP_BACKPRESSURE');busy=true;try{return await fn();}finally{busy=false;}}
+  async function exclusive(fn){
+    if(closed||disposed)throw new Error('RCLC_HTTP_CLOSED');
+    if(active)throw new Error('RCLC_HTTP_BACKPRESSURE');
+    active=fn();
+    try{return await active;}finally{active=undefined;}
+  }
   return{environment:'server',binding,
     compile(compilerFile,sourceFile,outputFile){return exclusive(async()=>{
-      const started=performance.now(),seed=fs.readFileSync(compilerFile),source=fs.readFileSync(sourceFile,'utf8');
-      const {reply,trace}=await request('/compile',{compilerHash:sha(seed),compilerBase64:seed.toString('base64'),sourceHash:sha(source),source});
+      const started=performance.now(),seed=fs.readFileSync(compilerFile),sourceBytes=fs.readFileSync(sourceFile);
+      const source=sourceBytes.toString('utf8'),sourceHash=sha(sourceBytes),compilerHash=sha(seed);
+      if(!Buffer.from(source,'utf8').equals(sourceBytes))throw new Error('RCLC_HTTP_SOURCE_UTF8');
+      const {reply,trace}=await request('/compile',{compilerHash,compilerBase64:seed.toString('base64'),sourceHash,source});
       const bytecode=Buffer.from(reply.bytecodeBase64,'base64'),native=reply.nativeCompilerTrace;
-      if(reply.compilerHash!==sha(seed)||reply.sourceHash!==sha(source)||reply.artifactHash!==sha(bytecode)||native.nativePid!==binding.compiler.pid||native.compilerHash!==sha(seed)||native.sourceHash!==sha(source)||native.artifactHash!==sha(bytecode))throw new Error('RCLC_HTTP_COMPILE_BINDING');
-      if(outputFile)fs.writeFileSync(outputFile,bytecode);return{bytecode,ms:performance.now()-started,nativeCompilerTrace:native,httpTrace:trace};
+      if(reply.compilerHash!==compilerHash||reply.sourceHash!==sourceHash||reply.artifactHash!==sha(bytecode)||native.nativePid!==binding.compiler.pid||native.compilerHash!==compilerHash||native.sourceHash!==sourceHash||native.artifactHash!==reply.artifactHash)throw new Error('RCLC_HTTP_COMPILE_BINDING');
+      if(outputFile)publishBytecode(outputFile,bytecode);return{bytecode,ms:performance.now()-started,nativeCompilerTrace:native,httpTrace:trace};
     });},
     execute(file,sourceRoot){return exclusive(async()=>{
       const started=performance.now(),bytecode=fs.readFileSync(file),{reply,trace}=await request('/execute',{artifactHash:sha(bytecode),bytecodeBase64:bytecode.toString('base64'),sourceRoot});
@@ -50,10 +60,17 @@ export async function createResidentCompilerHttpTarget(){
     });},
     inspectHealth:()=>request('/health'),
     async verifyUnauthorizedRejection(){try{await request('/health',undefined,'0'.repeat(64));}catch(error){if(error.code==='RCLC_HTTP_AUTHORITY_DENIED')return error.httpTrace;throw error;}throw new Error('RCLC_HTTP_AUTHORITY_NOT_REJECTED');},
-    async dispose(){
-      let shutdown,result;
-      try{if(!closed)shutdown=(await request('/shutdown',{})).reply;const timer=setTimeout(()=>child.kill(),3000);try{result=await exit;}finally{clearTimeout(timer);}}
-      finally{if(!closed){child.kill();await exit;}lines.close();cleanup();}
-      if(result.code!==0||result.signal!==null)throw new Error('RCLC_HTTP_UNCLEAN_EXIT');return{...result,compilerExit:shutdown?.compilerExit};
+    dispose(){
+      disposed??=(async()=>{
+        await active?.catch(()=>{});
+        let shutdown,result;
+        try{if(!closed)shutdown=(await request('/shutdown',{})).reply;const timer=setTimeout(()=>child.kill(),3000);try{result=await exit;}finally{clearTimeout(timer);}}
+        finally{if(!closed){child.kill();await exit;}lines.close();cleanup();}
+        if(result.code!==0||result.signal!==null)throw new Error('RCLC_HTTP_UNCLEAN_EXIT');
+        const compilerExit=shutdown?.compilerExit;
+        if(compilerExit?.pid!==binding.compiler.pid||compilerExit.code!==0||compilerExit.signal!==null)throw new Error('RCLC_HTTP_COMPILER_EXIT_BINDING');
+        return{...result,compilerExit};
+      })();
+      return disposed;
     }};
 }
