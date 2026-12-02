@@ -27,12 +27,23 @@ test('portable WASI API compiles with the RCL compiler and rejects another progr
 });
 
 test('portable Linux compiler replaces an artifact only after successful compilation', { skip: process.platform !== 'linux' || process.arch !== 'x64' }, () => {
-  const target = createPortableNativeTarget('linux');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-portable-linux-output-'));
+  const seed = path.join(directory, 'compiler.rbc');
+  fs.copyFileSync(new URL('../selfhost/compiler.rbc', import.meta.url), seed);
+  const target = createPortableNativeTarget('linux', { compilerArtifact: seed });
   try {
     const file = path.join(directory, 'source.rcl'), artifact = path.join(directory, 'output.rbc');
     const source = 'reality PreservedOutput { facet value : Number = 17 }';
     fs.writeFileSync(file, source);
+    const seedAlias = path.join(directory, 'compiler-alias.rbc');
+    fs.linkSync(seed, seedAlias);
+    const originalSeed = fs.readFileSync(seed);
+    for (const output of [file, seedAlias]) {
+      assert.throws(() => target.compile(file, output), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), source);
+    assert.deepEqual(fs.readFileSync(seed), originalSeed);
+    assert.deepEqual(fs.readFileSync(seedAlias), originalSeed);
     const original = target.compile(file, artifact).bytecode;
     fs.chmodSync(artifact, 0o400);
     fs.writeFileSync(file, 'realty Invalid {}');

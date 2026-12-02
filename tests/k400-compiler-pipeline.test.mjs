@@ -27,6 +27,9 @@ test('callable compiler pipeline observes separate native compilation and execut
       assert.match(target.binding.nativeSourceRoot,/^[0-9a-f]{64}$/u);
     }
     fs.writeFileSync(file,source);
+    assert.throws(() => target.compile(file, file), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    assert.equal(fs.readFileSync(file, 'utf8'), source);
+    assert.deepEqual(target.pipelineLedger(), []);
     const c=target.compile(file,out);
     assert.deepEqual(c.bytecode,compileRealityToBytecode(source));
     assert.equal(c.compilerCompileTrace.sourceHash,sha(fs.readFileSync(file)));

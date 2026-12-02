@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { publishBytecode } from './native-bytecode-output.mjs';
 import { nativeLinuxArtifactBinding } from './native-linux-build-contract.mjs';
+import { ensureNativeCompilerOutputIsSeparate } from './native-vm.mjs';
 import { compileSourceFileSelfHosted } from './selfhost-compiler.mjs';
 import { verifyNativeSemanticStateRoot } from './semantic-state-root.mjs';
 
@@ -116,11 +117,15 @@ export function createPortableNativeTarget(environment, options = {}) {
         binary: binaryBinding, compilerBinary: compilerBindingRecord, compilerArtifact: compilerBinding,
         ...(nativeSourceRoot ? { nativeSourceRoot } : {}) },
       compile(source, output) {
-        if (useWsl) return compileInto(source, output);
+        const sourcePath = path.resolve(source);
         const destination = path.resolve(output);
+        const inputs = [sourcePath, binary, nativeCompiler, compilerArtifact];
+        ensureNativeCompilerOutputIsSeparate(destination, inputs);
+        if (useWsl) return compileInto(sourcePath, destination);
         const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-portable-native-compile-'));
         try {
-          const compilation = compileInto(source, path.join(directory, 'output.rbc'));
+          const compilation = compileInto(sourcePath, path.join(directory, 'output.rbc'));
+          ensureNativeCompilerOutputIsSeparate(destination, inputs);
           publishBytecode(destination, compilation.bytecode);
           return compilation;
         } finally { fs.rmSync(directory, { recursive: true, force: true }); }

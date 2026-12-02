@@ -5,6 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {publishBytecode} from './native-bytecode-output.mjs';
+import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
@@ -45,6 +46,8 @@ export function createPortableCompilerTarget({host='windows'}={}){
   }
   return{environment:'compiler-runtime',binding,
     compile(source,output){return withWorkspace(directory=>{
+      const inputs = [source, ...[artifact, compiler.path, vm.path].map(file => path.join(ROOT, file))];
+      ensureNativeCompilerOutputIsSeparate(output, inputs);
       const bytes=fs.readFileSync(source),text=bytes.toString('utf8');
       if(!Buffer.from(text,'utf8').equals(bytes))throw new Error('RCL_COMPILER_PIPELINE_SOURCE_UTF8');
       const stagedSeed=path.join(directory,'compiler.rbc'),stagedSource=path.join(directory,'source.rcl'),stagedOutput=path.join(directory,'output.rbc');
@@ -55,6 +58,7 @@ export function createPortableCompilerTarget({host='windows'}={}){
          !Number.isSafeInteger(metrics.executedInstructions)||!Number.isSafeInteger(metrics.instructionBudget)||
          metrics.executedInstructions<=0||metrics.executedInstructions>metrics.instructionBudget)throw new Error('RCL_COMPILER_PIPELINE_METRICS');
       record.metrics=metrics;record.artifactHash=sha(bytecode);record.byteLength=bytecode.length;
+      ensureNativeCompilerOutputIsSeparate(output, inputs);
       publishBytecode(output,bytecode);
       return{bytecode,ms:record.process.ended-record.process.started,compilerCompileTrace:structuredClone(record)};
     });},
