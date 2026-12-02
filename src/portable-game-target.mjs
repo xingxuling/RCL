@@ -6,6 +6,7 @@ import {performance} from 'node:perf_hooks';
 import {compileReality} from './compiler.mjs';
 import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
+import {recordNativeControllerInvocation} from './native-controller-ledger.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
 import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 import {renderRcl2DGameFrame,normalizeRcl2DGameSpec} from './game-2d-compiler.mjs';
@@ -50,11 +51,7 @@ export async function createPortableGameTarget({host='windows'}={}){
   const initial=controller.snapshot(),ledger=[];
   let busy=false,closed=false;
   if(!initial.native.sourceBound||(host==='linux'&&!initial.native.stateRootsIndependentlyVerified)){await controller.close();native.dispose();throw failure('RCL_GAME_CONTROLLER_UNBOUND');}
-  async function invoke(command){
-    const index=ledger.length,before=controller.snapshot();
-    try{const result=await controller.invoke(command);ledger.push({index,command,before,result,after:controller.snapshot()});return result;}
-    catch(caught){ledger.push({index,command,before,error:{code:caught.code,message:caught.message},after:controller.snapshot()});throw caught;}
-  }
+  const invoke = command => recordNativeControllerInvocation(controller, ledger, command);
   function ready(){if(closed)throw failure('RCL_GAME_CLOSED');if(busy)throw failure('RCL_GAME_BACKPRESSURE');}
   async function runControl(action) {
     ready();
@@ -131,7 +128,7 @@ export async function createPortableGameTarget({host='windows'}={}){
       }
       controller = replacement;
       const after = controller.snapshot();
-      ledger.push({ index: ledger.length, reset: true, before, after });
+      ledger.push(structuredClone({ index: ledger.length, reset: true, before, after }));
       return { before, after };
     }),
     async dispose(){closed=true;while(busy)await new Promise(resolve=>setTimeout(resolve,1));await controller.close();native.dispose();},

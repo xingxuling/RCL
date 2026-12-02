@@ -9,6 +9,7 @@ import {compileReality} from './compiler.mjs';
 import {compileRealityToBytecode} from './bytecode.mjs';
 import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
+import {recordNativeControllerInvocation} from './native-controller-ledger.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
 import {runBoundNativeProcess} from './native-vm-process.mjs';
 import {withCompilerRequestFilesSync} from './compiler-request-files.mjs';
@@ -109,8 +110,7 @@ export async function createPortableScientificTarget(options={}){
   }catch(error){try{await controller?.close();}finally{await observer.close();native.dispose();}throw error;}
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-scientific-')),initial=controller.snapshot(),ledger=[];
   let busy=false,closed=false,disposePromise;const observerRecords=[];
-  async function invoke(command){const index=ledger.length,before=controller.snapshot();try{const result=await controller.invoke(command);ledger.push({index,command,before,result,after:controller.snapshot()});return result;}
-    catch(error){ledger.push({index,command,before,error:{code:error.code,message:error.message},after:controller.snapshot()});throw error;}}
+  const invoke = command => recordNativeControllerInvocation(controller, ledger, command);
   function ready(){if(closed)throw fail('RCL_SCIENCE_CLOSED');if(busy)throw fail('RCL_SCIENCE_BACKPRESSURE');}
   async function runControl(action) {
     ready();
@@ -172,7 +172,7 @@ export async function createPortableScientificTarget(options={}){
       }
       controller = replacement;
       const after = controller.snapshot();
-      ledger.push({ index: ledger.length, reset: true, before, after });
+      ledger.push(structuredClone({ index: ledger.length, reset: true, before, after }));
       return { before, after };
     }),
     async verifyRuntimeControl(file,sourceRoot){

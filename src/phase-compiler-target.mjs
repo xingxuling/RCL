@@ -6,6 +6,7 @@ import {performance} from 'node:perf_hooks';
 import {compileReality} from './compiler.mjs';
 import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
+import {recordNativeControllerInvocation} from './native-controller-ledger.mjs';
 import {createCompilerDataflowTarget} from './compiler-dataflow-target.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
@@ -31,7 +32,7 @@ export async function createPhaseCompilerTarget(environment,{host='windows'}={})
     daemonRoot:initial.native.daemonRoot,daemonSourceRoot:initial.native.sourceRoot,processId:initial.native.processId};
   const binding={owner:'RCL_COMPLETE_COMPILER_PHASE',environment,controller:controllerBinding,graph:graph.binding,
     compileRootKind:'SHA256_SOURCE_BYTES',executeRootKind:'RCL_PROGRAM_ROOT',referenceCompilationUsed:false,referenceExecutionUsed:false,physicalTimeOrWorldClaimed:false,externalToolEffectsClaimed:false,securitySandboxClaimed:false};
-  async function invoke(command){const index=ledger.length,before=controller.snapshot();try{const result=await controller.invoke(command);ledger.push({index,command,before,result,after:controller.snapshot()});return result;}catch(error){ledger.push({index,command,before,error:{code:error.code,message:error.message},after:controller.snapshot()});throw error;}}
+  const invoke = command => recordNativeControllerInvocation(controller, ledger, command);
   function runExclusive(run){
     if(closed)throw failure('RCLC_PHASE_CLOSED');
     if(busy)throw failure('RCLC_PHASE_BACKPRESSURE');

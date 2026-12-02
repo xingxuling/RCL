@@ -137,6 +137,9 @@ for (const [name, createTarget, encodingError, backpressure] of targets) {
       assert.notEqual(completed.before.native.processId, completed.after.native.processId);
       const running = target.snapshotController();
       const ledger = target.controllerLedger();
+      completed.before.stateRoot = '0'.repeat(64);
+      completed.after.stateRoot = '0'.repeat(64);
+      assert.deepEqual(target.controllerLedger(), ledger);
 
       const spawn = childProcess.spawn;
       const failedStart = t.mock.method(childProcess, 'spawn', function (command, args, options) {

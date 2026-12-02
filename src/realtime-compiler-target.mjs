@@ -8,6 +8,7 @@ import {performance} from 'node:perf_hooks';
 import {compileReality} from './compiler.mjs';
 import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
+import {recordNativeControllerInvocation} from './native-controller-ledger.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 import {decodeUtf8} from './utf8-file.mjs';
@@ -38,7 +39,7 @@ export async function createRealtimeCompilerTarget({host='windows'}={}){
   const ledger=[];let busy=false,closed=false,sequence=0,active,disposed,currentStop=null,activeCancel=null;
   const clock={kind:'node.performance.now',timeOrigin:performance.timeOrigin,processPid:process.pid,nodeVersion:process.version,binaryPath:process.execPath,sha256:sha(fs.readFileSync(process.execPath))},controllerBinding={sourcePath:SOURCE,sourceHash,programRoot:compileReality(source).programRoot,bytecodeHash:sha(compiled.bytecode),compilerEvidence:compiled.evidence,daemonRoot:initial.native.daemonRoot,daemonSourceRoot:initial.native.sourceRoot,processId:initial.native.processId};
   const binding={owner:'RCL_COMPLETE_COMPILER_SOFT_REALTIME',environment:'realtime-runtime',compiler:compiler.binding,runtimeOwner:{...native.binding,context:'realtime-runtime',clock,controller:controllerBinding,maxInFlight:1,hardRealtimeClaimed:false,osInterruptGuaranteeClaimed:false,externalEffectsClaimed:false},compileRootKind:'SHA256_SOURCE_BYTES',executeRootKind:'RCL_PROGRAM_ROOT',referenceCompilationUsed:false,referenceExecutionUsed:false,securitySandboxClaimed:false,hardRealtimeClaimed:false,osInterruptGuaranteeClaimed:false,externalEffectsClaimed:false,maxInFlight:1};
-  async function invoke(command){const index=ledger.length,before=controller.snapshot();try{const result=await controller.invoke(command);ledger.push({index,command,before,result,after:controller.snapshot()});return result;}catch(caught){ledger.push({index,command,before,error:{code:caught.code,message:caught.message},after:controller.snapshot()});throw caught;}}
+  const invoke = command => recordNativeControllerInvocation(controller, ledger, command);
   function ready(){if(closed)throw error('RCLC_REALTIME_CLOSED');if(busy)throw error('RCLC_REALTIME_BACKPRESSURE');}
   async function runExclusive(run){
     ready();busy=true;active=run();

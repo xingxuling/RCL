@@ -6,6 +6,7 @@ import {performance} from 'node:perf_hooks';
 import {compileReality} from './compiler.mjs';
 import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
+import {recordNativeControllerInvocation} from './native-controller-ledger.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
 import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=bytes=>createHash('sha256').update(bytes).digest('hex'),cache=new Map();
@@ -26,12 +27,7 @@ export async function createPhaseContextTarget(environment,{host='windows'}={}){
   const initial=controller.snapshot(),programRoot=compileReality(source).programRoot;
   if(!initial.native.sourceBound||!initial.native.stateRootsIndependentlyVerified){await controller.close();native.dispose();throw new Error('RCL_PHASE_CONTROLLER_SOURCE_BINDING');}
   let executions=0,pending=Promise.resolve(),disposed;const ledger=[];
-  async function invoke(command){
-    const index=ledger.length,before=controller.snapshot();
-    try{
-      const result=await controller.invoke(command);ledger.push({index,command,before,result,after:controller.snapshot()});return result;
-    }catch(error){ledger.push({index,command,before,error:{code:error.code,message:error.message},after:controller.snapshot()});throw error;}
-  }
+  const invoke = command => recordNativeControllerInvocation(controller, ledger, command);
   async function advance(proposed,sourceRoot,mode='realize'){
     const result=await invoke({rule:'advance',mode,inputs:{'event.time':proposed,'event.root':sourceRoot}});
     if(result.status!==(mode==='realize'?'realized':'projected'))throw new Error('RCL_SIMULATION_TIME_NOT_ADVANCED');return result;

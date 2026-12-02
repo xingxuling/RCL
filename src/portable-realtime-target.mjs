@@ -7,6 +7,7 @@ import {performance} from 'node:perf_hooks';
 import {compileReality} from './compiler.mjs';
 import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
+import {recordNativeControllerInvocation} from './native-controller-ledger.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 import {decodeUtf8} from './utf8-file.mjs';
@@ -31,11 +32,7 @@ export async function createPortableRealtimeTarget({host='windows'}={}){
   const initial=controller.snapshot(),binary=path.join(ROOT,native.binding.binary.path);
   if(!initial.native.sourceBound||(host==='linux'&&!initial.native.stateRootsIndependentlyVerified)){await controller.close();native.dispose();throw error('RCL_REALTIME_CONTROLLER_UNBOUND');}
   let busy=false,disposed=false,sequence=0,currentStop=null,activeCancel=null;const ledger=[];
-  async function invoke(command){
-    const index=ledger.length,before=controller.snapshot();
-    try{const result=await controller.invoke(command);ledger.push({index,command,before,result,after:controller.snapshot()});return result;}
-    catch(caught){ledger.push({index,command,before,error:{code:caught.code,message:caught.message},after:controller.snapshot()});throw caught;}
-  }
+  const invoke = command => recordNativeControllerInvocation(controller, ledger, command);
   function ready(){if(disposed)throw error('RCL_REALTIME_CLOSED');if(busy)throw error('RCL_REALTIME_BACKPRESSURE');}
   async function control(rule){
     ready();busy=true;

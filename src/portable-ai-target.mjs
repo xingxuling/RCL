@@ -7,6 +7,7 @@ import {compileReality} from './compiler.mjs';
 import {compileRealityToBytecode} from './bytecode.mjs';
 import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
+import {recordNativeControllerInvocation} from './native-controller-ledger.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
 import {semanticStateRootForAlgorithm} from './semantic-state-root.mjs';
 import {runBoundNativeProcess} from './native-vm-process.mjs';
@@ -62,7 +63,7 @@ export async function createPortableAiTarget({host='windows'}={}){
     let compiled=gateCache.get(gateKey);if(!compiled){compiled=compileRealitySessionNative(source,{compilerPath});gateCache.set(gateKey,compiled);}
     controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode,daemonPath});const initial=controller.snapshot(),ledger=[];let busy=false,closed=false,disposePromise;
     if(host==='linux'&&(!initial.native.sourceBound||!initial.native.stateRootsIndependentlyVerified))throw fail('RCL_AI_CONTROLLER_UNBOUND');
-    async function invoke(command){const index=ledger.length,before=controller.snapshot();try{const result=await controller.invoke(command);ledger.push({index,command,before,result,after:controller.snapshot()});return result;}catch(error){ledger.push({index,command,before,error:{code:error.code,message:error.message},after:controller.snapshot()});throw error;}}
+    const invoke = command => recordNativeControllerInvocation(controller, ledger, command);
     const installModel = { rule: 'installModel', inputs: { 'event.model_root': training.modelRoot } };
     await invoke(installModel);
     function ready(){if(closed)throw fail('RCL_AI_CLOSED');if(busy)throw fail('RCL_AI_BACKPRESSURE');}
@@ -119,8 +120,8 @@ export async function createPortableAiTarget({host='windows'}={}){
           throw error;
         }
         controller = replacement;
-        ledger.push({ index: ledger.length, reset: true, before, after });
-        ledger.push({ index: ledger.length, command: installModel, before: after, result: installed, after: controller.snapshot() });
+        ledger.push(structuredClone({ index: ledger.length, reset: true, before, after }));
+        ledger.push({ index: ledger.length, command: installModel, before: structuredClone(after), result: installed, after: controller.snapshot() });
         return { before, after };
       }),
       async verifyRuntimeControl(file,sourceRoot){

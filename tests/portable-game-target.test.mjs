@@ -103,9 +103,15 @@ test('actual native hook drives native RCL jump, motion, landing, authority roll
     await assert.rejects(() => target.reset(), { code: 'RCL_GAME_BACKPRESSURE' });
     const resetResult = await reset;
     assert.notEqual(resetResult.after.native.processId, resetResult.before.native.processId);
-    const pause = target.pause();
+    const command = { rule: 'pause' };
+    const pause = target.controlCommand(command);
+    command.rule = 'resume';
     await assert.rejects(() => target.execute(artifact, root), { code: 'RCL_GAME_BACKPRESSURE' });
-    await pause;
+    const receipt = await pause;
+    const recorded = target.controllerLedger().at(-1);
+    assert.equal(recorded.command.rule, 'pause');
+    receipt.transition.afterRoot = '0'.repeat(64);
+    assert.deepEqual(target.controllerLedger().at(-1), recorded);
     await target.resume();
     const running = target.snapshotController();
     const spawn = childProcess.spawn;

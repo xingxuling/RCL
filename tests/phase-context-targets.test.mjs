@@ -18,6 +18,9 @@ for(const environment of ['simulation-runtime','automation-runtime'])test(enviro
     fs.writeFileSync(file,source);target.compile(file,artifact);const first=await target.execute(artifact,root);assert.equal(first.result.state.value,49);
     assert.equal(first.controllerTrace.snapshot.native.sourceBound,true);assert.equal(first.controllerTrace.completion.status,'realized');
     if(environment==='simulation-runtime')assert.equal(first.controllerTrace.entry.transition.afterRoot,first.controllerTrace.completion.transition.afterRoot);
+    const recorded = target.controllerLedger();
+    first.controllerTrace.entry.transition.afterRoot = '0'.repeat(64);
+    assert.deepEqual(target.controllerLedger(), recorded);
     const checking=target.verifyContextGuard(artifact,root),queued=target.execute(artifact,root);
     const changedSource = source.replace('49', '9');
     const changed = compileRealityToBytecode(changedSource);
