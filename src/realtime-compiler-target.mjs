@@ -17,6 +17,12 @@ const ROOT=path.resolve(import.meta.dirname,'..'),SOURCE='examples/runtime-hosts
 const error=(code,message=code)=>Object.assign(new Error(message),{code}),sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function capture(bytes){const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-realtime-compiler-'));if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-realtime-compiler-'))throw error('RCLC_REALTIME_TEMP_SCOPE');const paths=bytes.map((_v,i)=>path.join(directory,'input-'+i)),close=()=>fs.rmSync(directory,{recursive:true,force:true});try{bytes.forEach((v,i)=>fs.writeFileSync(paths[i],v));}catch(caught){close();throw caught;}return{paths,close};}
 
+function bindRequestPath(file) {
+  if (typeof file !== 'string' || file.length === 0) return file;
+  if (process.platform === 'win32') return path.resolve(file);
+  return path.isAbsolute(file) ? file : `${process.cwd()}/${file}`;
+}
+
 /** Actual supplied complete compiler and program jobs under the original native RCL soft scheduler. */
 export async function createRealtimeCompilerTarget({host='windows'}={}){
   if(host!=='windows'&&host!=='linux')throw error('RCLC_TIMED_HOST_UNSUPPORTED');
@@ -130,9 +136,10 @@ export async function createRealtimeCompilerTarget({host='windows'}={}){
   }
   const target={environment:'realtime-runtime',binding,
     async compile(compilerFile,sourceFile,outputFile,options={}){ready();
-      const inputs = [compilerFile, sourceFile];
-      if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-      const sourceBytes=fs.readFileSync(sourceFile),seed=fs.readFileSync(compilerFile);if(!Buffer.from(sourceBytes.toString('utf8')).equals(sourceBytes))throw error('RCLC_REALTIME_SOURCE_UTF8');const frozen=capture([seed,sourceBytes]);try{return await operation('compile',sha(sourceBytes),sha(seed),null,(deadline,signal)=>compiler.compile(...frozen.paths,{deadline,signal}),outputFile,options,inputs);}finally{frozen.close();}},
+      const inputs = [compilerFile, sourceFile].map(bindRequestPath);
+      const destination = bindRequestPath(outputFile);
+      if (destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
+      const sourceBytes=fs.readFileSync(inputs[1]),seed=fs.readFileSync(inputs[0]);if(!Buffer.from(sourceBytes.toString('utf8')).equals(sourceBytes))throw error('RCLC_REALTIME_SOURCE_UTF8');const frozen=capture([seed,sourceBytes]);try{return await operation('compile',sha(sourceBytes),sha(seed),null,(deadline,signal)=>compiler.compile(...frozen.paths,{deadline,signal}),destination,options,inputs);}finally{frozen.close();}},
     async execute(file,sourceRoot,options={}){ready();if(!/^[0-9a-f]{64}$/u.test(sourceRoot??''))throw error('RCLC_REALTIME_SOURCE_ROOT_REQUIRED');const bytes=fs.readFileSync(file),frozen=capture([bytes]);try{return await operation('execute',sourceRoot,null,sha(bytes),(deadline,signal)=>executeNative(frozen.paths[0],sourceRoot,deadline,signal),null,options);}finally{frozen.close();}},
     controllerLedger:()=>structuredClone(ledger),snapshotController:()=>controller.snapshot(),
     pause:()=>runExclusive(()=>invoke({rule:'pause'})),resume:()=>runExclusive(()=>invoke({rule:'resume'})),

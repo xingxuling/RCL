@@ -126,7 +126,7 @@ test('complete realtime compiler settles file publication only after the actual 
   const text = 'reality TimedPublication { facet value : Number = 72 }';
   const retained = Buffer.from('previous artifact');
   const spawn = childProcess.spawn;
-  let target, abortAuthorization, stopCompletion = false;
+  let target, onPublicationAuthorization, stopCompletion = false;
   try {
     fs.writeFileSync(source, text);
     fs.writeFileSync(destination, retained);
@@ -140,7 +140,7 @@ test('complete realtime compiler settles file publication only after the actual 
           return false;
         }
         const written = write.call(this, frame, ...args);
-        if (typeof frame === 'string' && frame.startsWith('STEP 0 publish ')) abortAuthorization?.();
+        if (typeof frame === 'string' && frame.startsWith('STEP 0 publish ')) onPublicationAuthorization?.();
         return written;
       };
       return child;
@@ -174,7 +174,7 @@ test('complete realtime compiler settles file publication only after the actual 
 
     await t.test('cancellation arrives while publication is being authorized', async () => {
       const cancellation = new AbortController();
-      abortAuthorization = () => cancellation.abort();
+      onPublicationAuthorization = () => cancellation.abort();
       const before = target.snapshotController().state;
       try {
         await assert.rejects(target.compile(compiler, source, destination, { signal: cancellation.signal }), error => {
@@ -188,7 +188,7 @@ test('complete realtime compiler settles file publication only after the actual 
           assert.equal(failure.snapshot.state['job.cancelled'], before['job.cancelled'] + 1);
           return true;
         });
-      } finally { abortAuthorization = undefined; }
+      } finally { onPublicationAuthorization = undefined; }
       assert.equal(cancellation.signal.aborted, true);
       assert.deepEqual(fs.readFileSync(destination), retained);
       assert.deepEqual(fs.readdirSync(directory).sort(), ['output.rbc', 'source.rcl']);
@@ -202,6 +202,32 @@ test('complete realtime compiler settles file publication only after the actual 
     assert.equal(trace.filePublished, true);
     assert.deepEqual(fs.readFileSync(destination), compileRealityToBytecode(text));
     assert.deepEqual(fs.readdirSync(directory).sort(), ['output.rbc', 'source.rcl']);
+
+    await t.test('relative paths survive a working directory change during authorization', async () => {
+      const originalDirectory = process.cwd();
+      const otherDirectory = path.join(directory, 'other-directory');
+      fs.mkdirSync(otherDirectory);
+      const otherOutput = path.join(otherDirectory, 'output.rbc');
+      fs.writeFileSync(otherOutput, retained);
+      const localCompiler = path.join(directory, 'compiler.rbc');
+      fs.copyFileSync(compiler, localCompiler);
+      try {
+        process.chdir(directory);
+        onPublicationAuthorization = () => process.chdir(otherDirectory);
+        const result = await target.compile('compiler.rbc', 'source.rcl', 'output.rbc');
+        assert.equal(result.realtimeTrace.filePublished, true);
+        assert.equal(process.cwd(), fs.realpathSync(otherDirectory));
+      } finally {
+        onPublicationAuthorization = undefined;
+        process.chdir(originalDirectory);
+      }
+      assert.deepEqual(fs.readFileSync(destination), compileRealityToBytecode(text));
+      assert.deepEqual(fs.readFileSync(otherOutput), retained);
+      assert.deepEqual(fs.readdirSync(directory).sort(), ['compiler.rbc', 'other-directory', 'output.rbc', 'source.rcl']);
+      assert.deepEqual(fs.readdirSync(otherDirectory), ['output.rbc']);
+      fs.rmSync(otherDirectory, { recursive: true });
+      fs.unlinkSync(localCompiler);
+    });
 
     await t.test('the owner disconnects after the file was replaced', async () => {
       const newText = text.replace('72', '96');

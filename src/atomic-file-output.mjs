@@ -21,7 +21,9 @@ export function stageFile(outputPath, content) {
   if (existing?.isDirectory()) {
     throw Object.assign(new Error(`Cannot replace output directory '${outputPath}'`), { code: 'EISDIR', path: outputPath });
   }
-  const temporary = path.join(path.dirname(outputPath), `.rcl-output-${randomUUID()}.tmp`);
+  const parent = path.dirname(outputPath);
+  const separator = parent.endsWith(path.sep) ? '' : path.sep;
+  const temporary = `${parent}${separator}.rcl-output-${randomUUID()}.tmp`;
   let mode;
   if (process.platform !== 'win32') {
     mode = existing?.isFile() ? existing.mode & 0o777 : 0o666 & ~process.umask();
