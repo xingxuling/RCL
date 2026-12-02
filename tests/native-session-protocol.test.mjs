@@ -207,6 +207,52 @@ test('failed native process launch rejects promptly and removes its temporary by
   }
 });
 
+test('a changed native daemon is rejected and cleaned up before opening a session', { skip: process.platform === 'win32' }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-daemon-identity-'));
+  const daemonPath = path.join(directory, 'rclvmd');
+  const replacement = path.join(directory, 'replacement');
+  const spawn = childProcess.spawn;
+  const options = { daemonPath, env: { RCL_TEST_ORIGINAL_DAEMON: daemon } };
+  let launch;
+  let replaceAt;
+  try {
+    t.mock.method(childProcess, 'spawn', function (command, args, spawnOptions) {
+      if (command !== daemonPath) return spawn.call(this, command, args, spawnOptions);
+      if (replaceAt === 'spawn') fs.renameSync(replacement, daemonPath);
+      const child = spawn.call(this, command, args, spawnOptions);
+      launch = { pid: child.pid, directory: path.dirname(args[0]) };
+      if (replaceAt === 'init') {
+        const write = child.stdin.write;
+        child.stdin.write = function (message, ...rest) {
+          if (message === 'INIT\n') fs.renameSync(replacement, daemonPath);
+          return write.call(this, message, ...rest);
+        };
+      }
+      return child;
+    });
+    syncBuiltinESMExports();
+    for (replaceAt of ['spawn', 'init']) {
+      fs.copyFileSync(daemon, daemonPath);
+      fs.chmodSync(daemonPath, 0o700);
+      fs.writeFileSync(replacement, '#!/bin/sh\nexec "$RCL_TEST_ORIGINAL_DAEMON" "$@"\n', { mode: 0o700 });
+      await assert.rejects(() => createNativeRealitySession(program, options), { code: 'RCL_SESSION_NATIVE_DAEMON_CHANGED' });
+      assert.equal(fs.existsSync(launch.directory), false);
+      assert.throws(() => process.kill(launch.pid, 0), { code: 'ESRCH' });
+    }
+
+    replaceAt = undefined;
+    fs.copyFileSync(daemon, daemonPath);
+    fs.chmodSync(daemonPath, 0o700);
+    const session = await createNativeRealitySession(program, options);
+    try { assert.equal(session.snapshot().state['counter.value'], 0); }
+    finally { await session.close(); }
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('native sessions capture the selected evidence profile for the lifetime of the peer', async () => {
   const options = { stateRootAlgorithm: 'rcl.semantic-state-root.v2' };
   const session = await createNativeRealitySession(program, options);

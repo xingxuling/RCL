@@ -98,6 +98,16 @@ function daemonBinding(daemonPath, custom) {
   return { daemonRoot, sourceRoot, sourceBound: true };
 }
 
+function verifyDaemonIdentity(daemonPath, expectedRoot) {
+  const code = 'RCL_SESSION_NATIVE_DAEMON_CHANGED';
+  let observedRoot;
+  try { observedRoot = sha256(fs.readFileSync(daemonPath)); }
+  catch (error) { throw sessionError(code, 'Cannot verify the native session daemon after launch', { cause: error.code }); }
+  if (observedRoot !== expectedRoot) {
+    throw sessionError(code, 'The native session daemon changed during launch', { expectedRoot, observedRoot });
+  }
+}
+
 export function encodeSessionInputs(program, observations) {
   const fields = Object.entries(observations);
   const types = new Map(program.facets.map(facet => [facet.path, RCL_SESSION_INPUT_TYPES[facet.valueType]]));
@@ -238,7 +248,7 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
       if (closed) child.kill();
       else child.stdin.end('QUIT\n');
     }
-    const timer = setTimeout(() => child.kill(), 1000);
+    const timer = setTimeout(() => child.kill('SIGKILL'), 1000);
     try { await processClosed; }
     finally {
       clearTimeout(timer);
@@ -267,10 +277,12 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
   try {
     const greeting = await ready;
     if (greeting.status !== 'ready') throw sessionError('RCL_SESSION_NATIVE_NOT_READY');
+    verifyDaemonIdentity(daemonPath, binding.daemonRoot);
     sequenceEvidenceSupported = greeting.sequenceCheckpointEvidence === true;
     const restoreSupported = sequenceRestore ? greeting.sequenceCheckpointRestore : greeting.scalarCheckpointRestore;
     if (restored && restoreSupported !== true) throw sessionError('RCL_SESSION_NATIVE_CHECKPOINT_UNSUPPORTED');
     const initial = await send('INIT', payload => verifySessionReply(program, payload, undefined, undefined, verification));
+    verifyDaemonIdentity(daemonPath, binding.daemonRoot);
     state = initial.state;
     stateRoot = initial.stateRoot;
     if (restored) {
@@ -292,8 +304,13 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
           !== JSON.stringify(scalarCheckpointNegativeZeroFacets(restored.state))) {
         throw sessionError('RCL_SESSION_NATIVE_CHECKPOINT_NUMBER_SIGNS_MISMATCH');
       }
+      verifyDaemonIdentity(daemonPath, binding.daemonRoot);
     }
-  } catch (error) { await close(); throw error; }
+  } catch (error) {
+    if (error.code === 'RCL_SESSION_NATIVE_DAEMON_CHANGED') fail(error);
+    await close();
+    throw error;
+  }
   let pending = Promise.resolve(), closing = false, closePromise;
   const snapshot = () => ({
     format: RCL_SESSION_FORMAT, backend: 'native', program: program.name,
