@@ -53,7 +53,7 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     const started=performance.now(),bytes=fs.readFileSync(compilerFile),sourceBytes=fs.readFileSync(sourceFile);
     const source=sourceBytes.toString('utf8'),sourceHash=sha(sourceBytes),compilerHash=sha(bytes);
     if(!Buffer.from(source,'utf8').equals(sourceBytes))throw new Error('RCLC_FLOW_SOURCE_UTF8');
-    const reply=await compiler.request('compile',{bytes,inputHash:compilerHash,source,sourceHash:sourceHashOverride??sourceHash},flowId);
+    const reply=await compiler.request('compile',{bytes,inputHash:compilerHash,sourceBytes,sourceHash:sourceHashOverride??sourceHash},flowId);
     const bytecode=Buffer.from(reply.bytecode),trace=reply.trace,native=trace.nativeCompilerTrace;
     if(trace.inputHash!==compilerHash||trace.sourceHash!==sourceHash||trace.outputHash!==sha(bytecode)
       ||native.compilerHash!==compilerHash||native.sourceHash!==sourceHash||native.artifactHash!==trace.outputHash
@@ -72,11 +72,18 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
       const executed=await executeStage(compiled.bytecode,sourceRoot,id,edge);if(outputFile)publishBytecode(outputFile,compiled.bytecode);return{compiled,executed,edge};
     }),
     verifyInputRejection:(compilerFile,sourceFile)=>flow(async id=>{try{await compileStage(compilerFile,sourceFile,id,'0'.repeat(64));}catch(error){if(error.message==='RCLC_FLOW_SOURCE_BINDING'&&error.stageTrace?.nativeCalled===false)return{status:'PASS',stageTrace:error.stageTrace};throw error;}throw new Error('RCLC_FLOW_INPUT_NOT_REJECTED');}),
-    async dispose(){
+    dispose(){
       if(disposed)return disposed;closed=true;disposed=(async()=>{
-        if(active)await active.catch(()=>{});const shutdown=[];
-        try{for(const p of peers){const reply=await p.request('shutdown',{},randomUUID());shutdown.push(reply.trace);}const exits=await Promise.all(peers.map(p=>p.exit));if(exits.some(e=>e.code!==0))throw new Error('RCLC_FLOW_UNCLEAN_WORKER_EXIT');return{shutdown,exits};}
-        catch(error){await Promise.all(peers.map(p=>p.worker.terminate()));throw error;}
+        await active?.catch(()=>{});
+        const ended=await Promise.allSettled(peers.map(async peer=>{
+          try{return (await peer.request('shutdown',{},randomUUID())).trace;}
+          catch(error){await peer.worker.terminate();throw error;}
+        }));
+        const exits=await Promise.all(peers.map(peer=>peer.exit));
+        const failure=ended.find(result=>result.status==='rejected');
+        if(failure)throw failure.reason;
+        if(exits.some(exit=>exit.code!==0))throw new Error('RCLC_FLOW_UNCLEAN_WORKER_EXIT');
+        return{shutdown:ended.map(result=>result.value),exits};
       })();return disposed;
     },
   };

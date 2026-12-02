@@ -4,6 +4,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
+import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {createResidentCompilerHttpTarget} from './resident-compiler-http-target.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -20,9 +21,12 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
     referenceCompilationUsed:false,referenceExecutionUsed:false,multiHostClaimed:false,independentImplementationClaimed:false,securitySandboxClaimed:false};
   async function flow(operation){if(closed)throw new Error('RCLC_REPLICA_CLOSED');if(busy)throw new Error('RCLC_REPLICA_BACKPRESSURE');busy=true;active=(async()=>{try{return await operation();}finally{busy=false;}})();return active;}
   async function broadcast(kind,compilerFile,sourceFile,artifactFile,sourceRoot,outputFile){
-    const started=performance.now(),id=randomUUID(),input=fs.readFileSync(kind==='compile'?compilerFile:artifactFile),inputHash=sha(input),ownedInput=path.join(directory,id+'.rbc');fs.writeFileSync(ownedInput,input);
-    const source=kind==='compile'?fs.readFileSync(sourceFile):null,sourceHash=source===null?null:sha(source),ownedSource=path.join(directory,id+'.rcl');if(source!==null)fs.writeFileSync(ownedSource,source);
-    const outcomes=await Promise.allSettled(peers.map(p=>kind==='compile'?p.compile(ownedInput,ownedSource):p.execute(ownedInput,sourceRoot)));
+    const started=performance.now(),id=randomUUID(),input=fs.readFileSync(kind==='compile'?compilerFile:artifactFile),inputHash=sha(input);
+    const source=kind==='compile'?fs.readFileSync(sourceFile):null,sourceHash=source===null?null:sha(source);
+    const files=[[id+'.rbc',input]];
+    if(source!==null)files.push([id+'.rcl',source]);
+    const outcomes=await withCompilerRequestFiles(directory,files,(ownedInput,ownedSource)=>
+      Promise.allSettled(peers.map(p=>kind==='compile'?p.compile(ownedInput,ownedSource):p.execute(ownedInput,sourceRoot))));
     const trace={id,session,kind,inputHash,sourceHash,sourceRoot:sourceRoot??null,quorum:2,peers:outcomes.map((o,index)=>{
       const value=o.status==='fulfilled'?o.value:o.reason;return{index,binding:peers[index].binding,status:o.status==='fulfilled'?'OK':'ERROR',httpTrace:value.httpTrace??null,
         nativeCompilerTrace:kind==='compile'?(value.nativeCompilerTrace??value.httpTrace?.reply.nativeCompilerTrace??null):null,
@@ -54,6 +58,14 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
       peers[1]=replacement;
       return{lost,exit,partialFailure:failure,artifactPublished:false,replacement:replacement.binding};
     }),
-    async dispose(){if(disposed)return disposed;closed=true;disposed=(async()=>{if(active)await active.catch(()=>{});try{return await Promise.all(peers.map(p=>p.dispose()));}finally{cleanup();}})();return disposed;},
+    dispose(){if(disposed)return disposed;closed=true;disposed=(async()=>{
+      await active?.catch(()=>{});
+      try{
+        const ended=await Promise.allSettled(peers.map(peer=>peer.dispose()));
+        const failure=ended.find(result=>result.status==='rejected');
+        if(failure)throw failure.reason;
+        return ended.map(result=>result.value);
+      }finally{cleanup();}
+    })();return disposed;},
   };
 }

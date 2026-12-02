@@ -4,6 +4,7 @@ import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {parentPort,threadId,workerData} from 'node:worker_threads';
 import {createHash} from 'node:crypto';
+import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 import {createLinuxResidentCompiler} from './linux-resident-compiler.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {createResidentSequenceCompiler} from './resident-sequence-compiler.mjs';
@@ -36,20 +37,29 @@ parentPort.on('message',async message=>{
   busy=true;
   try{
     if(message.operation==='shutdown'){
-      trace.compilerExit=compiler?await compiler.dispose():null;cleanup();parentPort.postMessage({ok:true,id:message.id,trace});parentPort.close();return;
+      try{trace.compilerExit=compiler?await compiler.dispose():null;}finally{cleanup();}
+      parentPort.postMessage({ok:true,id:message.id,trace});parentPort.close();return;
     }
     if(message.operation!==role||!/^[0-9a-f-]{36}$/u.test(message.flowId))throw new Error('RCLC_FLOW_ROLE_BINDING');
     const bytes=Buffer.from(message.bytes);if(sha(bytes)!==message.inputHash)throw new Error('RCLC_FLOW_INPUT_BINDING');
     if(role==='compile'){
-      if(typeof message.source!=='string'||sha(message.source)!==message.sourceHash)throw new Error('RCLC_FLOW_SOURCE_BINDING');
-      const seed=path.join(directory,message.inputHash+'.rbc'),source=path.join(directory,message.sourceHash+'.rcl');fs.writeFileSync(seed,bytes);fs.writeFileSync(source,message.source);trace.nativeCalled=true;
-      const result=await compiler.compile(seed,source);trace.nativeCompilerTrace=result.compilerTrace;trace.outputHash=sha(result.bytecode);trace.outputBytes=result.bytecode.length;
+      if(!(message.sourceBytes instanceof Uint8Array))throw new Error('RCLC_FLOW_SOURCE_BINDING');
+      const source=Buffer.from(message.sourceBytes);
+      if(sha(source)!==message.sourceHash||!Buffer.from(source.toString('utf8'),'utf8').equals(source))throw new Error('RCLC_FLOW_SOURCE_BINDING');
+      const result=await withCompilerRequestFiles(directory,[[message.inputHash+'.rbc',bytes],[message.sourceHash+'.rcl',source]],(seed,file)=>{
+        trace.nativeCalled=true;
+        return compiler.compile(seed,file);
+      });
+      trace.nativeCompilerTrace=result.compilerTrace;trace.outputHash=sha(result.bytecode);trace.outputBytes=result.bytecode.length;
       parentPort.postMessage({ok:true,id:message.id,trace,bytecode:result.bytecode});return;
     }
     if(message.fromCompile&&message.fromCompile.artifactHash!==message.inputHash)throw new Error('RCLC_FLOW_EDGE_BINDING');
     if(!/^[0-9a-f]{64}$/u.test(message.sourceRoot??''))throw new Error('RCLC_FLOW_SOURCE_ROOT');
-    const file=path.join(directory,message.inputHash+'.rbc');fs.writeFileSync(file,bytes);trace.nativeCalled=true;
-    const native=await new Promise(resolve=>{const child=execFile(vm,[file],{encoding:'utf8',windowsHide:true,timeout:300000,maxBuffer:32*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}},(error,stdout,stderr)=>resolve({pid:child.pid,command:vm,args:[file],status:error?(Number.isInteger(error.code)?error.code:null):0,signal:error?.signal??null,stdout,stderr}));});
+    const native=await withCompilerRequestFiles(directory,[[message.inputHash+'.rbc',bytes]],file=>new Promise(resolve=>{
+      trace.nativeCalled=true;
+      const child=execFile(vm,[file],{encoding:'utf8',windowsHide:true,timeout:300000,maxBuffer:32*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}},
+        (error,stdout,stderr)=>resolve({pid:child.pid,command:vm,args:[file],status:error?(Number.isInteger(error.code)?error.code:null):0,signal:error?.signal??null,stdout,stderr}));
+    }));
     native.stdoutHash=sha(native.stdout);native.stderrHash=sha(native.stderr);trace.nativeExecutionTrace=native;
     if(native.status!==0||native.signal!==null)throw new Error(native.stdout+'\n'+native.stderr);
     const result=verifyNativeSemanticStateRoot(JSON.parse(native.stdout),{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});if(result.sourceRoot!==message.sourceRoot)throw new Error('RCLC_FLOW_SOURCE_ROOT_MISMATCH');
