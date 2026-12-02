@@ -12,6 +12,7 @@ import { RCL_SEMANTIC_STATE_ROOT_V2 } from './semantic-state-root.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const errorWithCode = (code, message = code) => Object.assign(new Error(message), { code });
+const bundledVmPath = process.arch === 'x64' ? path.resolve(import.meta.dirname, '../native/linux/rclvm') : undefined;
 
 /** Build a Linux native compiler from captured source files and keep one C ABI instance resident. */
 export async function createLinuxResidentCompiler() {
@@ -88,25 +89,31 @@ async function openCompiler(directory, build, cleanup) {
   const output = path.join(directory, 'output.rbc');
   const frame = 'COMPILE\tcompiler.rbc\tsource.rcl\toutput.rbc';
 
-  async function compileOnce(compilerPath, sourcePath, outputPath) {
-    const started = performance.now();
-    const compiler = fs.readFileSync(compilerPath);
-    const source = fs.readFileSync(sourcePath);
-    fs.writeFileSync(path.join(directory, 'compiler.rbc'), compiler);
-    fs.writeFileSync(path.join(directory, 'source.rcl'), source);
+  async function command(line) {
     const id = ++request;
     const response = receive(300_000);
-    child.stdin.write(frame + '\n');
-    const { wire, payload: metrics } = await response;
-    if (metrics?.pid !== child.pid || metrics.token !== token || metrics.request !== id) {
+    child.stdin.write(line + '\n');
+    const { wire, payload } = await response;
+    if (payload?.pid !== child.pid || payload.token !== token || payload.request !== id) {
       const mismatch = errorWithCode('RCLC_RESIDENT_REPLY_BINDING');
       fail(mismatch);
       child.kill();
       throw mismatch;
     }
+    return { wire, payload };
+  }
+
+  async function compileOnce(compilerPath, sourcePath, outputPath) {
+    const started = performance.now();
+    const compiler = fs.readFileSync(compilerPath);
+    const source = fs.readFileSync(sourcePath);
+    if (!Buffer.from(source.toString('utf8'), 'utf8').equals(source)) throw errorWithCode('RCLC_RESIDENT_SOURCE_UTF8');
+    fs.writeFileSync(path.join(directory, 'compiler.rbc'), compiler);
+    fs.writeFileSync(path.join(directory, 'source.rcl'), source);
+    const { wire, payload: metrics } = await command(frame);
     const compilerTrace = {
       frame, replyLine: wire, metrics, compilerHash: sha256(compiler), sourceHash: sha256(source),
-      nativePid: child.pid, request: id, instance: metrics.instance,
+      nativePid: child.pid, request: metrics.request, instance: metrics.instance,
     };
     if (metrics.status === 'error') {
       throw Object.assign(errorWithCode(metrics.code, metrics.message), { compilerTrace });
@@ -144,6 +151,7 @@ async function openCompiler(directory, build, cleanup) {
           throw errorWithCode('RCLC_RESIDENT_SOURCE_ROOT_MISMATCH');
         }
         const executed = runNativeBytecode(compiled.bytecode, {
+          vmPath: bundledVmPath,
           requireNativeStateRoot: true,
           stateRootAlgorithm: RCL_SEMANTIC_STATE_ROOT_V2,
         });
@@ -151,6 +159,15 @@ async function openCompiler(directory, build, cleanup) {
         if (executed.sourceRoot !== sourceRoot) throw errorWithCode('RCLC_RESIDENT_SOURCE_ROOT_MISMATCH');
         if (outputPath !== undefined) publishBytecode(outputPath, compiled.bytecode);
         return { compiled, executed };
+      });
+    },
+    verifyScopeRejection() {
+      return runExclusive(async () => {
+        const { payload } = await command('COMPILE\t../escape.rbc\tsource.rcl\toutput.rbc');
+        if (payload.status !== 'error' || payload.code !== 'RCLC_PROTOCOL_SCOPE') {
+          throw errorWithCode('RCLC_RESIDENT_SCOPE_NOT_REJECTED');
+        }
+        return payload;
       });
     },
     dispose() {

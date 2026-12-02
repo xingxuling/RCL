@@ -43,6 +43,9 @@ test('Linux resident compiler self-hosts and recovers while keeping one native p
       return true;
     });
     assert.deepEqual(fs.readFileSync(c1), reference);
+    fs.appendFileSync(malformed, Buffer.from([0x80]));
+    await assert.rejects(() => compiler.compile(seed, malformed, c1), { code: 'RCLC_RESIDENT_SOURCE_UTF8' });
+    assert.deepEqual(fs.readFileSync(c1), reference);
 
     const sourcePath = path.join(directory, 'simple.rcl');
     const source = 'reality ResidentLinux { facet result : Number = 9 + 33 }';
@@ -69,6 +72,11 @@ test('Linux resident compiler self-hosts and recovers while keeping one native p
     assert.equal(executed.stateRootVerified, true);
     assert.equal(executed.sourceRoot, programRoot);
     assert.equal(executed.nativeVmExecutionAttestation.programSourceRoot, programRoot);
+    if (process.arch === 'x64') {
+      const proof = executed.nativeVmExecutionAttestation.materialization;
+      assert.match(proof.sourceRoot, /^[0-9a-f]{64}$/u);
+      assert.equal(proof.binarySha256, sha256(fs.readFileSync(new URL('../native/linux/rclvm', import.meta.url))));
+    }
     assert.deepEqual(await exit, { code: 0, signal: null, pid: compiler.binding.pid });
   } finally {
     try { await compiler?.dispose(); }
