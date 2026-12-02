@@ -17,6 +17,13 @@ const relative=file=>path.relative(ROOT,file).replaceAll('\\','/');
 const describe=file=>({path:relative(file),sha256:sha(fs.readFileSync(file))});
 const html='<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><title>RCL 浏览器运行环境</title><body><output id="runtime-status">加载运行环境</output><script type="module" src="./runtime.mjs"></script></body></html>';
 
+function requireValidStdout(observed) {
+  if (observed.invalidStdoutUtf8) {
+    const code = 'RCL_BROWSER_WASI_OUTPUT_UTF8_INVALID';
+    throw Object.assign(new Error(code), { code });
+  }
+}
+
 async function loadDriver(requested){
   const require=createRequire(import.meta.url);let file;
   try{file=requested?require.resolve(path.resolve(requested)):require.resolve('playwright-core');}
@@ -80,6 +87,7 @@ export async function createArtifactBrowserTarget(options={}){
       const started = performance.now(), nonce = randomUUID();
       const observed=await page.evaluate(input=>window.rclBrowserRuntime.execute(input),{bytes:Array.from(bytes),artifactHash,nonce});
       if(observed.nonce!==nonce||observed.artifactHash!==artifactHash||observed.wasmHash!==initial.wasmHash||observed.executionOwner!=='RCL_C_VM_BROWSER_WEBASSEMBLY')throw new Error('RCL_BROWSER_EXECUTION_BINDING');
+      requireValidStdout(observed);
       if(observed.exitCode!==0){let rejected;try{rejected=JSON.parse(observed.stdout);}catch{}const error=new Error(observed.stdout+'\n'+observed.stderr);
         error.code=rejected?.code??/\b(RCL_NATIVE_[A-Z_]+)\b/u.exec(observed.stderr)?.[1]??'RCL_BROWSER_NATIVE_REJECTED';throw error;}
       const payload=JSON.parse(observed.stdout);
@@ -107,6 +115,7 @@ export async function createArtifactBrowserTarget(options={}){
         const started=performance.now(),text=readUtf8File(source),sourceHash=sha(text),nonce=randomUUID();
         const observed=await page.evaluate(input=>window.rclBrowserRuntime.compile(input),{source:text,sourceHash,compilerBytes:Array.from(compilerSeed),compilerArtifactHash:compilerSeedHash,nonce});
         if(observed.nonce!==nonce||observed.sourceHash!==sourceHash||observed.compilerHash!==compilerWasmHash||observed.compilerArtifactHash!==compilerSeedHash||observed.executionOwner!=='RCL_COMPILER_RBC_BROWSER_WEBASSEMBLY')throw new Error('RCL_BROWSER_COMPILER_BINDING');
+        requireValidStdout(observed);
         if(observed.exitCode!==0||!observed.bytecode){const error=new Error(observed.stdout+'\n'+observed.stderr);error.code='RCL_BROWSER_COMPILE_REJECTED';throw error;}
         const bytecode=Buffer.from(observed.bytecode);if(sha(bytecode)!==observed.artifactHash)throw new Error('RCL_BROWSER_COMPILER_OUTPUT_BINDING');
         const compilerMetrics=JSON.parse(observed.stdout);if(compilerMetrics.status!=='ok'||compilerMetrics.bytes!==bytecode.length||!(compilerMetrics.executedInstructions>0))throw new Error('RCL_BROWSER_COMPILER_METRICS');

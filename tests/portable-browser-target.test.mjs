@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
+import {createRequire} from 'node:module';
 import {createPortableBrowserTarget} from '../src/portable-browser-target.mjs';
 import {createArtifactBrowserTarget} from '../src/portable-artifact-browser-target.mjs';
 import {compileReality} from '../src/compiler.mjs';
@@ -53,5 +54,73 @@ for (const createTarget of [createPortableBrowserTarget, createArtifactBrowserTa
   }finally{
     await target?.dispose();const resolved=path.resolve(directory);assert.equal(path.dirname(resolved),path.resolve(os.tmpdir()));assert.ok(path.basename(resolved).startsWith('rcl-browser-test-'));
     fs.rmSync(resolved,{recursive:true,force:true});
+  }
+});
+
+test('browser WASI rejects invalid bytes in successful VM and compiler receipts', async t => {
+  const require = createRequire(import.meta.url);
+  const { chromium } = require(process.env.RCL_PLAYWRIGHT_MODULE ?? 'playwright-core');
+  const connect = chromium.connect;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-browser-output-'));
+  const source = 'reality BrowserReceipt { facet value : Text = "�" }';
+  const root = compileReality(source).programRoot;
+  const file = path.join(directory, 'source.rcl');
+  const artifact = path.join(directory, 'program.rbc');
+  const bytecode = compileRealityToBytecode(source);
+  let target, page;
+  try {
+    t.mock.method(chromium, 'connect', async function (...args) {
+      const browser = await connect.apply(this, args);
+      const newContext = browser.newContext;
+      browser.newContext = async function (...contextArgs) {
+        const context = await newContext.apply(this, contextArgs);
+        await context.addInitScript(() => {
+          const decode = TextDecoder.prototype.decode;
+          TextDecoder.prototype.decode = function (input, ...args) {
+            const fault = globalThis.rclOutputFault;
+            if (fault && input instanceof Uint8Array) {
+              const needle = new TextEncoder().encode(fault === 'execute' ? '�' : 'compiler.output');
+              const index = input.findIndex((_, offset) => needle.every((byte, step) => input[offset + step] === byte));
+              if (index >= 0) {
+                globalThis.rclOutputFault = null;
+                const changed = new Uint8Array(input.length - needle.length + 1);
+                changed.set(input.subarray(0, index));
+                changed[index] = 0x80;
+                changed.set(input.subarray(index + needle.length), index + 1);
+                input = changed;
+              }
+            }
+            return decode.call(this, input, ...args);
+          };
+        });
+        const newPage = context.newPage;
+        context.newPage = async function (...pageArgs) {
+          page = await newPage.apply(this, pageArgs);
+          return page;
+        };
+        return context;
+      };
+      return browser;
+    });
+    target = await createPortableBrowserTarget();
+    fs.writeFileSync(file, source);
+    fs.writeFileSync(artifact, bytecode);
+    assert.equal((await target.execute(artifact, root)).result.state.value, '�');
+
+    await page.evaluate(() => { globalThis.rclOutputFault = 'execute'; });
+    await assert.rejects(() => target.execute(artifact, root), { code: 'RCL_BROWSER_WASI_OUTPUT_UTF8_INVALID' });
+    assert.equal(await page.evaluate(() => globalThis.rclOutputFault), null);
+
+    const retained = Buffer.from('keep previous output');
+    fs.writeFileSync(artifact, retained);
+    await page.evaluate(() => { globalThis.rclOutputFault = 'compile'; });
+    await assert.rejects(() => target.compile(file, artifact), { code: 'RCL_BROWSER_WASI_OUTPUT_UTF8_INVALID' });
+    assert.equal(await page.evaluate(() => globalThis.rclOutputFault), null);
+    assert.deepEqual(fs.readFileSync(artifact), retained);
+    assert.deepEqual((await target.compile(file, artifact)).bytecode, bytecode);
+  } finally {
+    t.mock.restoreAll();
+    try { await target?.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
   }
 });
