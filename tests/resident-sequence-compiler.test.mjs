@@ -62,11 +62,12 @@ test('Windows resident host validates framed receipts and output before publicat
   let fault, state;
   t.mock.method(childProcess, 'spawn', (executable, [work, token]) => {
     assert.equal(executable, binary);
+    state = { work, killed: false, quitting: false };
+    if (fault === 'spawn') throw Object.assign(new Error('fixture could not start'), { code: 'EINVAL' });
     const child = new EventEmitter();
     child.pid = 8123;
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();
-    state = { work, killed: false };
     let request = 0, closing = false;
     const close = signal => {
       if (closing) return;
@@ -81,7 +82,10 @@ test('Windows resident host validates framed receipts and output before publicat
     const send = reply => child.stdout.write(JSON.stringify(reply) + '\r\n');
     child.stdin = new Writable({ write(chunk, encoding, callback) {
       const command = chunk.toString('utf8').trimEnd();
-      if (command === 'QUIT') close(null);
+      if (command === 'QUIT') {
+        state.quitting = true;
+        close(null);
+      }
       else {
         const [verb, , , outputName] = command.split('\t');
         assert.equal(verb, 'COMPILE');
@@ -99,8 +103,13 @@ test('Windows resident host validates framed receipts and output before publicat
           child.stdout.write(wire);
         }
         else {
-          child.stdout.write(wire.subarray(0, at + 1));
-          child.stdout.write(wire.subarray(at + 1));
+          const deliver = () => {
+            state.release = undefined;
+            child.stdout.write(wire.subarray(0, at + 1));
+            child.stdout.write(wire.subarray(at + 1));
+          };
+          if (fault === 'held') state.release = deliver;
+          else deliver();
         }
       }
       callback();
@@ -145,6 +154,32 @@ test('Windows resident host validates framed receipts and output before publicat
         assert.equal(accepted.compilerTrace.metrics.note, '�');
         assert.deepEqual(fs.readFileSync(output), bytecode);
       } finally { await compiler.dispose(); }
+    });
+    await t.test('waits for the accepted compile before shutting down and rejects new work', async () => {
+      fault = 'held';
+      const compiler = await open();
+      const active = compiler.compile(seed, source, output);
+      const shutdown = compiler.dispose();
+      try {
+        assert.equal(state.quitting, false);
+        assert.equal(compiler.dispose(), shutdown);
+        await assert.rejects(() => compiler.compile(seed, source, output), { code: 'RCLC_RESIDENT_CLOSED' });
+        state.release();
+        assert.deepEqual((await active).bytecode, bytecode);
+        assert.equal((await shutdown).code, 0);
+        assert.equal(state.quitting, true);
+        assert.equal(fs.existsSync(state.work), false);
+      } finally {
+        state.release?.();
+        await Promise.allSettled([active, shutdown]);
+      }
+    });
+    await t.test('cleans its working directory when process creation throws', async () => {
+      fault = 'spawn';
+      try {
+        await assert.rejects(open, { code: 'EINVAL' });
+        assert.equal(fs.existsSync(state.work), false);
+      } finally { fs.rmSync(state.work, { recursive: true, force: true }); }
     });
   } finally {
     t.mock.restoreAll();

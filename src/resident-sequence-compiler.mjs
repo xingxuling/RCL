@@ -18,11 +18,15 @@ export async function createResidentSequenceCompiler(){
   for(const file of build.sourceBindings)if(sha(fs.readFileSync(path.join(ROOT,file.path)))!==file.sha256)throw new Error('RCLC_RESIDENT_SOURCE_BINDING:'+file.path);
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-compiler-resident-'));
   function cleanup(){if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-compiler-resident-'))throw new Error('RCLC_RESIDENT_CLEANUP_SCOPE');fs.rmSync(directory,{recursive:true,force:true});}
-  const child=spawn(binary,[directory,token],{stdio:['pipe','pipe','pipe'],windowsHide:true});let pending,terminalError,stderr='',closed=false,busy=false,request=0;
+  let child;
+  try { child = spawn(binary, [directory, token], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }); }
+  catch (error) { cleanup(); throw error; }
+  let pending, terminalError, active, disposed;
+  let stderr = '', request = 0;
   function fail(error){terminalError??=error;if(pending){clearTimeout(pending.timer);pending.reject(terminalError);pending=null;}}
   function abort(error){fail(error);child.kill();}
   function next(){if(terminalError)return Promise.reject(terminalError);if(pending)return Promise.reject(errorWithCode('RCLC_RESIDENT_BACKPRESSURE'));return new Promise((resolve,reject)=>{const timer=setTimeout(()=>abort(errorWithCode('RCLC_RESIDENT_TIMEOUT')),300000);pending={resolve,reject,timer};});}
-  const exit=new Promise(resolve=>child.once('close',(code,signal)=>{closed=true;fail(new Error('RCLC_RESIDENT_EXIT:'+code+':'+stderr));resolve({code,signal,pid:child.pid});}));
+  const exit=new Promise(resolve=>child.once('close',(code,signal)=>{fail(new Error('RCLC_RESIDENT_EXIT:'+code+':'+stderr));resolve({code,signal,pid:child.pid});}));
   child.on('error',fail);child.stdin.on('error',abort);child.stderr.setEncoding('utf8');child.stderr.on('data',text=>{stderr=(stderr+text).slice(-16384);});
   const lines = readNativeUtf8Lines(child.stdout, {
     maxLineBytes: 1024 * 1024,
@@ -51,9 +55,16 @@ export async function createResidentSequenceCompiler(){
     }
     return value;
   }
-  async function compile(compilerFile,sourceFile,outputFile){
-    if(terminalError)throw errorWithCode('RCLC_RESIDENT_CLOSED', terminalError);if(busy)throw new Error('RCLC_RESIDENT_BACKPRESSURE');busy=true;const started=performance.now();
-    try{
+  async function runExclusive(operation) {
+    if (disposed || terminalError) throw errorWithCode('RCLC_RESIDENT_CLOSED', terminalError);
+    if (active) throw errorWithCode('RCLC_RESIDENT_BACKPRESSURE');
+    active = operation();
+    try { return await active; }
+    finally { active = undefined; }
+  }
+  function compile(compilerFile, sourceFile, outputFile) {
+    return runExclusive(async () => {
+      const started = performance.now();
       const inputs = [compilerFile, sourceFile, binary];
       if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
       const compiler=fs.readFileSync(compilerFile),source=fs.readFileSync(sourceFile),compilerHash=sha(compiler),sourceHash=sha(source),compilerName=compilerHash+'.rbc',sourceName=sourceHash+'.rcl',outputName=randomUUID()+'.rbc';
@@ -73,14 +84,30 @@ export async function createResidentSequenceCompiler(){
         publishBytecode(outputFile, bytecode);
       }
       return{bytecode,ms:performance.now()-started,compilerTrace:{frame,replyLine:metrics.wireLine,metrics,compilerHash,sourceHash,artifactHash:sha(bytecode),nativePid:child.pid,contextToken:token,instance:metrics.instance,request:metrics.request}};
-    }finally{busy=false;}
+    });
   }
-  return{binding,compile,async verifyScopeRejection(){if(busy)throw new Error('RCLC_RESIDENT_BACKPRESSURE');busy=true;try{const result=await command('COMPILE\t../escape.rbc\tsource.rcl\toutput.rbc');if(result.status!=='error'||result.code!=='RCLC_PROTOCOL_SCOPE')throw new Error('RCLC_RESIDENT_SCOPE_NOT_REJECTED');return result;}finally{busy=false;}},async dispose(){
-    let result;
-    try{
-      if(!closed){if(!terminalError)child.stdin.end('QUIT\n');const timeout=setTimeout(()=>child.kill(),3000);try{await exit;}finally{clearTimeout(timeout);}}
-      result=await exit;
-    }finally{lines.close();cleanup();}
-    if(result.code!==0||result.signal!==null)throw new Error('RCLC_RESIDENT_UNCLEAN_EXIT');return result;
-  }};
+  function verifyScopeRejection() {
+    return runExclusive(async () => {
+      const result = await command('COMPILE\t../escape.rbc\tsource.rcl\toutput.rbc');
+      if (result.status !== 'error' || result.code !== 'RCLC_PROTOCOL_SCOPE') throw errorWithCode('RCLC_RESIDENT_SCOPE_NOT_REJECTED');
+      return result;
+    });
+  }
+  function dispose() {
+    return disposed ??= (async () => {
+      await active?.catch(() => {});
+      if (!terminalError) child.stdin.end('QUIT\n');
+      const timer = setTimeout(() => child.kill(), 3000);
+      try {
+        const result = await exit;
+        if (result.code !== 0 || result.signal !== null) throw errorWithCode('RCLC_RESIDENT_UNCLEAN_EXIT');
+        return result;
+      } finally {
+        clearTimeout(timer);
+        lines.close();
+        cleanup();
+      }
+    })();
+  }
+  return { binding, compile, verifyScopeRejection, dispose };
 }
