@@ -7,8 +7,9 @@ import {performance} from 'node:perf_hooks';
 import {buildLinuxResidentCompiler} from './linux-resident-compiler-build.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
-import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
+import {ensureNativeCompilerOutputIsSeparate, validateNativeCompilerArtifact} from './native-vm.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
+import {decodeUtf8} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 const SCHEMA=`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS artifacts(hash TEXT PRIMARY KEY,bytecode BLOB NOT NULL);
@@ -52,9 +53,18 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
   }catch(error){try{db?.close();}finally{cleanup();}throw error;}
   const compiler=path.resolve(ROOT,tools.compiler.path),vm=path.resolve(ROOT,tools.vm.path);
   function native(command,args,input){
-    const r=spawnSync(command,args,{input,encoding:'utf8',windowsHide:true,timeout:300000,maxBuffer:32*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}});
-    const trace={pid:r.pid,command,args,status:r.status,signal:r.signal,stdin:input??null,stdout:r.stdout??'',stderr:r.stderr??'',exitObservedBeforeSqlReturn:true};
-    trace.stdoutHash=sha(trace.stdout);trace.stderrHash=sha(trace.stderr);trace.stdinHash=input===undefined?null:sha(input);return{trace,error:r.error};
+    const r=spawnSync(command,args,{input,windowsHide:true,timeout:300000,maxBuffer:32*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}});
+    const stdoutBytes = r.stdout ?? Buffer.alloc(0), stderrBytes = r.stderr ?? Buffer.alloc(0);
+    let stdout, error = r.error;
+    try {
+      stdout = !error && r.status === 0 && r.signal === null
+        ? decodeUtf8(stdoutBytes, 'RCLC_SQLITE_NATIVE_STDOUT_UTF8_INVALID') : stdoutBytes.toString('utf8');
+    } catch (cause) {
+      error = cause;
+      stdout = stdoutBytes.toString('utf8');
+    }
+    const trace={pid:r.pid,command,args,status:r.status,signal:r.signal,stdin:input??null,stdout,stderr:stderrBytes.toString('utf8'),exitObservedBeforeSqlReturn:true};
+    trace.stdoutHash=sha(stdoutBytes);trace.stderrHash=sha(stderrBytes);trace.stdinHash=input===undefined?null:sha(input);return{trace,error};
   }
   function compileSql(bytes,source){
     sqlInvocations++;lastNative=undefined;lastFailure=undefined;
@@ -67,9 +77,19 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
       const lines=trace.stdout.trim().split(/\r?\n/u);if(lines.length!==2)throw new Error('RCLC_SQLITE_COMPILER_PROTOCOL');
       const ready=JSON.parse(lines[0]),metrics=JSON.parse(lines[1]);Object.assign(lastNative,{readyReply:lines[0],replyLine:lines[1],ready,metrics});
       if(ready.status!=='ready'||ready.protocol!=='RCL_COMPILER_ABI_FILES_V1'||ready.pid!==trace.pid||ready.token!==token||metrics.pid!==trace.pid||metrics.token!==token||metrics.request!==1)throw new Error('RCLC_SQLITE_COMPILER_REPLY_BINDING');
-      if(metrics.status!=='ok'){const e=new Error(metrics.code+':'+metrics.message);e.code=metrics.code;throw e;}
-      if(metrics.output!==directory+'/'+outputName||metrics.instructionBudget!==300000000||!(metrics.executedInstructions>0)||!(metrics.instance>0))throw new Error('RCLC_SQLITE_COMPILER_METRICS');
-      const output=fs.readFileSync(path.join(directory,outputName));if(output.length!==metrics.bytes)throw new Error('RCLC_SQLITE_COMPILER_BYTES');lastNative.artifactHash=sha(output);return output;
+      if(metrics.status==='error'){const e=new Error(metrics.code+':'+metrics.message);e.code=metrics.code;throw e;}
+      if (metrics.status !== 'ok' || metrics.output !== directory + '/' + outputName || metrics.instructionBudget !== 300_000_000
+        || !Number.isSafeInteger(metrics.executedInstructions) || metrics.executedInstructions < 1
+        || metrics.executedInstructions > metrics.instructionBudget || !Number.isSafeInteger(metrics.instance) || metrics.instance < 1) {
+        throw new Error('RCLC_SQLITE_COMPILER_METRICS');
+      }
+      const output=fs.readFileSync(path.join(directory,outputName));if(output.length!==metrics.bytes)throw new Error('RCLC_SQLITE_COMPILER_BYTES');
+      try { validateNativeCompilerArtifact(output); }
+      catch (cause) {
+        const code = 'RCLC_SQLITE_COMPILER_OUTPUT_INVALID';
+        throw Object.assign(new Error(code, { cause }), { code });
+      }
+      lastNative.artifactHash=sha(output);return output;
     }catch(error){lastFailure=error;throw error;}
   }
   function executeSql(bytes,sourceRoot){

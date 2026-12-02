@@ -3,6 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {syncBuiltinESMExports} from 'node:module';
 import {createSqliteCompilerTarget} from '../src/index.mjs';
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
@@ -49,4 +52,80 @@ test('SQLite functions self-compile supplied generations, persist jobs, rollback
     const recovered=target.compile(seed,source);committed(recovered);assert.deepEqual(recovered.bytecode,first.bytecode);
     target.dispose();assert.throws(()=>target.inspectCounts(),/RCLC_SQLITE_CLOSED/u);
   }finally{target.dispose();assert.equal(path.dirname(path.resolve(directory)),path.resolve(os.tmpdir()));assert.ok(path.basename(directory).startsWith('rcl-sqlite-compiler-test-'));fs.rmSync(directory,{recursive:true,force:true});}
+});
+
+test('SQLite rolls back malformed native receipts and bytecode from real Linux processes', { skip: !linuxHost }, async t => {
+  const target = await createSqliteCompilerTarget({ host: 'linux' });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-sqlite-receipt-'));
+  const source = 'reality SqliteReceipt { facet value : Text = "�" }';
+  const file = path.join(directory, 'input.rcl');
+  const artifact = path.join(directory, 'input.rbc');
+  const output = path.join(directory, 'out.rbc');
+  const previous = Buffer.from('previous output');
+  const bytecode = compileRealityToBytecode(source);
+  const root = compileReality(source).programRoot;
+  fs.writeFileSync(file, source);
+  fs.writeFileSync(artifact, bytecode);
+  fs.writeFileSync(output, previous);
+
+  const spawn = childProcess.spawnSync;
+  let fault, injected, rawHash;
+  t.mock.method(childProcess, 'spawnSync', (executable, args, options) => {
+    const result = spawn(executable, args, options);
+    if (!fault || result.status !== 0) return result;
+    const compile = executable === target.binding.compiler.path;
+    const execute = executable === path.resolve('native/linux/rclvm');
+    if (fault === 'artifact' && compile) {
+      const outputName = options.input.split('\n', 1)[0].split('\t')[3];
+      const staged = path.join(args[0], outputName);
+      const bytes = fs.readFileSync(staged);
+      bytes[0] = 0;
+      fs.writeFileSync(staged, bytes);
+      injected = true;
+    } else if ((fault === 'compile' && compile) || (fault === 'execute' && execute)) {
+      const raw = Buffer.from(result.stdout);
+      const needle = Buffer.from(compile ? 'compiler.output' : '�');
+      const index = raw.indexOf(needle);
+      assert.notEqual(index, -1);
+      const changed = Buffer.concat([raw.subarray(0, index), Buffer.from([0x80]), raw.subarray(index + needle.length)]);
+      rawHash = createHash('sha256').update(changed).digest('hex');
+      result.stdout = typeof result.stdout === 'string' ? changed.toString('utf8') : changed;
+      injected = true;
+    }
+    return result;
+  });
+  syncBuiltinESMExports();
+  const compile = () => target.compile(DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH, file, output);
+  try {
+    for (const [kind, operation, code] of [
+      ['compile', compile, 'RCLC_SQLITE_NATIVE_STDOUT_UTF8_INVALID'],
+      ['execute', () => target.execute(artifact, root), 'RCLC_SQLITE_NATIVE_STDOUT_UTF8_INVALID'],
+      ['artifact', compile, 'RCLC_SQLITE_COMPILER_OUTPUT_INVALID'],
+    ]) {
+      await t.test(`rolls back ${kind} and preserves existing output`, () => {
+        const before = target.inspectCounts();
+        fault = kind;
+        injected = false;
+        assert.throws(operation, error => {
+          assert.equal(error.code, code);
+          assert.equal(error.transaction.completion, 'ROLLBACK');
+          assert.equal(error.transaction.persisted, null);
+          assert.equal(error.nativeTrace.status, 0);
+          if (kind !== 'artifact') assert.equal(error.nativeTrace.stdoutHash, rawHash);
+          return true;
+        });
+        assert.equal(injected, true);
+        assert.deepEqual(target.inspectCounts(), before);
+        assert.deepEqual(fs.readFileSync(output), previous);
+      });
+    }
+    fault = undefined;
+    assert.deepEqual(compile().bytecode, bytecode);
+    assert.equal(target.execute(artifact, root).result.state.value, '�');
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    target.dispose();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
