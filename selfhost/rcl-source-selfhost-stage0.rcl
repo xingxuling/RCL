@@ -22,7 +22,7 @@ reality RCLSourceSelfHostStage0 {
 
   facet source.native_session_sha : Text = "4ba8e583e2f6f3901cbc1c6f87df8a27c6dc60ef1af0fc9de142c996387ade90"
 
-  facet source.durable_session_sha : Text = "5f652712b5439dbf378adf8114f44898edaa1bdb1d55c207c87ab64afe55547f"
+  facet source.durable_session_sha : Text = "0cca04cfa88df4a33792864792f65bdf23975f9f7a59ab695826e0cf81003ccc"
 
   facet source.session_compiler_sha : Text = "ef275894b006ccefc1bfbb68ba45535b72d35889dfa53ce42dec2075334ec155"
 

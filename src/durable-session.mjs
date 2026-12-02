@@ -489,6 +489,7 @@ async function openDurableSession(directory, options, backupFiles) {
     head = record;
     revision = record.sequence;
   }
+  const committedStateRoot = () => revision === 0 ? initialStateRoot : head.afterStateRoot;
   const admitJournal = nativeInitialStateRoot => {
     initialStateRoot = nativeInitialStateRoot;
     if (backupFiles) {
@@ -564,7 +565,7 @@ async function openDurableSession(directory, options, backupFiles) {
           || record.resultRoot !== resultIdentity(program.programRoot, record.result, revision, record.format)
           || commandIdentity(program.programRoot, record.result.command, revision) !== commandIdentity(program.programRoot, command, revision)
           || semanticStateRootForAlgorithm(record.result.state, algorithm) !== record.afterStateRoot
-          || record.beforeStateRoot !== (revision === 0 ? genesis.initialStateRoot : head.afterStateRoot)) {
+          || record.beforeStateRoot !== committedStateRoot()) {
         throw sessionError('RCL_SESSION_JOURNAL_COMMAND_BINDING_MISMATCH');
       }
       recordCommit(requestId, record);
@@ -575,17 +576,16 @@ async function openDurableSession(directory, options, backupFiles) {
         const segment = readArchive(index);
         const expected = checkpointResume({ root: checkpoint.archives[index].checkpointRoot, manifest: {
           revision, journalRoot: head.root, sessionId, programRoot: program.programRoot,
-          stateRoot: revision === 0 ? initialStateRoot : head.afterStateRoot, stateRootAlgorithm: algorithm,
+          stateRoot: committedStateRoot(), stateRootAlgorithm: algorithm,
         } });
         verifyRecord(segment[0]);
         if (segment[0].root !== expected.root) throw sessionError('RCL_SESSION_CHECKPOINT_ARCHIVE_BOUNDARY_MISMATCH');
         for (let entry = 1; entry < segment.length; entry++) admit(segment[entry]);
       }
-      const admittedState = revision === 0 ? initialStateRoot : head.afterStateRoot;
       if (legacyGenesis || checkpoint.manifest.revision !== revision
           || checkpoint.manifest.genesisRoot !== genesisRoot || checkpoint.manifest.initialStateRoot !== initialStateRoot
           || checkpoint.manifest.journalRoot !== head.root || checkpoint.manifest.sessionId !== sessionId
-          || checkpoint.manifest.stateRoot !== admittedState) throw sessionError('RCL_SESSION_CHECKPOINT_PREFIX_BINDING_MISMATCH');
+          || checkpoint.manifest.stateRoot !== committedStateRoot()) throw sessionError('RCL_SESSION_CHECKPOINT_PREFIX_BINDING_MISMATCH');
       baseRevision = revision;
       for (let index = 1; index < journal.records.length; index++) admit(journal.records[index]);
     }
@@ -691,7 +691,7 @@ async function openDurableSession(directory, options, backupFiles) {
           format: checkpoint?.chained ? RCL_SESSION_CHECKPOINT_CHAIN_HISTORY_FORMAT
             : checkpoint ? RCL_SESSION_CHECKPOINT_HISTORY_FORMAT : candidate ? RCL_SESSION_HISTORY_V3_CANDIDATE_FORMAT : RCL_SESSION_HISTORY_FORMAT,
           sessionId, programRoot: program.programRoot,
-          revision, journalRoot: head.root, stateRoot: engine.snapshot().stateRoot,
+          revision, journalRoot: head.root, stateRoot: committedStateRoot(),
           stateRootAlgorithm: algorithm, fromRevision, limit,
           previousRoot: fromRevision === 1 ? genesisRoot : records[fromRevision - 2].root,
           nextRevision: next <= revision ? next : null, entries,
