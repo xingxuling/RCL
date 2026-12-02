@@ -114,6 +114,35 @@ test('SQLite verifies stored artifacts and source text before using their hash k
       assert.deepEqual(fs.readFileSync(output), previous);
     } finally { storeArtifact(bytecode); }
   });
+  await t.test('returns the committed snapshot even when another connection changes the row immediately after commit', caseTest => {
+    const exec = DatabaseSync.prototype.exec;
+    const extraHash = digest(mutated);
+    let changed = false;
+    caseTest.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+      const result = exec.call(this, sql);
+      if (!changed && sql === 'COMMIT' && this !== database) {
+        changed = true;
+        storeArtifact(mutated);
+        database.prepare('INSERT INTO artifacts(hash,bytecode) VALUES (?,?)').run(extraHash, mutated);
+      }
+      return result;
+    });
+    try {
+      const result = compile(output);
+      assert.equal(changed, true);
+      assert.equal(result.transaction.completion, 'COMMIT');
+      assert.equal(result.transaction.persisted.outputHash, digest(bytecode));
+      assert.equal(result.transaction.after.artifacts, before.artifacts);
+      assert.equal(target.inspectCounts().artifacts, before.artifacts + 1);
+      assert.equal(target.inspectJob(result.transaction.id).outputHash, extraHash);
+      assert.deepEqual(result.bytecode, bytecode);
+      assert.deepEqual(fs.readFileSync(output), bytecode);
+    } finally {
+      caseTest.mock.restoreAll();
+      storeArtifact(bytecode);
+      database.prepare('DELETE FROM artifacts WHERE hash=?').run(extraHash);
+    }
+  });
   assert.deepEqual(compile(output).bytecode, bytecode);
   assert.equal(target.execute(artifact, decoded.sourceRoot).result.state.value, 5);
 });

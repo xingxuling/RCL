@@ -143,10 +143,11 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
     return{record:r,inputHash:sha(Buffer.from(input.bytecode)),sourceHash:source?sha(source.source):null,outputHash:output?sha(Buffer.from(output.bytecode)):null,resultHash:sha(r.result)};
   }
   function transaction(kind,input,source,sourceRoot,expectedArtifactHash){
-    guard();const id=randomUUID(),before=stats(),beforeInvocations=sqlInvocations,inputHash=sha(input),sourceHash=source===null?null:sha(source);lastNative=undefined;lastFailure=undefined;
-    const trace={id,kind,session,begin:'BEGIN IMMEDIATE',before,sqlFunction:kind==='compile'?'rcl_compile':'rcl_execute',sql:kind==='compile'?COMPILE_SQL:EXECUTE_SQL,inputHash,sourceHash,sourceRoot:sourceRoot??null,expectedArtifactHash:expectedArtifactHash??null};
+    guard();const id=randomUUID(),wasTransaction=db.isTransaction,beforeInvocations=sqlInvocations,inputHash=sha(input),sourceHash=source===null?null:sha(source);lastNative=undefined;lastFailure=undefined;
+    const trace={id,kind,session,begin:'BEGIN IMMEDIATE',sqlFunction:kind==='compile'?'rcl_compile':'rcl_execute',sql:kind==='compile'?COMPILE_SQL:EXECUTE_SQL,inputHash,sourceHash,sourceRoot:sourceRoot??null,expectedArtifactHash:expectedArtifactHash??null};
     db.exec('BEGIN IMMEDIATE');
     try{
+      trace.before = { ...stats(), isTransaction: wasTransaction };
       putArtifact(input);let output,resultText;
       if(kind==='compile'){
         putSource(sourceHash, source);
@@ -158,10 +159,17 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
       db.prepare('INSERT INTO jobs(id,kind,input_hash,source_hash,output_hash,source_root,state_root,result) VALUES (?,?,?,?,?,?,?,?)')
         .run(id,kind,inputHash,sourceHash,outputHash,kind==='execute'?result.sourceRoot:null,kind==='execute'?result.stateRoot:null,resultText);
       const staged=row(id);trace.stagedRecord=staged;trace.nativeCapturedBeforeCommit=!!lastNative;
-      db.exec('COMMIT');trace.completion='COMMIT';trace.after=stats();trace.sqlInvocations=sqlInvocations-beforeInvocations;trace.persisted=persisted(row(id));
-      if(trace.sqlInvocations!==1||!trace.nativeCapturedBeforeCommit||trace.after.isTransaction)throw new Error('RCLC_SQLITE_COMMIT_BINDING');
-      // Return compiler artifacts read back from SQLite, after the commit.
-      if(output)output=Buffer.from(db.prepare('SELECT bytecode FROM artifacts WHERE hash=?').get(outputHash).bytecode);
+      trace.sqlInvocations = sqlInvocations - beforeInvocations;
+      if (trace.sqlInvocations !== 1 || !trace.nativeCapturedBeforeCommit) throw new Error('RCLC_SQLITE_COMMIT_BINDING');
+      // Capture the exact rows and output while this transaction still owns the write lock.
+      const committedRows = persisted(staged);
+      const committedCounts = stats();
+      if (output) output = Buffer.from(db.prepare('SELECT bytecode FROM artifacts WHERE hash=?').get(outputHash).bytecode);
+      db.exec('COMMIT');
+      trace.completion = 'COMMIT';
+      trace.after = { ...committedCounts, isTransaction: db.isTransaction };
+      trace.persisted = committedRows;
+      if (trace.after.isTransaction) throw new Error('RCLC_SQLITE_COMMIT_BINDING');
       return{bytecode:output,result:kind==='execute'?result:undefined,nativeTrace:structuredClone(lastNative),transaction:trace};
     }catch(error){
       if(trace.completion==='COMMIT'){error.nativeTrace=lastNative?structuredClone(lastNative):null;error.transaction=trace;throw error;}
