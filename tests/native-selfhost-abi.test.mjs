@@ -18,6 +18,23 @@ import { runReality } from '../src/runtime.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
+test('a native compiler exit without a fresh artifact cannot report a retained output as success', { skip: process.platform === 'win32' }, () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-native-stale-output-test-'));
+  try {
+    const compilerPath = path.join(directory, 'no-output');
+    const sourcePath = path.join(directory, 'source.rcl');
+    const outputPath = path.join(directory, 'program.rbc');
+    const retained = Buffer.from('retained-output');
+    fs.writeFileSync(compilerPath, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    fs.writeFileSync(sourcePath, 'reality FreshOutput { facet value : Number = 42 }');
+    fs.writeFileSync(outputPath, retained);
+    assert.throws(() => runNativeCompiler(path.join(ROOT, 'selfhost/compiler.rbc'), sourcePath, outputPath, { compilerPath }), {
+      code: 'RCL_NATIVE_COMPILER_OUTPUT',
+    });
+    assert.deepEqual(fs.readFileSync(outputPath), retained);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
 function assemblePushStressBytecode(pushCount) {
   const strings = ['NativeStackLimitStress', 'native:stack-limit'];
   const stringBytes = strings.map(value => Buffer.from(value));
