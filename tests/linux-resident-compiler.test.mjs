@@ -19,6 +19,7 @@ test('Linux resident compiler self-hosts and recovers while keeping one native p
     fs.writeFileSync(compilerSource, readSelfHostedCompilerSource());
     const c1 = path.join(directory, 'c1.rbc');
     const first = await compiler.compile(seed, compilerSource, c1);
+    fs.chmodSync(c1, 0o400);
     const second = await compiler.compile(c1, compilerSource);
     const reference = fs.readFileSync(seed);
     assert.deepEqual(first.bytecode, reference);
@@ -68,6 +69,7 @@ test('Linux resident compiler self-hosts and recovers while keeping one native p
     assert.equal(compiled.compilerTrace.instance, first.compilerTrace.instance);
     assert.deepEqual(compiled.bytecode, compileRealityToBytecode(source));
     assert.deepEqual(fs.readFileSync(c1), compiled.bytecode);
+    assert.equal(fs.statSync(c1).mode & 0o777, 0o400);
     assert.equal(executed.state.result, 42);
     assert.equal(executed.stateRootVerified, true);
     assert.equal(executed.sourceRoot, programRoot);
