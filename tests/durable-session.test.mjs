@@ -322,6 +322,37 @@ test('a partial journal append rejects queued work and preserves the committed p
   } finally { await session?.close(); fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('a fully written but unacknowledged command retries exactly once after native replay', async () => {
+  const directory = temp(), open = fs.openSync, sync = fs.fsyncSync;
+  let session;
+  try {
+    session = await openDurableRealitySession(directory, { source });
+    const journal = path.join(directory, 'journal.jsonl');
+    let appendFd;
+    fs.openSync = (file, flags, ...options) => {
+      const fd = open(file, flags, ...options);
+      if (file === journal && typeof flags === 'number' && (flags & fs.constants.O_APPEND)) appendFd = fd;
+      return fd;
+    };
+    fs.fsyncSync = fd => {
+      sync(fd);
+      if (fd === appendFd) throw Object.assign(new Error('journal synchronization status lost'), { code: 'EIO' });
+    };
+    try { await assert.rejects(session.invoke(first), { code: 'RCL_SESSION_DURABILITY_UNCERTAIN' }); }
+    finally { fs.openSync = open; fs.fsyncSync = sync; }
+    await session.close(); session = null;
+    const recorded = fs.readFileSync(journal);
+    assert.equal(recorded.at(-1), 0x0a);
+    const [, receipt] = recorded.toString('utf8').trimEnd().split('\n').map(JSON.parse);
+    session = await openDurableRealitySession(directory, { expectedJournalRoot: receipt.root, minimumRevision: 1 });
+    const retried = await session.invoke(first);
+    assert.equal(retried.replayed, true);
+    assert.deepEqual(retried.receipt, receipt);
+    assert.equal(retried.result.state['counter.value'], 3);
+    assert.deepEqual(fs.readFileSync(journal), recorded);
+  } finally { await session?.close(); fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('a journal disappearing during append is not recreated around a new command', async () => {
   const directory = temp(), open = fs.openSync;
   let session;
