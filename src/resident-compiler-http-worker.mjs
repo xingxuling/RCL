@@ -9,6 +9,7 @@ import {createLinuxResidentCompiler} from './linux-resident-compiler.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {createResidentSequenceCompiler} from './resident-sequence-compiler.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
+import {decodeUtf8} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 const [directory,token,host='windows']=process.argv.slice(2),owned=path.resolve(directory??'');
 if(path.dirname(owned)!==path.resolve(os.tmpdir())||!path.basename(owned).startsWith('rcl-resident-http-')||!/^[0-9a-f]{64}$/u.test(token??''))throw new Error('RCLC_HTTP_OWNED_SCOPE');
@@ -52,12 +53,15 @@ const server=http.createServer(async(request,response)=>{
         sourceHash:body.sourceHash,compilerHash:body.compilerHash,artifactHash:sha(result.bytecode),bytecodeBase64:result.bytecode.toString('base64'),nativeCompilerTrace:result.compilerTrace});return;
     }
     const artifact=decode(body,'bytecodeBase64','artifactHash');if(!/^[0-9a-f]{64}$/u.test(body.sourceRoot??''))throw new Error('RCLC_HTTP_SOURCE_ROOT');
-    const native=await withCompilerRequestFiles(owned,[[body.artifactHash+'.rbc',artifact]],file=>new Promise(resolve=>{
-      const child=execFile(vm,[file],{encoding:'utf8',windowsHide:true,timeout:300000,maxBuffer:32*1024*1024,
+    const { stdoutBytes, stderrBytes, ...execution } = await withCompilerRequestFiles(owned,[[body.artifactHash+'.rbc',artifact]],file=>new Promise(resolve=>{
+      const child=execFile(vm,[file],{encoding:'buffer',windowsHide:true,timeout:300000,maxBuffer:32*1024*1024,
         env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}},
-        (error,stdout,stderr)=>resolve({pid:child.pid,command:vm,args:[file],status:error?(Number.isInteger(error.code)?error.code:null):0,signal:error?.signal??null,stdout,stderr}));
+        (error, stdout, stderr) => resolve({ pid: child.pid, command: vm, args: [file], status: error ? (Number.isInteger(error.code) ? error.code : null) : 0,
+          signal: error?.signal ?? null, stdoutBytes: stdout ?? Buffer.alloc(0), stderrBytes: stderr ?? Buffer.alloc(0) }));
     }));
-    native.stdoutHash=sha(native.stdout);native.stderrHash=sha(native.stderr);
+    const stdout = execution.status === 0 ? decodeUtf8(stdoutBytes, 'RCLC_HTTP_NATIVE_UTF8_INVALID') : stdoutBytes.toString('utf8');
+    const stderr = execution.status === 0 ? decodeUtf8(stderrBytes, 'RCLC_HTTP_NATIVE_UTF8_INVALID') : stderrBytes.toString('utf8');
+    const native = { ...execution, stdout, stderr, stdoutHash: sha(stdoutBytes), stderrHash: sha(stderrBytes) };
     if(native.status!==0){const error=new Error(native.stdout+'\n'+native.stderr);error.nativeExecutionTrace=native;throw error;}
     const result=verifyNativeSemanticStateRoot(JSON.parse(native.stdout),{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});
     if(result.sourceRoot!==body.sourceRoot)throw new Error('RCLC_HTTP_EXECUTION_SOURCE_BINDING');

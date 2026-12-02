@@ -7,6 +7,8 @@ import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
+import {RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
+import {decodeUtf8} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 
 /** Dynamic compiler generations through a separate authenticated HTTP worker. */
@@ -31,8 +33,10 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
     if(closed)throw new Error('RCLC_HTTP_CLOSED');
     const data=body===undefined?undefined:JSON.stringify({...body,requestId:randomUUID()});
     const response=await fetch(endpoint+route,{method:data===undefined?'GET':'POST',headers:{authorization:'Bearer '+overrideToken,...(data===undefined?{}:{'content-type':'application/json'})},body:data,signal:AbortSignal.timeout(300000)});
-    const replyText=await response.text(),reply=JSON.parse(replyText);
-    const trace={route,requestHash:data===undefined?null:sha(data),replyHash:sha(replyText),status:response.status,reply};
+    const replyBytes = Buffer.from(await response.arrayBuffer());
+    const replyText = decodeUtf8(replyBytes, 'RCLC_HTTP_REPLY_UTF8_INVALID');
+    const reply = JSON.parse(replyText.startsWith('\uFEFF') ? replyText.slice(1) : replyText);
+    const trace={route,requestHash:data===undefined?null:sha(data),replyHash:sha(replyBytes),status:response.status,reply};
     if(reply.serverPid!==child.pid)throw new Error('RCLC_HTTP_WORKER_BINDING');
     if(!response.ok||!reply.ok){const error=new Error(reply.code+':'+(reply.message??''));error.code=reply.code;error.httpTrace=trace;throw error;}
     if(data!==undefined&&(reply.requestHash!==sha(data)||reply.requestId!==JSON.parse(data).requestId))throw new Error('RCLC_HTTP_REPLY_BINDING');
@@ -63,7 +67,8 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
     execute(file,sourceRoot){return exclusive(async()=>{
       const started=performance.now(),bytecode=fs.readFileSync(file),{reply,trace}=await request('/execute',{artifactHash:sha(bytecode),bytecodeBase64:bytecode.toString('base64'),sourceRoot});
       if(reply.artifactHash!==sha(bytecode)||reply.result.sourceRoot!==sourceRoot||reply.nativeExecutionTrace.status!==0)throw new Error('RCLC_HTTP_EXECUTE_BINDING');
-      return{result:reply.result,ms:performance.now()-started,nativeExecutionTrace:reply.nativeExecutionTrace,httpTrace:trace};
+      const result = verifyNativeSemanticStateRoot(reply.result, { requireNativeRoot: true, expectedAlgorithm: RCL_SEMANTIC_STATE_ROOT_V2 });
+      return{result,ms:performance.now()-started,nativeExecutionTrace:reply.nativeExecutionTrace,httpTrace:trace};
     });},
     inspectHealth:()=>request('/health'),
     async verifyUnauthorizedRejection(){try{await request('/health',undefined,'0'.repeat(64));}catch(error){if(error.code==='RCLC_HTTP_AUTHORITY_DENIED')return error.httpTrace;throw error;}throw new Error('RCLC_HTTP_AUTHORITY_NOT_REJECTED');},

@@ -12,7 +12,7 @@ const linuxHost=process.platform==='linux'&&process.arch==='x64';
 
 test('authenticated HTTP worker self-compiles dynamic generations, owns native execution and recovers after rejection',{
   skip:!linuxHost&&process.platform!=='win32',
-},async()=>{
+},async(t)=>{
   const target=await createResidentCompilerHttpTarget({host:linuxHost?'linux':'windows'});
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-http-compiler-test-'));
   try{
@@ -38,6 +38,33 @@ test('authenticated HTTP worker self-compiles dynamic generations, owns native e
     assert.deepEqual(fs.readFileSync(seedCopy), fs.readFileSync(seed));
     const artifact=file+'.rbc',compiled=await target.compile(seed,file,artifact);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));
     const executed=await target.execute(artifact,compileReality(text).programRoot);assert.equal(executed.result.state.value,11);assert.equal(executed.nativeExecutionTrace.status,0);
+    const unicodeSource = 'reality Reply { facet value : Text = "\uFFFD" }';
+    const unicodeRoot = compileReality(unicodeSource).programRoot;
+    const unicode = path.join(directory, 'unicode.rbc');
+    fs.writeFileSync(unicode, compileRealityToBytecode(unicodeSource));
+    assert.equal((await target.execute(unicode, unicodeRoot)).result.state.value, '\uFFFD');
+    const fetchResponse = globalThis.fetch;
+    let fault = 'utf8';
+    const intercept = t.mock.method(globalThis, 'fetch', async (...args) => {
+      const response = await fetchResponse(...args);
+      if (args[0] !== target.binding.endpoint + '/execute') return response;
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (fault === 'utf8') {
+        const scalar = Buffer.from('\uFFFD');
+        const index = bytes.indexOf(scalar);
+        assert.ok(index >= 0);
+        const corrupt = Buffer.concat([bytes.subarray(0, index), Buffer.from([0x80]), bytes.subarray(index + scalar.length)]);
+        return new Response(corrupt, { status: response.status });
+      }
+      const payload = JSON.parse(bytes.toString('utf8'));
+      payload.result.state.value = 'changed in transit';
+      return new Response(JSON.stringify(payload), { status: response.status });
+    });
+    try {
+      await assert.rejects(() => target.execute(unicode, unicodeRoot), { code: 'RCLC_HTTP_REPLY_UTF8_INVALID' });
+      fault = 'state';
+      await assert.rejects(() => target.execute(unicode, unicodeRoot), { code: 'RCL_NATIVE_STATE_ROOT_MISMATCH' });
+    } finally { intercept.mock.restore(); }
     const staged=executed.nativeExecutionTrace.args[0],workspace=path.dirname(path.dirname(staged));
     assert.equal(fs.existsSync(path.dirname(staged)),false);
     assert.deepEqual(fs.readdirSync(workspace),[]);
