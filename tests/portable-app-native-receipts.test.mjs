@@ -91,4 +91,33 @@ for (const [name, createTarget, encodingError] of targets) {
       finally { fs.rmSync(directory, { recursive: true, force: true }); }
     }
   });
+
+  test(`${name} cleans its generated source and bytecode after successful and failed measurement`, { skip: !enabled }, async t => {
+    const target = await createTarget({ host: linux ? 'linux' : 'windows' });
+    const measure = target.infer ?? target.analyse;
+    const used = [];
+    let corrupt = false;
+    try {
+      const spawn = childProcess.spawnSync;
+      t.mock.method(childProcess, 'spawnSync', function (command, args, options) {
+        const child = spawn.call(this, command, args, options);
+        if (args.length === 1 && /^rclvm(?:\.exe)?$/iu.test(path.basename(command)) && args[0].endsWith('.rcl.rbc')) {
+          used.push(args[0]);
+          if (corrupt) child.stdout = Buffer.from([0x80]);
+        }
+        return child;
+      });
+      syncBuiltinESMExports();
+
+      assert.deepEqual((await measure([1, 2])).samples, [1, 2]);
+      corrupt = true;
+      await assert.rejects(() => measure([1, 2]), { code: encodingError });
+      assert.equal(used.length, 2);
+      for (const artifact of used) assert.equal(fs.existsSync(path.dirname(artifact)), false);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      await target.dispose();
+    }
+  });
 }

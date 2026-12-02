@@ -11,7 +11,7 @@ import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
 import {runBoundNativeProcess} from './native-vm-process.mjs';
-import {withCompilerRequestFiles} from './compiler-request-files.mjs';
+import {withCompilerRequestFilesSync} from './compiler-request-files.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),GATE='examples/runtime-hosts/scientific-gate.rcl',KERNEL='examples/scientific/statistics.rcl',WORKER='native/scientific-runtime/oracle.py';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex'),cache=new Map();
 const fail=code=>Object.assign(new Error(JSON.stringify({code})),{code});
@@ -97,9 +97,14 @@ export async function createPortableScientificTarget(options={}){
   async function analyse(input,template=kernel){
     validateVector(input);
     const values = input.slice();
-    const text=bindScientificSamples(template,values),file=path.join(directory,randomUUID()+'.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,text);
-    const compilation=native.compile(file,artifact);if(!compilation.bytecode.equals(compileRealityToBytecode(text)))throw fail('RCL_SCIENCE_ANALYSIS_PARITY');
-    const execution=runNative(artifact,compileReality(text).programRoot),independent=await observer.observe(values);
+    const text = bindScientificSamples(template, values);
+    const { compilation, execution } = withCompilerRequestFilesSync(directory, [['analysis.rcl', text]], file => {
+      const artifact = file + '.rbc';
+      const compilation = native.compile(file, artifact);
+      if (!compilation.bytecode.equals(compileRealityToBytecode(text))) throw fail('RCL_SCIENCE_ANALYSIS_PARITY');
+      return { compilation, execution: runNative(artifact, compileReality(text).programRoot) };
+    });
+    const independent = await observer.observe(values);
     observerRecords.push(structuredClone(independent));
     const expected=independent.result,errors={};for(const[key,value]of Object.entries(expected)){const measured=execution.result.state['result.'+key];if(!Number.isFinite(measured))throw fail('RCL_SCIENCE_ANALYSIS_VALUE');errors[key]=Math.abs(measured-value)/(1+Math.abs(value));}
     return{samples:values,vectorHash:scientificVectorHash(values),templateHash:sha(template),sourceHash:sha(text),sourceRoot:execution.result.sourceRoot,artifactHash:sha(compilation.bytecode),compileMs:compilation.ms,
@@ -116,7 +121,7 @@ export async function createPortableScientificTarget(options={}){
     async execute(file,sourceRoot,options={}){ready();const started=performance.now(),nonce=randomUUID(),ledgerStart=ledger.length,bytes=fs.readFileSync(file),artifactHash=sha(bytes);let admitted=false,execution,analysis,entry;
       busy = true;
       try{
-        execution = await withCompilerRequestFiles(directory, [[artifactHash + '.rbc', bytes]], artifact => runNative(artifact, sourceRoot));
+        execution = withCompilerRequestFilesSync(directory, [[artifactHash + '.rbc', bytes]], artifact => runNative(artifact, sourceRoot));
         const samples=numericMeasurements(execution.result.state);entry=await invoke({rule:'prepare',inputs:{'event.source_root':sourceRoot,'event.sample_count':samples.length}});
         if(entry.status!=='realized')throw fail('RCL_SCIENCE_NOT_PREPARED');admitted=true;analysis=await analyse(samples,options.analysisSource??kernel);
         const completion=await invoke({rule:'publish',inputs:{'event.source_root':sourceRoot,'event.analysis_root':analysis.result.stateRoot,'event.sample_count':samples.length,'event.error':analysis.maxError}});
