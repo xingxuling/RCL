@@ -54,7 +54,10 @@ async function createObserver(python){
   const startTimer=setTimeout(()=>{readyReject(fail('RCL_SCIENCE_OBSERVER_START_TIMEOUT'));child.kill();},10000);
   try{await ready;}catch(error){child.kill();await closed;throw error;}finally{clearTimeout(startTimer);}
   return{binding,
-    async observe(values){const id=randomUUID(),started=performance.now();const payload=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(id);reject(fail('RCL_SCIENCE_OBSERVER_TIMEOUT'));},5000);pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({id,operation:'observe',values})+'\n');});
+    async observe(values){const id=randomUUID(),started=performance.now();
+      const numbers=values.map(value=>Object.is(value,-0)?'-0.0':JSON.stringify(value));
+      const wire=`{"id":${JSON.stringify(id)},"operation":"observe","values":[${numbers.join(',')}]}\n`;
+      const payload=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(id);reject(fail('RCL_SCIENCE_OBSERVER_TIMEOUT'));},5000);pending.set(id,{resolve,reject,timer});child.stdin.write(wire);});
       if(payload.status!=='OK')throw fail(payload.code??'RCL_SCIENCE_OBSERVER_FAILED');if(payload.processPid!==child.pid||payload.vectorHash!==scientificVectorHash(values))throw fail('RCL_SCIENCE_OBSERVER_BINDING');
       return{...payload,ms:performance.now()-started};},
     async close(){child.stdin.end(JSON.stringify({operation:'close'})+'\n');return closed;}};
