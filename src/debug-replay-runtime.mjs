@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { matchesDebugSourceFile } from './debug-source-path.mjs';
 import { tryCompileReality } from './compiler.mjs';
 import { compileRealityToBytecode, decodeBytecode, OPCODES } from './bytecode.mjs';
 import { nativeExecutionDiagnostic, runNativeBytecode } from './native-vm.mjs';
@@ -92,14 +93,7 @@ function expressionNodeId(kind, facetPath, index, payload = {}) {
 
 export function matchesDebugSourceLocation(source, requested) {
   if (!source || !requested) return false;
-  if (requested.file) {
-    if (typeof requested.file !== 'string' || typeof source.file !== 'string' || !source.file) return false;
-    const actualPath = source.file.replaceAll('\\', '/');
-    const requestedPath = requested.file.replaceAll('\\', '/');
-    if (requestedPath.includes('/')) {
-      if (path.posix.normalize(requestedPath) !== path.posix.normalize(actualPath)) return false;
-    } else if (requestedPath !== path.posix.basename(actualPath)) return false;
-  }
+  if (requested.file && !matchesDebugSourceFile(source.file, requested.file)) return false;
   if (requested.line != null && Number(requested.line) !== Number(source.line)) return false;
   if (requested.column != null && Number(requested.column) !== Number(source.column)) return false;
   return true;

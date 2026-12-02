@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { parseDebugSourcePath } from './debug-source-path.mjs';
 import { buildFacetOccurrences } from './lsp-facet-occurrences.mjs';
 import { compileReality } from './compiler.mjs';
 import { RCLError } from './errors.mjs';
@@ -632,18 +633,9 @@ function dapSourceFromFrame(frame, fallbackUri = null) {
   let file = frame?.source?.file ?? fallbackUri ?? null;
   let pathStyle = path;
   if (typeof file === 'string' && file) {
-    if (file.startsWith('file://')) {
-      const url = new URL(file);
-      const windows = Boolean(url.hostname) || /^\/[A-Za-z]:\//u.test(url.pathname);
-      file = fileURLToPath(url, { windows });
-      pathStyle = windows ? path.win32 : path.posix;
-    } else if (/^[A-Za-z]:[\\/]|^\\\\/u.test(file)) {
-      pathStyle = path.win32;
-    } else if (path.posix.isAbsolute(file)) {
-      pathStyle = path.posix;
-    } else {
-      file = path.resolve(file);
-    }
+    const recorded = parseDebugSourcePath(file);
+    file = recorded.pathStyle ? recorded.file : path.resolve(recorded.file);
+    pathStyle = recorded.pathStyle ?? path;
   }
   return {
     name: (typeof file === 'string' && pathStyle.basename(file)) || 'debug-replay.rcl',

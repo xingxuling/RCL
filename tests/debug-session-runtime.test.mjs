@@ -14,6 +14,7 @@ import {
   runExecutionTrace,
   normalizeDebugConfig,
   buildDebugSessionFromTrace,
+  querySourceMapRuntime,
   runDebugSession,
   stepDebugSession,
   writeDebugSessionReports,
@@ -76,6 +77,32 @@ test('debug source selectors distinguish qualified paths and preserve filename-o
     assert.deepEqual([...breakpointIds].sort(), expected);
     assert.deepEqual([...traceWatchIds].sort(), expected.map(id => `trace-${id}`));
     assert.deepEqual(watchExpressionIds.sort(), expected);
+  }
+});
+
+test('debug source selectors recognize a file URL and its recorded filesystem path', () => {
+  const cases = [
+    ['file:///C:/recorded/src/example%20file.rcl', String.raw`C:\recorded\src\example file.rcl`, String.raw`C:\other\example file.rcl`],
+    [String.raw`C:\recorded\src\example file.rcl`, 'file:///C:/recorded/src/example%20file.rcl', '/C:/recorded/src/example file.rcl'],
+    ['file:///recorded/src/example%20file.rcl', '/recorded/src/example file.rcl', '/other/example file.rcl'],
+    ['file://server/share/example%20file.rcl', String.raw`\\server\share\example file.rcl`, '/server/share/example file.rcl'],
+  ];
+  const source = 'reality SourceUrl {\n facet value : Number = 1\n}';
+  for (const [sourceFile, equivalent, other] of cases) {
+    const bindings = [
+      ['equivalent', equivalent], ['basename', 'example file.rcl'], ['different', other], ['invalid', 'file:///bad%2Fname.rcl'],
+    ].map(([id, file]) => ({ id, kind: 'source-location', location: { file, line: 2 } }));
+    const debugConfig = { breakpoints: bindings, watchExpressions: bindings, stepDefaults: { startFrameIndex: 10000 } };
+    const result = runDebugSession({ source, sourceFile, typeModuleSources: {}, debugConfig });
+    assert.equal(result.ok, true);
+    const breakpoints = new Set(result.session.frames.flatMap(frame => frame.breakHits.map(hit => hit.id)));
+    const traceWatches = new Set(result.trace.events.filter(event => event.kind === 'watchpoint.hit').map(event => event.watchpointId));
+    const watchExpressions = result.session.cursorVariableWindow.watches.filter(item => item.count > 0).map(item => item.id);
+    assert.deepEqual([...breakpoints].sort(), ['basename', 'equivalent'], sourceFile);
+    assert.deepEqual([...traceWatches].sort(), ['trace-basename', 'trace-equivalent'], sourceFile);
+    assert.deepEqual(watchExpressions.sort(), ['basename', 'equivalent'], sourceFile);
+    assert.equal(querySourceMapRuntime(result.sourceMapRuntime, { location: { file: equivalent, line: 2 } }).ok, true);
+    assert.equal(querySourceMapRuntime(result.sourceMapRuntime, { location: { file: other, line: 2 } }).ok, false);
   }
 });
 
