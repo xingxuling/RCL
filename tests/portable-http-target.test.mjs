@@ -1,9 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {createExecutionContextTarget, createPortableHttpTarget} from '../src/index.mjs';
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
@@ -11,6 +13,53 @@ import {compileRealityToBytecode} from '../src/bytecode.mjs';
 const linuxHost = process.platform === 'linux' && process.arch === 'x64';
 const options = linuxHost ? { host: 'linux' } : undefined;
 const supported = process.platform === 'win32' || linuxHost;
+
+test('HTTP client rejects malformed UTF-8 on either side of its loopback exchange', async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-wire-utf8-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const client = fileURLToPath(new URL('../src/portable-http-client.mjs', import.meta.url));
+  const valid = Buffer.from(JSON.stringify({ ok: true, value: '\uFFFD' }));
+  const replacement = Buffer.from('\uFFFD');
+  const offset = valid.indexOf(replacement);
+  const malformed = Buffer.concat([valid.subarray(0, offset), Buffer.from([0x80]), valid.subarray(offset + replacement.length)]);
+  let body = Buffer.concat([Buffer.from('\uFEFF'), valid]);
+  let requests = 0;
+  const server = http.createServer((request, response) => {
+    requests += 1;
+    request.resume();
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(body);
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const endpoint = 'http://127.0.0.1:' + server.address().port;
+  const runClient = args => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [client, endpoint, 'fixture', ...args], { timeout: 5000 });
+    let stdout = '', stderr = '';
+    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+    child.once('error', reject);
+    child.once('close', status => resolve({ status, stdout, stderr }));
+  });
+  const accepted = await runClient(['/health']);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.deepEqual(JSON.parse(accepted.stdout), { ok: true, value: '\uFFFD', httpStatus: 200 });
+  body = malformed;
+  const invalidReply = await runClient(['/health']);
+  assert.equal(invalidReply.status, 1);
+  assert.match(invalidReply.stderr, /RCL_HTTP_RESPONSE_UTF8_INVALID/u);
+
+  const file = path.join(directory, 'request.json');
+  fs.writeFileSync(file, malformed);
+  body = valid;
+  const invalidRequest = await runClient(['/compile', file]);
+  assert.equal(invalidRequest.status, 1);
+  assert.match(invalidRequest.stderr, /RCL_HTTP_REQUEST_UTF8_INVALID/u);
+  assert.equal(requests, 2);
+});
 
 test('HTTP execution uses the native RCL compiler, rejects unauthorized requests and binds the result to source', { skip: !supported }, ()=>{
   const target=createExecutionContextTarget('server',options);

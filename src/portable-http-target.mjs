@@ -7,6 +7,7 @@ import { performance } from 'node:perf_hooks';
 import { publishBytecode } from './native-bytecode-output.mjs';
 import { ensureNativeCompilerOutputIsSeparate } from './native-vm.mjs';
 import { RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot } from './semantic-state-root.mjs';
+import { decodeUtf8 } from './utf8-file.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -76,12 +77,15 @@ function connectWorker(directory, child, port, token) {
     try {
       if (file) fs.writeFileSync(file, JSON.stringify(value));
       result = spawnSync(process.execPath, [path.join(ROOT, 'src/portable-http-client.mjs'), endpoint, overrideToken, route, ...(file ? [file] : [])], {
-        encoding: 'utf8', timeout: 70_000, windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+        timeout: 70_000, windowsHide: true, maxBuffer: 64 * 1024 * 1024,
       });
     } finally { if (file) fs.rmSync(file, { force: true }); }
     let body;
-    try { body = JSON.parse(result.stdout); }
-    catch { throw new Error(`RCL_HTTP_CLIENT_PROTOCOL:${result.stderr || result.error?.message || ''}`); }
+    try { body = JSON.parse(decodeUtf8(result.stdout ?? Buffer.alloc(0), 'RCL_HTTP_CLIENT_UTF8_INVALID')); }
+    catch (error) {
+      const diagnostic = result.stderr?.toString('utf8') || result.error?.message || error.message;
+      throw new Error(`RCL_HTTP_CLIENT_PROTOCOL:${diagnostic}`, { cause: error });
+    }
     if (result.status !== 0 || !body.ok) throw Object.assign(new Error(JSON.stringify(body)), { code: body.code });
     if (body.pid !== undefined && body.pid !== child.pid) throw new Error('RCL_HTTP_WORKER_IDENTITY_CHANGED');
     return body;
