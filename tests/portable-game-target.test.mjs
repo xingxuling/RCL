@@ -7,11 +7,15 @@ import {createPortableGameTarget} from '../src/portable-game-target.mjs';
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
 import {gamePhysicsOracle} from '../scripts/k400-game-traces.mjs';
-test('actual native hook drives native RCL jump, motion, landing, authority rollback and process reset',async()=>{
+const linuxHost=process.platform==='linux'&&process.arch==='x64';
+test('actual native hook drives native RCL jump, motion, landing, authority rollback and process reset',{
+  skip:!linuxHost&&process.platform!=='win32',
+},async()=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-game-test-'));let target;
   try{
-    target=await createPortableGameTarget();const source='reality GameSignal { facet value : Number = 49 }',file=path.join(directory,'source.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,source);
+    target=await createPortableGameTarget({host:linuxHost?'linux':'windows'});const source='reality GameSignal { facet value : Number = 49 }',file=path.join(directory,'source.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,source);
     const compilation=await target.compile(file,artifact);assert.ok(compilation.bytecode.equals(compileRealityToBytecode(source)));const root=compileReality(source).programRoot;
+    if(linuxHost){assert.equal(compilation.gameCompileTrace.owner,'RCL_COMPILER_RBC_LINUX_NATIVE');assert.match(target.binding.nativeSourceRoot,/^[0-9a-f]{64}$/u);}
     const first=await target.execute(artifact,root);assert.equal(first.result.state.value,49);
     assert.deepEqual(first.gameTrace.frames.map(f=>f.snapshot.state['player.y']),[128,122,118]);
     for(const f of first.gameTrace.frames){assert.ok(f.hookTrace.processPid>0);assert.equal(f.hookTrace.status,0);assert.equal(f.commit.transition.actor,'engine');assert.ok(f.scene.svg.includes('<svg'));}
