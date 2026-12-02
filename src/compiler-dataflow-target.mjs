@@ -27,7 +27,12 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
   const session=randomUUID(),peers=[],workerFile='src/compiler-dataflow-worker.mjs';let busy=false,closed=false,active,disposed;
   function create(role){
     const worker=new Worker(new URL('./compiler-dataflow-worker.mjs',import.meta.url),{workerData:{role,session,host},execArgv:[]});let pending,sequence=0,readyResolve,readyReject,ended=false;
-    const ready=new Promise((resolve,reject)=>{readyResolve=resolve;readyReject=reject;});
+    const greeting = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
+    const startupTimer = setTimeout(() => {
+      const code = 'RCLC_FLOW_STARTUP_TIMEOUT';
+      readyReject(Object.assign(new Error(`${code}: ${role}`), { code }));
+    }, host === 'linux' ? 135_000 : 15_000);
+    const ready = greeting.finally(() => clearTimeout(startupTimer));
     function rejectPending(error) {
       if (!pending) return;
       const item = pending;

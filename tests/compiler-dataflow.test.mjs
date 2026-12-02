@@ -251,6 +251,43 @@ test('dataflow VM checks the bound executable and retains rejected process evide
   }
 });
 
+test('dataflow startup times out an unresponsive worker and shuts down its ready peer', { skip: !linuxHost }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-flow-timeout-'));
+  const previousTmp = process.env.TMPDIR;
+  const originalWorker = Worker;
+  const setTimer = setTimeout;
+  const exits = new Map();
+  let silent, watchdog;
+  try {
+    process.env.TMPDIR = directory;
+    workerThreads.Worker = class SilentCompiler extends originalWorker {
+      constructor(file, options) {
+        const role = options.workerData.role;
+        super(role === 'compile' ? 'setInterval(() => {}, 10_000)' : file,
+          role === 'compile' ? { ...options, eval: true } : options);
+        if (role === 'compile') silent = this;
+        exits.set(role, new Promise(resolve => this.once('exit', resolve)));
+      }
+    };
+    syncBuiltinESMExports();
+    t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) =>
+      setTimer(callback, delay === 135_000 ? 1000 : delay, ...args));
+    watchdog = setTimer(() => { silent?.terminate(); }, 5000);
+    await assert.rejects(createCompilerDataflowTarget({ host: 'linux' }), { code: 'RCLC_FLOW_STARTUP_TIMEOUT' });
+    assert.notEqual(await exits.get('compile'), 0);
+    assert.equal(await exits.get('execute'), 0);
+    assert.deepEqual(fs.readdirSync(directory), []);
+  } finally {
+    clearTimeout(watchdog);
+    t.mock.restoreAll();
+    workerThreads.Worker = originalWorker;
+    syncBuiltinESMExports();
+    if (previousTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmp;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('Linux compiler dataflow releases a ready peer when the compiler cannot start',{skip:!linuxHost},()=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-flow-missing-cc-'));
   const entry=new URL('../src/compiler-dataflow-target.mjs',import.meta.url).href;
