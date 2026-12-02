@@ -40,6 +40,8 @@ test('cold HTTP compiler uses actual supplied generations and closes every worke
     assert.notEqual(first.nativeCompilerTrace.nativePid,next.nativeCompilerTrace.nativePid);
     const denied=await target.verifyUnauthorizedRejection();ended(denied);assert.equal(denied.unauthorized.status,403);
     const file=path.join(directory,'case.rcl'),text='reality ColdCompiler { facet value : Number = 9 + 2 }';fs.writeFileSync(file,text);
+    await assert.rejects(() => target.compile(seed, file, file), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    assert.equal(fs.readFileSync(file, 'utf8'), text);
     const artifact=file+'.rbc',pendingCompile=target.compile(seed,file,artifact);
     fs.writeFileSync(file,'realty Invalid {}');
     const compiled=await pendingCompile;ended(compiled);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));

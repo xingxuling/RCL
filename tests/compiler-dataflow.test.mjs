@@ -28,6 +28,11 @@ test('actual compiler and VM workers transfer complete generations and linked pr
     const first=await pending;assert.deepEqual(first.bytecode,fs.readFileSync(seed));
     const next=await target.compile(path.join(directory,'c1.rbc'),source);assert.deepEqual(next.bytecode,first.bytecode);assert.equal(next.stageTrace.nativeCompilerTrace.nativePid,first.stageTrace.nativeCompilerTrace.nativePid);
     const file=path.join(directory,'case.rcl'),text='\uFEFFreality DataflowCompiler {\r\n facet value : Number = 9 + 2 facet label : Text = "中国😀"\r\n}';fs.writeFileSync(file,text);
+    const alias = path.join(directory, 'input-alias.rbc');
+    fs.linkSync(file, alias);
+    await assert.rejects(() => target.compile(seed, file, alias), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    await assert.rejects(() => target.compileAndExecute(seed, file, compileReality(text).programRoot, file), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+    assert.equal(fs.readFileSync(alias, 'utf8'), text);
     const linked=await target.compileAndExecute(path.join(directory,'c1.rbc'),file,compileReality(text).programRoot);assert.deepEqual(linked.compiled.bytecode,compileRealityToBytecode(text));assert.equal(linked.executed.result.state.value,11);
     assert.equal(linked.compiled.stageTrace.sourceHash,sha(fs.readFileSync(file)));
     assert.equal(linked.executed.result.state.label,'中国😀');

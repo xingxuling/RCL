@@ -7,6 +7,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {buildLinuxResidentCompiler} from './linux-resident-compiler-build.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
+import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {createResidentCompilerHttpTarget} from './resident-compiler-http-target.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 function artifact(file){
@@ -41,6 +42,7 @@ export async function createColdCompilerHttpTarget({host='windows'}={}){
   async function invoke(inputs,operation,outputFile){
     if(closed)throw new Error('RCLC_COLD_CLOSED');
     if(active)throw new Error('RCLC_COLD_BACKPRESSURE');
+    if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
     active=(async()=>{
       const started=performance.now(),invocation={format:'rcl.cold-compiler-invocation.v1',id:randomUUID(),sequence:++sequence};
       let directory,service,result,failure;
@@ -68,7 +70,10 @@ export async function createColdCompilerHttpTarget({host='windows'}={}){
         invocation.ms=performance.now()-started;
       }
       if(failure){failure.coldInvocation=invocation;throw failure;}
-      if(outputFile)publishBytecode(outputFile,result.bytecode);
+      if (outputFile) {
+        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+        publishBytecode(outputFile, result.bytecode);
+      }
       return{...result,coldInvocation:invocation,ms:invocation.ms};
     })();
     try{return await active;}finally{active=undefined;}

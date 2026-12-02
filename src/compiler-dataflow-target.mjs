@@ -4,6 +4,7 @@ import {Worker} from 'node:worker_threads';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {publishBytecode} from './native-bytecode-output.mjs';
+import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 
 /** Actual compiler and VM stage workers, linked artifacts, one bounded flow in flight. */
@@ -65,11 +66,27 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     if(reply.trace.inputHash!==sha(bytes)||reply.result.sourceRoot!==sourceRoot)throw new Error('RCLC_FLOW_EXECUTE_BINDING');return{result:reply.result,stageTrace:reply.trace,ms:performance.now()-started};
   }
   return{environment:'dataflow-runtime',binding,
-    compile:(compilerFile,sourceFile,outputFile)=>flow(async id=>{const result=await compileStage(compilerFile,sourceFile,id);if(outputFile)publishBytecode(outputFile,result.bytecode);return result;}),
+    compile:(compilerFile,sourceFile,outputFile)=>flow(async id=>{
+      const inputs = [compilerFile, sourceFile];
+      if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+      const result = await compileStage(compilerFile, sourceFile, id);
+      if (outputFile) {
+        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+        publishBytecode(outputFile, result.bytecode);
+      }
+      return result;
+    }),
     execute:(file,sourceRoot)=>flow(id=>executeStage(fs.readFileSync(file),sourceRoot,id,null)),
     compileAndExecute:(compilerFile,sourceFile,sourceRoot,outputFile)=>flow(async id=>{
+      const inputs = [compilerFile, sourceFile];
+      if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
       const compiled=await compileStage(compilerFile,sourceFile,id),edge={flowId:id,threadId:compiler.threadId,id:compiled.stageTrace.id,artifactHash:sha(compiled.bytecode)};
-      const executed=await executeStage(compiled.bytecode,sourceRoot,id,edge);if(outputFile)publishBytecode(outputFile,compiled.bytecode);return{compiled,executed,edge};
+      const executed = await executeStage(compiled.bytecode, sourceRoot, id, edge);
+      if (outputFile) {
+        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+        publishBytecode(outputFile, compiled.bytecode);
+      }
+      return { compiled, executed, edge };
     }),
     verifyInputRejection:(compilerFile,sourceFile)=>flow(async id=>{try{await compileStage(compilerFile,sourceFile,id,'0'.repeat(64));}catch(error){if(error.message==='RCLC_FLOW_SOURCE_BINDING'&&error.stageTrace?.nativeCalled===false)return{status:'PASS',stageTrace:error.stageTrace};throw error;}throw new Error('RCLC_FLOW_INPUT_NOT_REJECTED');}),
     dispose(){
