@@ -119,13 +119,26 @@ test('authenticated HTTP worker self-compiles dynamic generations, owns native e
         return new Response(corrupt, { status: response.status });
       }
       const payload = JSON.parse(bytes.toString('utf8'));
-      payload.result.state.value = 'changed in transit';
+      if (fault === 'state') payload.result.state.value = 'changed in transit';
+      if (fault === 'metrics') payload.result.metrics.instructions++;
+      if (fault === 'stdout') payload.nativeExecutionTrace.stdout += ' ';
+      if (fault === 'command') payload.nativeExecutionTrace.command = path.join(directory, 'vm-substitute');
+      if (fault === 'input') payload.nativeExecutionTrace.args[0] = path.join(directory, path.basename(payload.nativeExecutionTrace.args[0]));
       return new Response(JSON.stringify(payload), { status: response.status });
     });
     try {
       await assert.rejects(() => target.execute(unicode, unicodeRoot), { code: 'RCLC_HTTP_REPLY_UTF8_INVALID' });
       fault = 'state';
       await assert.rejects(() => target.execute(unicode, unicodeRoot), { code: 'RCL_NATIVE_STATE_ROOT_MISMATCH' });
+      for (fault of ['metrics', 'stdout', 'command', 'input']) {
+        await assert.rejects(target.execute(unicode, unicodeRoot), error => {
+          assert.equal(error.code, 'RCLC_HTTP_EXECUTE_BINDING');
+          assert.equal(error.httpTrace.route, '/execute');
+          assert.equal(error.httpTrace.status, 200);
+          assert.equal(error.nativeExecutionTrace, error.httpTrace.reply.nativeExecutionTrace);
+          return true;
+        });
+      }
     } finally { intercept.mock.restore(); }
     const staged=executed.nativeExecutionTrace.args[0],workspace=path.dirname(path.dirname(staged));
     assert.equal(fs.existsSync(path.dirname(staged)),false);

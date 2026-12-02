@@ -5,6 +5,7 @@ import readline from 'node:readline';
 import {spawn} from 'node:child_process';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
+import {isDeepStrictEqual} from 'node:util';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
@@ -23,6 +24,7 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   if(host!=='windows'&&host!=='linux')throw new Error('RCLC_HTTP_HOST_UNSUPPORTED');
   if(host==='windows'&&process.platform!=='win32')throw new Error('RCLC_HTTP_WINDOWS_REQUIRED');
   if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw new Error('RCLC_HTTP_LINUX_X64_REQUIRED');
+  const relativeVm = host === 'linux' ? 'native/linux/rclvm' : 'native/rclvm.exe';
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-resident-http-')),token=randomBytes(32).toString('hex');
   function cleanup(){if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-resident-http-'))throw new Error('RCLC_HTTP_CLEANUP_SCOPE');fs.rmSync(directory,{recursive:true,force:true});}
   let child;
@@ -34,10 +36,12 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   let ready;
   try{ready=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('RCLC_HTTP_READY_TIMEOUT')),host==='linux'?135000:15000);lines.once('line',line=>{clearTimeout(timer);try{resolve(JSON.parse(line));}catch(e){reject(e);}});child.once('error',e=>{clearTimeout(timer);reject(e);});exit.then(e=>{clearTimeout(timer);reject(new Error('RCLC_HTTP_STARTUP_EXIT:'+e.code+':'+stderr));});});
     if(ready?.status!=='ready'||ready.pid!==child.pid||ready.binding?.serverPid!==child.pid||!Number.isInteger(ready.port)||ready.port<1||ready.port>65535
-      ||!Number.isSafeInteger(ready.binding.compiler?.pid)||ready.binding.compiler.pid<1)throw new Error('RCLC_HTTP_READY_BINDING');
+      ||!Number.isSafeInteger(ready.binding.compiler?.pid)||ready.binding.compiler.pid<1||ready.binding.vm?.path!==relativeVm)throw new Error('RCLC_HTTP_READY_BINDING');
   }catch(error){child.kill();await exit;lines.close();cleanup();throw error;}
   const endpoint='http://127.0.0.1:'+ready.port;
   const compilerPid = ready.binding.compiler.pid;
+  const vmPath = path.join(ROOT, relativeVm);
+  const workspace = path.resolve(directory);
   const runtimeFiles = httpCompilerRuntimeFiles(ready.binding.vm, ready.binding.compiler.binary, ready.binding.compiler.sourceBindings);
   const binding={...ready.binding,worker:{path:'src/resident-compiler-http-worker.mjs',sha256:sha(fs.readFileSync(worker))},endpoint,
     hostRuntime:{path:process.execPath,sha256:sha(fs.readFileSync(process.execPath)),version:process.version}};
@@ -85,10 +89,31 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
       return{bytecode,ms:performance.now()-started,nativeCompilerTrace:native,httpTrace:trace};
     });},
     execute(file,sourceRoot){return exclusive(async()=>{
-      const started=performance.now(),bytecode=fs.readFileSync(file),{reply,trace}=await request('/execute',{artifactHash:sha(bytecode),bytecodeBase64:bytecode.toString('base64'),sourceRoot});
-      if(reply.artifactHash!==sha(bytecode)||reply.result.sourceRoot!==sourceRoot||reply.nativeExecutionTrace.status!==0)throw new Error('RCLC_HTTP_EXECUTE_BINDING');
-      const result = verifyNativeSemanticStateRoot(reply.result, { requireNativeRoot: true, expectedAlgorithm: RCL_SEMANTIC_STATE_ROOT_V2 });
-      return{result,ms:performance.now()-started,nativeExecutionTrace:reply.nativeExecutionTrace,httpTrace:trace};
+      const started = performance.now(), bytecode = fs.readFileSync(file), artifactHash = sha(bytecode);
+      const { reply, trace } = await request('/execute', { artifactHash, bytecodeBase64: bytecode.toString('base64'), sourceRoot });
+      const native = reply.nativeExecutionTrace;
+      const bindingError = () => Object.assign(new Error('RCLC_HTTP_EXECUTE_BINDING'), { code: 'RCLC_HTTP_EXECUTE_BINDING' });
+      try {
+        if (reply.artifactHash !== artifactHash || reply.result?.sourceRoot !== sourceRoot || native?.status !== 0
+          || native.signal !== null || !Number.isSafeInteger(native.pid) || native.pid < 1 || native.command !== vmPath
+          || !Array.isArray(native.args) || native.args.length !== 1 || typeof native.args[0] !== 'string'
+          || typeof native.stdout !== 'string' || typeof native.stderr !== 'string'
+          || sha(native.stdout) !== native.stdoutHash || sha(native.stderr) !== native.stderrHash) throw bindingError();
+        const requestDirectory = path.dirname(native.args[0]);
+        if (native.args[0] !== path.join(requestDirectory, artifactHash + '.rbc')
+          || path.dirname(requestDirectory) !== workspace || !/^request-[a-z0-9]{6}$/iu.test(path.basename(requestDirectory))) {
+          throw bindingError();
+        }
+        const options = { requireNativeRoot: true, expectedAlgorithm: RCL_SEMANTIC_STATE_ROOT_V2 };
+        const result = verifyNativeSemanticStateRoot(JSON.parse(native.stdout), options);
+        if (result.sourceRoot !== sourceRoot || !isDeepStrictEqual(reply.result, result)) {
+          verifyNativeSemanticStateRoot(reply.result, options);
+          throw bindingError();
+        }
+        return { result, ms: performance.now() - started, nativeExecutionTrace: native, httpTrace: trace };
+      } catch (error) {
+        throw Object.assign(error, { httpTrace: trace, nativeExecutionTrace: native });
+      }
     });},
     inspectHealth:()=>request('/health'),
     async verifyUnauthorizedRejection(){try{await request('/health',undefined,'0'.repeat(64));}catch(error){if(error.code==='RCLC_HTTP_AUTHORITY_DENIED')return error.httpTrace;throw error;}throw new Error('RCLC_HTTP_AUTHORITY_NOT_REJECTED');},
