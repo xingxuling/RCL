@@ -130,7 +130,7 @@ export async function createTimedSequenceCompiler({host='windows'}={}){
       return { ...compiled, nativeTrace, ms: nativeTrace.ended - started };
     }finally{clearTimeout(timer);if(abort)signal?.removeEventListener('abort',abort);lines?.close();if(child&&!closed){child.kill('SIGTERM');await new Promise(resolve=>child.once('close',resolve));}cleanup();}
   }
-  return{binding,
+  return{binding,executablePath:binary,
     async compile(compilerFile,sourceFile,options){
       if(disposed)throw failure('RCLC_TIMED_CLOSED');
       const job=run(compilerFile,sourceFile,options);
