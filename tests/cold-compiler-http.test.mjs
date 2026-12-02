@@ -6,17 +6,32 @@ import assert from 'node:assert/strict';
 import {createColdCompilerHttpTarget} from '../src/index.mjs';
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
+import {DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,readSelfHostedCompilerSource} from '../src/selfhost-compiler.mjs';
 
-test('cold HTTP compiler uses actual supplied generations and closes every worker on success and failure',async()=>{
-  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-cold-compiler-test-')),target=await createColdCompilerHttpTarget(),invocations=[];
+const linuxHost=process.platform==='linux'&&process.arch==='x64';
+
+test('cold HTTP compiler uses actual supplied generations and closes every worker on success and failure',{
+  skip:!linuxHost&&process.platform!=='win32',
+},async()=>{
+  const target=await createColdCompilerHttpTarget({host:linuxHost?'linux':'windows'}),invocations=[];
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-cold-compiler-test-'));
   const ended=r=>{
     const c=r.coldInvocation;invocations.push(c);
+    assert.equal(c.exitObservedBeforeResult,true);
     assert.equal(c.exit.pid,c.service.serverPid);assert.equal(c.exit.code,0);assert.equal(c.exit.signal,null);
     assert.equal(c.exit.compilerExit.pid,c.service.compiler.pid);assert.equal(c.exit.compilerExit.code,0);assert.equal(c.exit.compilerExit.signal,null);
+    assert.deepEqual(c.service.compiler.binary,target.binding.compiler);
+    assert.deepEqual(c.service.vm,target.binding.vm);
+    if(linuxHost){
+      assert.equal(c.service.compiler.platform,'linux');
+      assert.deepEqual(c.service.compiler.sourceBindings,target.binding.compilerSourceBindings);
+    }
     for(const pid of [c.exit.pid,c.exit.compilerExit.pid])assert.throws(()=>process.kill(pid,0),e=>e.code==='ESRCH');
   };
   try{
-    const seed=path.resolve('selfhost/variants/utf16-columns/compiler.rbc'),source=path.resolve('selfhost/variants/utf16-columns/compiler.rcl');
+    const seed=linuxHost?DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH:path.resolve('selfhost/variants/utf16-columns/compiler.rbc');
+    const source=linuxHost?path.join(directory,'compiler.rcl'):path.resolve('selfhost/variants/utf16-columns/compiler.rcl');
+    if(linuxHost)fs.writeFileSync(source,readSelfHostedCompilerSource());
     const pending=target.compile(seed,source,path.join(directory,'c1.rbc'));
     await assert.rejects(()=>target.compile(seed,source),/RCLC_COLD_BACKPRESSURE/u);
     const first=await pending;ended(first);assert.deepEqual(first.bytecode,fs.readFileSync(seed));
@@ -25,16 +40,26 @@ test('cold HTTP compiler uses actual supplied generations and closes every worke
     assert.notEqual(first.nativeCompilerTrace.nativePid,next.nativeCompilerTrace.nativePid);
     const denied=await target.verifyUnauthorizedRejection();ended(denied);assert.equal(denied.unauthorized.status,403);
     const file=path.join(directory,'case.rcl'),text='reality ColdCompiler { facet value : Number = 9 + 2 }';fs.writeFileSync(file,text);
-    const compiled=await target.compile(seed,file,file+'.rbc');ended(compiled);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));
-    const run=await target.execute(file+'.rbc',compileReality(text).programRoot);ended(run);assert.equal(run.result.state.value,11);
-    fs.writeFileSync(file,'realty Invalid {}');await assert.rejects(()=>target.compile(seed,file),e=>{ended(e);return /RCL_SEMANTIC_ASSERT/u.test(e.message);});
+    const artifact=file+'.rbc',pendingCompile=target.compile(seed,file,artifact);
+    fs.writeFileSync(file,'realty Invalid {}');
+    const compiled=await pendingCompile;ended(compiled);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));
+    const runInput=path.join(directory,'run-input.rbc');fs.copyFileSync(artifact,runInput);
+    const pendingRun=target.execute(runInput,compileReality(text).programRoot);
+    fs.writeFileSync(runInput,'RCLB');
+    const run=await pendingRun;ended(run);assert.equal(run.result.state.value,11);
+    await assert.rejects(()=>target.compile(seed,file,artifact),e=>{ended(e);return /RCL_SEMANTIC_ASSERT/u.test(e.message);});
+    assert.deepEqual(fs.readFileSync(artifact),compiled.bytecode);
     const corrupt=path.join(directory,'corrupt.rbc');fs.writeFileSync(corrupt,'RCLB');fs.writeFileSync(file,text);
     await assert.rejects(()=>target.compile(corrupt,file),e=>{ended(e);return /RCL_NATIVE_TRUNCATED/u.test(e.message);});
-    const recovered=await target.compile(seed,file);ended(recovered);assert.deepEqual(recovered.bytecode,compiled.bytecode);
+    const pendingRecovery=target.compile(seed,file),closing=target.dispose();
+    assert.equal(target.dispose(),closing);
+    await assert.rejects(()=>target.compile(seed,file),/RCLC_COLD_CLOSED/u);
+    const recovered=await pendingRecovery;ended(recovered);assert.deepEqual(recovered.bytecode,compiled.bytecode);
+    await closing;
     assert.equal(new Set(invocations.map(c=>c.id)).size,invocations.length);
-    await target.dispose();await assert.rejects(()=>target.compile(seed,file),/RCLC_COLD_CLOSED/u);
+    assert.equal(new Set(invocations.map(c=>c.service.compiler.token)).size,invocations.length);
   }finally{
-    await target.dispose();assert.equal(path.dirname(path.resolve(directory)),path.resolve(os.tmpdir()));
-    assert.ok(path.basename(directory).startsWith('rcl-cold-compiler-test-'));fs.rmSync(directory,{recursive:true,force:true});
+    try{await target.dispose();}
+    finally{fs.rmSync(directory,{recursive:true,force:true});}
   }
 });
