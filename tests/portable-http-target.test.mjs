@@ -3,16 +3,26 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createPortableHttpTarget} from '../src/index.mjs';
+import {spawnSync} from 'node:child_process';
+import {createExecutionContextTarget, createPortableHttpTarget} from '../src/index.mjs';
 import {compileReality} from '../src/compiler.mjs';
 
-test('HTTP execution uses the native RCL compiler, rejects unauthorized requests and binds the result to source',()=>{
+const linuxHost = process.platform === 'linux' && process.arch === 'x64';
+const options = linuxHost ? { host: 'linux' } : undefined;
+const supported = process.platform === 'win32' || linuxHost;
+
+test('HTTP execution uses the native RCL compiler, rejects unauthorized requests and binds the result to source', { skip: !supported }, ()=>{
+  const target=createExecutionContextTarget('server',options);
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-http-test-')),file=path.join(directory,'input.rcl'),artifact=path.join(directory,'input.rbc');
   const source='reality NativeHttpTest { reckon squared(n : Number) -> Number = n * n facet value : Number = squared(7) }';
-  const target=createPortableHttpTarget();
   try{
     assert.equal(target.assertUnauthorizedRejected(),true);
     assert.equal(target.inspectHealth().pid,target.binding.workerPid);
+    if(linuxHost) {
+      assert.match(target.binding.nativeSourceRoot,/^[0-9a-f]{64}$/u);
+      assert.equal(target.binding.binary.path,'native/linux/rclvm');
+      assert.equal(target.binding.compilerBinary.path,'native/linux/rclc');
+    }
     fs.writeFileSync(file,source);target.compile(file,artifact);
     const execution=target.execute(artifact,compileReality(source).programRoot);
     assert.equal(execution.result.state.value,49);assert.equal(execution.result.stateRootVerified,true);
@@ -20,11 +30,29 @@ test('HTTP execution uses the native RCL compiler, rejects unauthorized requests
   }finally{target.dispose();fs.rmSync(directory,{recursive:true,force:true});}
 });
 
-test('HTTP compiler and VM errors remain errors without returning fabricated success results',()=>{
+test('HTTP compiler and VM errors remain errors without returning fabricated success results', { skip: !supported }, ()=>{
+  const target=createPortableHttpTarget(options);
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-http-negative-')),file=path.join(directory,'input.rcl'),artifact=path.join(directory,'input.rbc');
-  const target=createPortableHttpTarget();
   try{
     fs.writeFileSync(file,'not a reality');assert.throws(()=>target.compile(file,artifact),/compil|COMPILE|reality/iu);
     fs.writeFileSync(artifact,Buffer.from('RCLB'));assert.throws(()=>target.execute(artifact),/BYTECODE|bytecode|header|truncat/iu);
   }finally{target.dispose();fs.rmSync(directory,{recursive:true,force:true});}
+});
+
+test('HTTP worker reports Linux startup failure and removes its private staging directory', { skip: !linuxHost }, () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-startup-failure-'));
+  const entry = new URL('../src/portable-http-target.mjs', import.meta.url).href;
+  try {
+    const script = `
+      import assert from 'node:assert/strict';
+      import { createPortableHttpTarget } from ${JSON.stringify(entry)};
+      assert.throws(() => createPortableHttpTarget({ host: 'linux' }), /spawnSync uname ENOENT/u);
+    `;
+    const testProcess = spawnSync(process.execPath, ['--input-type=module', '--eval', script], {
+      env: { ...process.env, PATH: directory, TMPDIR: directory }, encoding: 'utf8', timeout: 8000,
+    });
+    assert.ifError(testProcess.error);
+    assert.equal(testProcess.status, 0, testProcess.stderr);
+    assert.deepEqual(fs.readdirSync(directory), []);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
