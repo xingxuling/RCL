@@ -104,6 +104,7 @@ test('Windows resident host validates framed receipts and output before publicat
         const at = wire.indexOf(Buffer.from('�'));
         if (fault === 'utf8') child.stdout.write(Buffer.concat([wire.subarray(0, at), Buffer.from([0x80]), wire.subarray(at + 3)]));
         else if (fault === 'limit') {
+          fs.writeFileSync(path.join(work, `${outputName}.tmp.${child.pid}.0`), 'partial native output');
           child.stdout.write(Buffer.alloc(1024 * 1024 + 1, 0x20));
           child.stdout.write(wire);
         }
@@ -142,6 +143,7 @@ test('Windows resident host validates framed receipts and output before publicat
           await assert.rejects(() => compiler.compile(seed, source, output), { code });
           assert.deepEqual(fs.readFileSync(output), previous);
           assert.equal(state.killed, true);
+          assert.deepEqual(fs.readdirSync(state.work), []);
         } finally {
           if (state.killed) await assert.rejects(() => compiler.dispose(), /RCLC_RESIDENT_UNCLEAN_EXIT/u);
           else await compiler.dispose();
@@ -156,11 +158,13 @@ test('Windows resident host validates framed receipts and output before publicat
         fault = 'artifact';
         await assert.rejects(() => compiler.compile(seed, source, output), { code: 'RCLC_RESIDENT_OUTPUT_INVALID' });
         assert.deepEqual(fs.readFileSync(output), previous);
+        assert.deepEqual(fs.readdirSync(state.work), []);
         fault = undefined;
         const accepted = await compiler.compile(seed, source, output);
         assert.deepEqual(accepted.bytecode, bytecode);
         assert.equal(accepted.compilerTrace.metrics.note, '�');
         assert.deepEqual(fs.readFileSync(output), bytecode);
+        assert.deepEqual(fs.readdirSync(state.work), []);
       } finally { await compiler.dispose(); }
     });
     await t.test('waits for the accepted compile before shutting down and rejects new work', async () => {
@@ -181,6 +185,24 @@ test('Windows resident host validates framed receipts and output before publicat
         state.release?.();
         await Promise.allSettled([active, shutdown]);
       }
+    });
+    await t.test('does not overwrite or remove a pre-existing staged file', async () => {
+      fault = undefined;
+      fs.writeFileSync(output, previous);
+      const compiler = await open();
+      const compilerName = `${createHash('sha256').update(bytecode).digest('hex')}.rbc`;
+      const existing = path.join(state.work, compilerName);
+      try {
+        fs.writeFileSync(existing, 'existing staged file');
+        await assert.rejects(() => compiler.compile(seed, source, output), { code: 'EEXIST' });
+        assert.equal(fs.readFileSync(existing, 'utf8'), 'existing staged file');
+        assert.deepEqual(fs.readdirSync(state.work), [compilerName]);
+        assert.equal(state.requests, 0);
+        assert.deepEqual(fs.readFileSync(output), previous);
+        fs.rmSync(existing);
+        assert.deepEqual((await compiler.compile(seed, source, output)).bytecode, bytecode);
+        assert.deepEqual(fs.readdirSync(state.work), []);
+      } finally { await compiler.dispose(); }
     });
     await t.test('cleans its working directory when process creation throws', async () => {
       fault = 'spawn';

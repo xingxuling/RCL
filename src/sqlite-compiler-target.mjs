@@ -7,6 +7,7 @@ import {performance} from 'node:perf_hooks';
 import {buildLinuxResidentCompiler} from './linux-resident-compiler-build.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
+import {createNativeStaging} from './native-staging.mjs';
 import {ensureNativeCompilerOutputIsSeparate, validateNativeCompilerArtifact} from './native-vm.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 import {decodeUtf8} from './utf8-file.mjs';
@@ -76,42 +77,25 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
     const trace={pid:r.pid,command,args,status:r.status,signal:r.signal,stdin:input??null,stdout,stderr:stderrBytes.toString('utf8'),exitObservedBeforeSqlReturn:true};
     trace.stdoutHash=sha(stdoutBytes);trace.stderrHash=sha(stderrBytes);trace.stdinHash=input===undefined?null:sha(input);return{trace,error};
   }
-  function stageNativeFile(file, bytes, files) {
-    const fd = fs.openSync(file, 'wx');
-    files.push(file);
-    try { fs.writeFileSync(fd, bytes); }
-    finally { fs.closeSync(fd); }
-  }
-  function finishNativeStaging(files, outputName) {
-    const errors = [];
-    if (outputName) {
-      try {
-        const prefix = `${outputName}.tmp.`;
-        files.push(...fs.readdirSync(directory).filter(name => name.startsWith(prefix)).map(name => path.join(directory, name)));
-      } catch (error) { errors.push(error); }
-    }
-    for (const file of files) {
-      try { fs.rmSync(file, { force: true }); }
-      catch (error) { errors.push(error); }
-    }
-    if (errors.length) {
-      const error = new AggregateError(errors, 'RCLC_SQLITE_NATIVE_STAGING_CLEANUP');
-      if (lastFailure) lastFailure.cleanupError = error;
-      else { lastFailure = error; throw error; }
+  function runSqlWithStaging(operation) {
+    sqlInvocations++;
+    lastNative = lastFailure = undefined;
+    const staging = createNativeStaging(directory, 'RCLC_SQLITE_NATIVE_STAGING_CLEANUP');
+    try { return operation(staging); }
+    catch (error) { lastFailure = error; throw error; }
+    finally {
+      try { staging.cleanup(lastFailure); }
+      catch (error) { lastFailure = error; throw error; }
     }
   }
   function compileSql(bytes,source){
-    sqlInvocations++;lastNative=undefined;lastFailure=undefined;
-    const files = [];
-    let outputName;
-    try{
+    return runSqlWithStaging(staging => {
       const input=Buffer.from(bytes),compilerHash=sha(input),sourceHash=sha(source),token=randomUUID();
-      outputName = `${randomUUID()}.rbc`;
+      const outputName = `${randomUUID()}.rbc`;
       const compilerName=compilerHash+'.rbc',sourceName=sourceHash+'.rcl',frame='COMPILE\t'+compilerName+'\t'+sourceName+'\t'+outputName;
-      const stagedOutput = path.join(directory, outputName);
-      stageNativeFile(path.join(directory, compilerName), input, files);
-      stageNativeFile(path.join(directory, sourceName), source, files);
-      files.push(stagedOutput);
+      staging.write(compilerName, input);
+      staging.write(sourceName, source);
+      const stagedOutput = staging.output(outputName);
       const {trace,error}=native(compiler,compilerDigest,[directory,token],frame+'\nQUIT\n');lastNative={kind:'compile',...trace,frame,compilerHash,sourceHash,token};
       if(error||trace.status!==0||trace.signal!==null)throw error??new Error('RCLC_SQLITE_COMPILER_EXIT');
       const lines=trace.stdout.trim().split(/\r?\n/u);if(lines.length!==2)throw new Error('RCLC_SQLITE_COMPILER_PROTOCOL');
@@ -130,21 +114,16 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
         throw Object.assign(new Error(code, { cause }), { code });
       }
       lastNative.artifactHash=sha(output);return output;
-    }catch(error){lastFailure=error;throw error;}
-    finally { finishNativeStaging(files, outputName); }
+    });
   }
   function executeSql(bytes,sourceRoot){
-    sqlInvocations++;lastNative=undefined;lastFailure=undefined;
-    const files = [];
-    try{
-      const input=Buffer.from(bytes),artifactHash=sha(input),file=path.join(directory,artifactHash+'.rbc');
-      stageNativeFile(file, input, files);
+    return runSqlWithStaging(staging => {
+      const input=Buffer.from(bytes),artifactHash=sha(input),file=staging.write(`${artifactHash}.rbc`, input);
       const {trace,error}=native(vm,vmDigest,[file]);lastNative={kind:'execute',...trace,artifactHash,sourceRoot};
       if(error||trace.status!==0||trace.signal!==null)throw error??new Error(trace.stdout+'\n'+trace.stderr);
       const result=verifyNativeSemanticStateRoot(JSON.parse(trace.stdout),{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});
       if(result.sourceRoot!==sourceRoot)throw new Error('RCLC_SQLITE_SOURCE_ROOT_MISMATCH');return JSON.stringify(result);
-    }catch(error){lastFailure=error;throw error;}
-    finally { finishNativeStaging(files); }
+    });
   }
   function open(){db=new DatabaseSync(database);db.exec(SCHEMA);db.function('rcl_compile',compileSql);db.function('rcl_execute',executeSql);}
   const binding={owner:'RCL_SQLITE_DYNAMIC_COMPILER',environment:'database',engine:'SQLite',sqliteVersion,

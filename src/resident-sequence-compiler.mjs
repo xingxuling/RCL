@@ -6,6 +6,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate, validateNativeCompilerArtifact} from './native-vm.mjs';
+import {createNativeStaging} from './native-staging.mjs';
 import {readNativeUtf8Lines} from './native-utf8-lines.mjs';
 import {decodeUtf8} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
@@ -80,19 +81,40 @@ export async function createResidentSequenceCompiler(){
       const started = performance.now();
       const inputs = [compilerFile, sourceFile, binary];
       if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-      const compiler=fs.readFileSync(compilerFile),source=fs.readFileSync(sourceFile),compilerHash=sha(compiler),sourceHash=sha(source),compilerName=compilerHash+'.rbc',sourceName=sourceHash+'.rcl',outputName=randomUUID()+'.rbc';
+      const compiler = fs.readFileSync(compilerFile), source = fs.readFileSync(sourceFile);
       decodeUtf8(source, 'RCLC_RESIDENT_SOURCE_UTF8', sourceFile);
-      fs.writeFileSync(path.join(directory,compilerName),compiler);fs.writeFileSync(path.join(directory,sourceName),source);
-      const frame='COMPILE\t'+compilerName+'\t'+sourceName+'\t'+outputName,metrics=await command(frame);
-      if(metrics.status==='error'){const error=new Error(metrics.code+':'+metrics.message);error.code=metrics.code;error.compilerTrace={frame,replyLine:metrics.wireLine,metrics,compilerHash,sourceHash};throw error;}
-      if (metrics.status !== 'ok' || metrics.output !== directory + '/' + outputName || metrics.instructionBudget !== 300_000_000
-        || !Number.isSafeInteger(metrics.executedInstructions) || metrics.executedInstructions < 1
-        || metrics.executedInstructions > metrics.instructionBudget || !Number.isSafeInteger(metrics.instance) || metrics.instance < 1) {
-        throw errorWithCode('RCLC_RESIDENT_METRICS_BINDING');
+      const compilerHash = sha(compiler), sourceHash = sha(source);
+      const compilerName = `${compilerHash}.rbc`, sourceName = `${sourceHash}.rcl`, outputName = `${randomUUID()}.rbc`;
+      const frame = `COMPILE\t${compilerName}\t${sourceName}\t${outputName}`;
+      const staging = createNativeStaging(directory, 'RCLC_RESIDENT_NATIVE_STAGING_CLEANUP');
+      let metrics, bytecode, failure;
+      try {
+        staging.write(compilerName, compiler);
+        staging.write(sourceName, source);
+        const stagedOutput = staging.output(outputName);
+        metrics = await command(frame);
+        if (metrics.status === 'error') {
+          const error = new Error(`${metrics.code}:${metrics.message}`);
+          error.code = metrics.code;
+          error.compilerTrace = { frame, replyLine: metrics.wireLine, metrics, compilerHash, sourceHash };
+          throw error;
+        }
+        if (metrics.status !== 'ok' || metrics.output !== directory + '/' + outputName || metrics.instructionBudget !== 300_000_000
+          || !Number.isSafeInteger(metrics.executedInstructions) || metrics.executedInstructions < 1
+          || metrics.executedInstructions > metrics.instructionBudget || !Number.isSafeInteger(metrics.instance) || metrics.instance < 1) {
+          throw errorWithCode('RCLC_RESIDENT_METRICS_BINDING');
+        }
+        bytecode = fs.readFileSync(stagedOutput);
+        if (bytecode.length !== metrics.bytes) throw errorWithCode('RCLC_RESIDENT_OUTPUT_LENGTH');
+        try { validateNativeCompilerArtifact(bytecode); }
+        catch (cause) { throw errorWithCode('RCLC_RESIDENT_OUTPUT_INVALID', cause); }
+      } catch (error) {
+        failure = error;
+        throw error;
+      } finally {
+        if (terminalError) await exit;
+        staging.cleanup(failure);
       }
-      const bytecode=fs.readFileSync(path.join(directory,outputName));if(bytecode.length!==metrics.bytes)throw errorWithCode('RCLC_RESIDENT_OUTPUT_LENGTH');
-      try { validateNativeCompilerArtifact(bytecode); }
-      catch (cause) { throw errorWithCode('RCLC_RESIDENT_OUTPUT_INVALID', cause); }
       if (outputFile) {
         ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
         publishBytecode(outputFile, bytecode);
