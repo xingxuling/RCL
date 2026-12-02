@@ -3,11 +3,58 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import childProcess from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {createPortableRealtimeTarget} from '../src/portable-realtime-target.mjs';
+import {createRealtimeCompilerTarget} from '../src/realtime-compiler-target.mjs';
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
+
+for (const [name, createTarget] of [['portable', createPortableRealtimeTarget], ['complete compiler', createRealtimeCompilerTarget]]) {
+  test(`${name} real-time VM rejects a malformed byte where a valid replacement character is expected`, { skip: !linuxHost && process.platform !== 'win32' }, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-realtime-test-'));
+    const source = 'reality TimedReceipt { facet text : Text = "�" }';
+    const artifact = path.join(directory, 'program.rbc');
+    const root = compileReality(source).programRoot;
+    let target;
+    try {
+      fs.writeFileSync(artifact, compileRealityToBytecode(source));
+      target = await createTarget({ host: linuxHost ? 'linux' : 'windows' });
+      assert.equal((await target.execute(artifact, root)).result.state.text, '�');
+
+      const spawn = childProcess.spawn;
+      const replacement = Buffer.from('�');
+      let injected = false;
+      t.mock.method(childProcess, 'spawn', function (command, args, options) {
+        const child = spawn.call(this, command, args, options);
+        if (!/^rclvm(?:\.exe)?$/iu.test(path.basename(command)) || args.length !== 1) return child;
+        const push = child.stdout.push;
+        child.stdout.push = function (chunk, encoding) {
+          const index = Buffer.isBuffer(chunk) ? chunk.indexOf(replacement) : -1;
+          if (!injected && index !== -1) {
+            chunk = Buffer.concat([chunk.subarray(0, index), Buffer.from([0x80]), chunk.subarray(index + replacement.length)]);
+            injected = true;
+          }
+          return push.call(this, chunk, encoding);
+        };
+        return child;
+      });
+      syncBuiltinESMExports();
+      await assert.rejects(() => target.execute(artifact, root), { code: 'RCL_REALTIME_NATIVE_UTF8_INVALID' });
+      assert.equal(injected, true);
+      assert.equal(target.snapshotController().state['job.active'], false);
+      assert.equal((await target.execute(artifact, root)).result.state.text, '�');
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      await target?.dispose();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}
+
 test('real monotonic release, child deadlines/cancellation, source-owned publication and recovery',{
   skip:!linuxHost&&process.platform!=='win32',
 },async()=>{
