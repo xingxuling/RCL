@@ -8,7 +8,7 @@ import {createPhaseCompilerTarget,compileReality,compileRealityToBytecode} from 
 import {DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,readSelfHostedCompilerSource} from '../src/selfhost-compiler.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
-for(const environment of ['automation-runtime','simulation-runtime'])test('native RCL '+environment+' owns full compilation, denied dispatch and failure settlement',{skip:process.platform!=='win32'&&!linuxHost},async()=>{
+for(const environment of ['automation-runtime','simulation-runtime'])test('native RCL '+environment+' owns full compilation, denied dispatch and failure settlement',{skip:process.platform!=='win32'&&!linuxHost},async t=>{
   const target=await createPhaseCompilerTarget(environment,linuxHost?{host:'linux'}:undefined);
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-phase-compiler-test-'));
   try{
@@ -34,7 +34,46 @@ for(const environment of ['automation-runtime','simulation-runtime'])test('nativ
     assert.equal(fs.readFileSync(aliasSource, 'utf8'), aliasText);
     assert.deepEqual(fs.readFileSync(aliasSeed), fs.readFileSync(seed));
     assert.deepEqual(fs.readFileSync(privateSeed), fs.readFileSync(seed));
+    const missingOutput = path.join(directory, 'uncreated', 'output.rbc');
+    const retainedOutput = path.join(directory, 'retained.rbc');
+    const retained = Buffer.from('existing bytecode');
+    fs.writeFileSync(retainedOutput, retained);
+    for (const [destination, code] of [[missingOutput, 'ENOENT'], [retainedOutput, 'EIO']]) {
+      const before = target.snapshotController();
+      const rename = fs.renameSync;
+      if (code === 'EIO') {
+        t.mock.method(fs, 'renameSync', function (from, to) {
+          if (to === destination) throw Object.assign(new Error('output replacement failed'), { code });
+          return rename.call(this, from, to);
+        });
+      }
+      try {
+        await assert.rejects(target.compile(seed, aliasSource, destination), error => {
+          assert.equal(error.code, code);
+          const trace = error.phaseTrace;
+          assert.equal(error.stageTrace.nativeCalled, true);
+          assert.equal(trace.publicationAuthorization.status, 'projected');
+          assert.equal(trace.filePublished, false);
+          assert.equal(trace.completion, null);
+          if (environment === 'simulation-runtime') {
+            assert.equal(trace.snapshot.stateRoot, before.stateRoot);
+            assert.equal(trace.settlement, null);
+          } else {
+            assert.equal(trace.settlement.status, 'realized');
+            assert.equal(trace.snapshot.state['pipeline.active'], false);
+            assert.equal(trace.snapshot.state['pipeline.completed'], before.state['pipeline.completed']);
+            assert.equal(trace.snapshot.state['pipeline.failed'], before.state['pipeline.failed'] + 1);
+          }
+          return true;
+        });
+      } finally { t.mock.restoreAll(); }
+      assert.equal(fs.existsSync(missingOutput), false);
+      assert.deepEqual(fs.readFileSync(retainedOutput), retained);
+      assert.ok(fs.readdirSync(directory).every(name => !name.startsWith('.rcl-output-')));
+    }
     const pending=target.compile(seed,source,path.join(directory,'c1.rbc'));await assert.rejects(()=>target.compile(seed,source),/RCLC_PHASE_BACKPRESSURE/u);const first=await pending;assert.deepEqual(first.bytecode,fs.readFileSync(seed));
+    assert.equal(first.phaseTrace.filePublished, true);
+    assert.equal(first.phaseTrace.publicationAuthorization.transition.afterRoot, first.phaseTrace.completion.afterRoot);
     const file=path.join(directory,'case.rcl'),text='reality PhaseCompiler { facet value : Number = 9 + 2 }';fs.writeFileSync(file,text);const compilePending=target.compile(path.join(directory,'c1.rbc'),file,file+'.rbc');fs.writeFileSync(file,'realty ChangedAfterCall {}');fs.writeFileSync(path.join(directory,'c1.rbc'),Buffer.from('RCLB'));const compiled=await compilePending;assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));fs.writeFileSync(path.join(directory,'c1.rbc'),first.bytecode);fs.writeFileSync(file,text);const runPending=target.execute(file+'.rbc',compileReality(text).programRoot);fs.writeFileSync(file+'.rbc',Buffer.from('RCLB'));const run=await runPending;assert.equal(run.result.state.value,11);fs.writeFileSync(file+'.rbc',compiled.bytecode);
     fs.writeFileSync(file,'realty Invalid {}');const beforeFailure=target.snapshotController();await assert.rejects(()=>target.compile(seed,file),e=>{assert.equal(e.phaseTrace.nativeCalled,true);if(environment==='simulation-runtime')assert.equal(e.phaseTrace.snapshot.stateRoot,beforeFailure.stateRoot);else{assert.equal(e.phaseTrace.snapshot.state['pipeline.active'],false);assert.equal(e.phaseTrace.snapshot.state['pipeline.failed'],beforeFailure.state['pipeline.failed']+1);}return /RCL_SEMANTIC_ASSERT/u.test(e.message);});
     const pause=target.pause();await assert.rejects(()=>target.resume(),/RCLC_PHASE_BACKPRESSURE/u);await pause;

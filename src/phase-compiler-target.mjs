@@ -9,6 +9,7 @@ import {createNativeRealitySession} from './native-session.mjs';
 import {recordNativeControllerInvocation} from './native-controller-ledger.mjs';
 import {createCompilerDataflowTarget} from './compiler-dataflow-target.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
+import {bindFilePath} from './atomic-file-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 const SOURCES={'automation-runtime':'examples/runtime-hosts/automation-gate.rcl','simulation-runtime':'examples/runtime-hosts/simulation-clock.rcl'};
@@ -40,40 +41,64 @@ export async function createPhaseCompilerTarget(environment,{host='windows'}={})
     active=(async()=>{try{return await run();}finally{busy=false;}})();
     return active;
   }
-  function operation(kind,root,run){
+  function operation(kind,root,run,destination,inputs){
     return runExclusive(async()=>{
       if(!/^[0-9a-f]{64}$/u.test(root??''))throw failure('RCLC_PHASE_ROOT_REQUIRED');
-      const started=performance.now(),ledgerStart=ledger.length,before=controller.snapshot();let entry,completion,nativeCalled=false;
-      const proposedTime=environment==='simulation-runtime'?before.state['world.time']+1:null;
+      const started=performance.now(),ledgerStart=ledger.length,before=controller.snapshot();
+      let entry, completion, result, publicationAuthorization, nativeCalled = false, filePublished = false;
+      const simulation = environment === 'simulation-runtime';
+      const finish = simulation
+        ? { rule: 'advance', inputs: { 'event.time': before.state['world.time'] + 1, 'event.root': root } }
+        : { rule: 'finish', inputs: { 'event.success': true } };
       try{
-        entry=await invoke(environment==='simulation-runtime'?{rule:'advance',mode:'foresee',inputs:{'event.time':proposedTime,'event.root':root}}:{rule:'admit',inputs:{'event.root':root}});
-        if(entry.status!==(environment==='simulation-runtime'?'projected':'realized'))throw failure('RCLC_PHASE_NOT_ADMITTED');
-        nativeCalled=true;const result=await run();
-        completion=await invoke(environment==='simulation-runtime'?{rule:'advance',inputs:{'event.time':proposedTime,'event.root':root}}:{rule:'finish',inputs:{'event.success':true}});
+        entry = await invoke(simulation ? { ...finish, mode: 'foresee' } : { rule: 'admit', inputs: { 'event.root': root } });
+        if(entry.status!==(simulation?'projected':'realized'))throw failure('RCLC_PHASE_NOT_ADMITTED');
+        nativeCalled = true;
+        result = await run();
+        if (destination) {
+          publicationAuthorization = simulation ? entry : await recordNativeControllerInvocation(controller, ledger,
+            { ...finish, mode: 'foresee' }, { recordProjections: false });
+          if (publicationAuthorization.status !== 'projected') throw failure('RCLC_PHASE_COMPLETION_NOT_ADMITTED');
+          ensureNativeCompilerOutputIsSeparate(destination, inputs);
+          publishBytecode(destination, result.bytecode);
+          filePublished = true;
+        }
+        completion = await invoke(finish);
         if(completion.status!=='realized')throw failure('RCLC_PHASE_COMPLETION_NOT_ADMITTED');
-        if(environment==='simulation-runtime'&&entry.transition.afterRoot!==completion.transition.afterRoot)throw failure('RCLC_PHASE_PROJECTION_MISMATCH');
-        operations++;return{...result,ms:performance.now()-started,phaseTrace:{kind,root,nativeCalled,before,entry,completion,snapshot:controller.snapshot(),operation:operations,ledgerRange:{start:ledgerStart,end:ledger.length}}};
+        if(simulation&&entry.transition.afterRoot!==completion.transition.afterRoot)throw failure('RCLC_PHASE_PROJECTION_MISMATCH');
+        operations++;
+        return { ...result, ms: performance.now() - started, phaseTrace: {
+          kind, root, nativeCalled, before, entry, completion, ...(destination ? { publicationAuthorization, filePublished } : {}),
+          snapshot: controller.snapshot(), operation: operations, ledgerRange: { start: ledgerStart, end: ledger.length },
+        } };
       }catch(error){
-        let settlement=null;if(environment==='automation-runtime'&&controller.snapshot().state['pipeline.active'])settlement=await invoke({rule:'finish',inputs:{'event.success':false}});
-        error.phaseTrace={kind,root,nativeCalled,before,entry:entry??null,completion:completion??null,settlement,snapshot:controller.snapshot(),ledgerRange:{start:ledgerStart,end:ledger.length}};throw error;
+        let settlement = null, settlementError;
+        if (!simulation && controller.snapshot().state['pipeline.active']) {
+          try { settlement = await invoke({ rule: 'finish', inputs: { 'event.success': false } }); }
+          catch (caught) { settlementError = { code: caught.code, message: caught.message }; }
+        }
+        error.stageTrace ??= result?.stageTrace;
+        error.phaseTrace = {
+          kind, root, nativeCalled, before, entry: entry ?? null, completion: completion ?? null, settlement,
+          ...(settlementError ? { settlementError } : {}),
+          ...(destination ? { publicationAuthorization: publicationAuthorization ?? null, filePublished } : {}),
+          snapshot: controller.snapshot(), ledgerRange: { start: ledgerStart, end: ledger.length },
+        };
+        throw error;
       }
     });
   }
   return{environment,binding,
     async compile(compilerFile, sourceFile, outputFile) {
-      const inputs = [compilerFile, sourceFile];
-      if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-      const sourceBytes = fs.readFileSync(sourceFile);
-      const compilerBytes = fs.readFileSync(compilerFile);
+      const inputs = [compilerFile, sourceFile].map(bindFilePath);
+      const destination = bindFilePath(outputFile);
+      if (destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
+      const sourceBytes = fs.readFileSync(inputs[1]);
+      const compilerBytes = fs.readFileSync(inputs[0]);
       if (!Buffer.from(sourceBytes.toString('utf8')).equals(sourceBytes)) throw failure('RCLC_PHASE_SOURCE_UTF8');
       const frozen = snapshotFiles([compilerBytes, sourceBytes]);
       try {
-        const result = await operation('compile', sha(sourceBytes), () => graph.compile(...frozen.paths));
-        if (outputFile) {
-          ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-          publishBytecode(outputFile, result.bytecode);
-        }
-        return result;
+        return await operation('compile', sha(sourceBytes), () => graph.compile(...frozen.paths), destination, inputs);
       } finally {
         frozen.cleanup();
       }
