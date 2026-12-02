@@ -57,7 +57,7 @@ export async function createTimedSequenceCompiler({host='windows'}={}){
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-compiler-timed-'));
     if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-compiler-timed-'))throw failure('RCLC_TIMED_TEMP_SCOPE');const outputName=randomUUID()+'.rbc',outputFile=path.join(directory,outputName),frame='COMPILE\t'+compilerHash+'.rbc\t'+sourceHash+'.rcl\t'+outputName;
     const stdoutChunks = [];
-    let child,lines,timer,pending,abort,closed=false,stderr='',stdoutBytes=0,reason=null,stopRequestedAt=null,stopSignalSent=false,readyReply=null,replyLine=null,frameSentAt=null,nativeTrace,compiled;
+    let child,lines,timer,pending,abort,spawnError,exitObserved=false,closed=false,stderr='',stdoutBytes=0,reason=null,stopRequestedAt=null,stopSignalSent=false,readyReply=null,replyLine=null,frameSentAt=null,nativeTrace,compiled;
     function cleanup(){fs.rmSync(directory,{recursive:true,force:true});}
     try{
       fs.writeFileSync(path.join(directory, compilerHash + '.rbc'), seed);
@@ -65,9 +65,14 @@ export async function createTimedSequenceCompiler({host='windows'}={}){
       verifyBinary();
       requireActiveJob(deadline, signal);
       const started=performance.now();child=spawn(binary,[directory,token],{windowsHide:true,stdio:['pipe','pipe','pipe']});
-      const stop=code=>{if(reason||closed)return;reason=code;stopRequestedAt=performance.now();stopSignalSent=child.kill('SIGTERM');};abort=()=>stop('RCL_REALTIME_CANCELLED');signal?.addEventListener('abort',abort,{once:true});
+      const stop=code=>{if(reason||closed||child.pid===undefined)return;reason=code;stopRequestedAt=performance.now();stopSignalSent=child.kill('SIGTERM');};abort=()=>stop('RCL_REALTIME_CANCELLED');signal?.addEventListener('abort',abort,{once:true});
+      child.once('exit', () => { exitObserved = true; });
       const exit=new Promise(resolve=>{child.once('close',(code,signalCode)=>{closed=true;if(pending){pending.reject(failure(reason??'RCLC_TIMED_EXIT',reason??stderr));pending=null;}resolve({code,signal:signalCode,pid:child.pid});});});
-      child.on('error',error=>{if(pending){pending.reject(error);pending=null;}});child.stdin.on('error',error=>{if(pending){pending.reject(error);pending=null;}});
+      child.on('error', error => {
+        if (child.pid === undefined) spawnError ??= error;
+        if (pending) { pending.reject(error); pending = null; }
+      });
+      child.stdin.on('error',error=>{if(pending){pending.reject(error);pending=null;}});
       child.stderr.setEncoding('utf8');
       child.stdout.on('data',chunk=>{
         stdoutBytes+=chunk.length;
@@ -122,9 +127,11 @@ export async function createTimedSequenceCompiler({host='windows'}={}){
         if (compilerTrace) error.compilerTrace = compilerTrace;
         caught = error;
       }
-      if(!closed){if(caught&&!replyLine)stop(caught.code??'RCLC_TIMED_PROTOCOL_FAILURE');else{child.stdin.write('QUIT\n');child.stdin.end();}}const ended=await exit;clearTimeout(timer);signal?.removeEventListener('abort',abort);lines.close();
+      if(!closed&&child.pid!==undefined){if(caught&&!replyLine)stop(caught.code??'RCLC_TIMED_PROTOCOL_FAILURE');else{child.stdin.write('QUIT\n');child.stdin.end();}}const ended=await exit;clearTimeout(timer);signal?.removeEventListener('abort',abort);lines.close();
       const stdout = Buffer.concat(stdoutChunks);
-      nativeTrace={processPid:child.pid,command:binary,args:[directory,token],started,ended:performance.now(),exitObserved:true,...ended,stopRequestedAt,stopSignalSent,stopReason:reason,readyReply,frame,frameSentAt,replyLine,stdout:stdout.toString('utf8'),stderr,stdoutHash:sha(stdout),stderrHash:sha(stderr)};
+      nativeTrace={processPid:child.pid,command:binary,args:[directory,token],started,ended:performance.now(),exitObserved,...ended,
+        ...(spawnError ? { closeObserved: true } : {}), stopRequestedAt,stopSignalSent,stopReason:reason,readyReply,frame,frameSentAt,replyLine,stdout:stdout.toString('utf8'),stderr,stdoutHash:sha(stdout),stderrHash:sha(stderr)};
+      if (spawnError) throw Object.assign(spawnError, { nativeTrace });
       if (reason) throw Object.assign(failure(reason), { compilerTrace: compiled?.compilerTrace ?? caught?.compilerTrace, nativeTrace });
       if (ended.code !== 0 || ended.signal !== null) throw Object.assign(failure('RCLC_TIMED_UNCLEAN_EXIT'), { nativeTrace });
       if (caught) throw Object.assign(caught, { nativeTrace });

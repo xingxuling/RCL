@@ -265,18 +265,24 @@ test('timed compiler rechecks the captured executable before and after each nati
   assert.deepEqual((await compile()).bytecode, expected);
 });
 
-test('timed compiler binds readiness and rechecks the deadline before sending work', {
+test('timed compiler validates startup and checks the deadline before sending work', {
   skip: process.platform !== 'linux' || process.arch !== 'x64',
 }, async t => {
   const target = await createTimedSequenceCompiler({ host: 'linux' });
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-timed-ready-test-'));
   const input = path.join(directory, 'source.rcl');
+  const missingExecutable = path.join(directory, 'missing-rclcd');
   const source = 'reality TimedReady { facet value : Number = 5 }';
   fs.writeFileSync(input, source);
   const spawn = childProcess.spawn;
   const waitWord = new Int32Array(new SharedArrayBuffer(4));
-  let delayedDeadline, receivedLate, sentFrames = 0;
+  let delayedDeadline, receivedLate, failSpawn, stagedAtClose, sentFrames = 0;
   t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    if (command === target.executablePath && failSpawn) {
+      const child = spawn(missingExecutable, args, options);
+      child.once('close', () => { stagedAtClose = fs.existsSync(args[0]); });
+      return child;
+    }
     const child = spawn(command, args, options);
     if (command !== target.executablePath) return child;
     const push = child.stdout.push;
@@ -324,6 +330,27 @@ test('timed compiler binds readiness and rechecks the deadline before sending wo
       assert.equal(JSON.parse(result.nativeTrace.readyReply).protocol, protocol);
       assert.deepEqual(result.bytecode, compileRealityToBytecode(source));
     } finally { target.binding.protocol = protocol; }
+  });
+  await t.test('a spawn failure has closure evidence without an observed exit', async () => {
+    failSpawn = true;
+    try {
+      await assert.rejects(target.compile(seed, input, { deadline: performance.now() + 10_000 }), error => {
+        assert.equal(error.code, 'ENOENT');
+        assert.equal(error.path, missingExecutable);
+        const trace = error.nativeTrace;
+        assert.equal(trace.closeObserved, true);
+        assert.equal(trace.exitObserved, false);
+        assert.equal(trace.frameSentAt, null);
+        assert.equal(trace.stopRequestedAt, null);
+        assert.equal(trace.processPid, undefined);
+        assert.equal(fs.existsSync(trace.args[0]), false);
+        return true;
+      });
+      assert.equal(stagedAtClose, true);
+    } finally { failSpawn = false; }
+    const recovered = await target.compile(seed, input, { deadline: performance.now() + 10_000 });
+    assert.equal(recovered.nativeTrace.exitObserved, true);
+    assert.deepEqual(recovered.bytecode, compileRealityToBytecode(source));
   });
 });
 
