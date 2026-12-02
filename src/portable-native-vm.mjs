@@ -69,6 +69,20 @@ function compileStagedSource(source, output, assets, compile) {
   return { ...result, sourceHash: sha(bytes) };
 }
 
+function executeStagedBytecode(file, execute) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-portable-native-'));
+  const artifact = path.join(directory, 'program.rbc');
+  try {
+    try { fs.copyFileSync(file, artifact); }
+    catch (error) {
+      throw new Error(`RCL_PORTABLE_TARGET_COMMAND_FAILED:Cannot open bytecode '${file}': ${error.message}`, { cause: error });
+    }
+    return execute(artifact);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 /** Explicit target adapters. No fallback to another environment is permitted. */
 export function createPortableNativeTarget(environment, options = {}) {
   const compilerArtifact = path.resolve(options.compilerArtifact ?? path.join(ROOT, 'selfhost/compiler.rbc'));
@@ -96,10 +110,12 @@ export function createPortableNativeTarget(environment, options = {}) {
         return { ...result, ms: performance.now() - started };
       },
       execute(file, expectedSourceRoot) {
-        const run = isWasi
-          ? invoke(process.execPath, [path.join(ROOT, 'scripts/run-native-wasi.mjs'), binary, file])
-          : invoke(binary, [file], { env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: ALGORITHM } });
-        return { result: decode(run.stdout, expectedSourceRoot), ms: run.elapsedMs };
+        return executeStagedBytecode(file, artifact => {
+          const run = isWasi
+            ? invoke(process.execPath, [path.join(ROOT, 'scripts/run-native-wasi.mjs'), binary, artifact])
+            : invoke(binary, [artifact], { env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: ALGORITHM } });
+          return { result: decode(run.stdout, expectedSourceRoot), ms: run.elapsedMs };
+        });
       }, dispose() {},
     };
   }
@@ -153,8 +169,11 @@ export function createPortableNativeTarget(environment, options = {}) {
         return compileStagedSource(source, output, [binary, nativeCompiler, compilerArtifact], compileInto);
       },
       execute(file, expectedSourceRoot) {
-        const result = run(toTarget(binary), [toTarget(file)]);
-        return { result: decode(result.stdout, expectedSourceRoot), ms: result.elapsedMs };
+        if (useWsl) toTarget(file);
+        return executeStagedBytecode(file, artifact => {
+          const result = run(toTarget(binary), [toTarget(artifact)]);
+          return { result: decode(result.stdout, expectedSourceRoot), ms: result.elapsedMs };
+        });
       }, dispose() {},
     };
   }

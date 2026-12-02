@@ -28,6 +28,42 @@ test('portable WASI API compiles with the RCL compiler and rejects another progr
   } finally { target.dispose(); fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+const linuxHost = process.platform === 'linux' && process.arch === 'x64';
+for (const [environment, enabled] of [['linux', linuxHost], ['wasm-vm', linuxHost || process.platform === 'win32'], ['windows', process.platform === 'win32']]) {
+  test(`portable ${environment} execution keeps the submitted bytecode when the public file changes`, { skip: !enabled }, t => {
+    const target = createPortableNativeTarget(environment);
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-portable-vm-input-'));
+    const file = path.join(directory, 'program.rbc');
+    const source = 'reality PortableInput { facet value : Number = 49 }';
+    const replacement = compileRealityToBytecode(source.replace('49', '9'));
+    let snapshot;
+    try {
+      fs.writeFileSync(file, compileRealityToBytecode(source));
+      const spawn = childProcess.spawnSync;
+      t.mock.method(childProcess, 'spawnSync', function (command, args, options) {
+        const nativeCall = args.length === 1 && /^rclvm(?:\.exe)?$/iu.test(path.basename(command));
+        const wasiCall = args.length === 3 && path.basename(args[0]) === 'run-native-wasi.mjs';
+        if (nativeCall || wasiCall) {
+          snapshot = args.at(-1);
+          fs.writeFileSync(file, replacement);
+        }
+        return spawn.call(this, command, args, options);
+      });
+      syncBuiltinESMExports();
+      assert.equal(target.execute(file, compileReality(source).programRoot).result.state.value, 49);
+      assert.ok(snapshot);
+      assert.notEqual(snapshot, file);
+      assert.equal(fs.existsSync(path.dirname(snapshot)), false);
+      assert.deepEqual(fs.readFileSync(file), replacement);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      target.dispose();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}
+
 test('portable Linux compiler replaces an artifact only after successful compilation', { skip: process.platform !== 'linux' || process.arch !== 'x64' }, t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-portable-linux-output-'));
   const seed = path.join(directory, 'compiler.rbc');
