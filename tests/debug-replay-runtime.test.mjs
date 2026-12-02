@@ -15,6 +15,7 @@ import {
   buildSourceMapRuntime,
   querySourceMapRuntime,
   runExecutionTrace,
+  runDebugSession,
   replayTrace,
   writeTraceRunReports,
   runDebugMapDemo,
@@ -138,6 +139,32 @@ test('P4 trace-run and replay-trace CLI write verifiable JSON reports', () => {
   const replayPayload = JSON.parse(replay.stdout);
   assert.equal(replayPayload.deterministicReplay, true);
   assert.equal(fs.existsSync(path.join(replayDir, 'replay-report.json')), true);
+});
+
+test('debugging from files rejects malformed UTF-8 before tracing or writing reports', (t) => {
+  const root = tmpdir('trace-utf8');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const sourcePath = path.join(root, 'app.rcl');
+  const typePath = path.join(root, 'core.rcltype');
+  const output = path.join(root, 'reports');
+  fs.writeFileSync(sourcePath, 'reality Editor { facet value : Text = "\uFFFD" }\n');
+  fs.writeFileSync(typePath, 'module core\nexport alias Name = Text\n');
+  assert.equal(buildSourceMapRuntime({ sourcePath, typePath }).ok, true);
+  const cli = path.join(PACKAGE_ROOT, 'src', 'cli.mjs');
+
+  for (const invalid of [sourcePath, typePath]) {
+    const original = fs.readFileSync(invalid);
+    fs.appendFileSync(invalid, Buffer.from([0x23, 0x20, 0x80, 0x0a]));
+    const expected = { code: 'RCL_SOURCE_UTF8_INVALID', filePath: invalid };
+    assert.throws(() => buildSourceMapRuntime({ sourcePath, typePath }), expected);
+    assert.throws(() => runExecutionTrace({ sourcePath, typePath }), expected);
+    assert.throws(() => runDebugSession({ sourcePath, typePath }), expected);
+    const run = spawnSync(process.execPath, [cli, 'trace-run', sourcePath, typePath, output], { encoding: 'utf8' });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /RCL_SOURCE_UTF8_INVALID/);
+    assert.equal(fs.existsSync(output), false);
+    fs.writeFileSync(invalid, original);
+  }
 });
 
 test('P4 debug-map-demo produces a compact demo report with deterministic replay', () => {

@@ -467,10 +467,9 @@ export function createDebugReplayCursor(sessionOrPath, options = {}) {
 }
 
 export function runDebugSession(input = {}, options = {}) {
-  const source = input.source ?? (input.sourcePath ? fs.readFileSync(input.sourcePath, 'utf8') : DEFAULT_DEBUG_REPLAY_SOURCE);
   const debugConfig = normalizeDebugConfig(options.debugConfig ?? input.debugConfig ?? {});
   const traceInput = {
-    source,
+    source: input.source,
     sourcePath: input.sourcePath,
     typePath: input.typePath,
     watchpoints: debugConfig.traceWatchpoints,

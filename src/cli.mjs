@@ -648,7 +648,9 @@ try {
   } else if (command === 'lsp-demo') {
     console.log(JSON.stringify(runLspDemo(), null, 2));
   } else if (command === 'lsp-index') {
-    console.log(JSON.stringify(writeLspIndexReports(file, output, third), null, 2));
+    const report = writeLspIndexReports(file, output, third);
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'lsp-query') {
     console.log(JSON.stringify(writeLspQueryReport(file, output ?? 'hover', third), null, 2));
   } else if (command === 'dap-demo') {
@@ -656,7 +658,9 @@ try {
   } else if (command === 'dap-bridge') {
     console.log(JSON.stringify(writeDapBridgeReports(file, output, { debugUiProtocolPath: third }), null, 2));
   } else if (command === 'ide-bridge') {
-    console.log(JSON.stringify(writeIdeBridgeReports(file, output, third, { debugConfigPath: fourth }), null, 2));
+    const report = writeIdeBridgeReports(file, output, third, { debugConfigPath: fourth });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'package-ecosystem-demo') {
     console.log(JSON.stringify(await runPackageEcosystemDemo(), null, 2));
   } else if (command === 'package-ecosystem-init') {

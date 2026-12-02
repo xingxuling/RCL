@@ -149,6 +149,57 @@ test('LSP type-module diagnostics retain the module URI and its reported range',
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('LSP reports malformed UTF-8 against the file that contains it', (t) => {
+  const root = tmpdir('lsp-utf8');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const sourcePath = path.join(root, 'app.rcl');
+  const typeDir = path.join(root, 'types');
+  const modulePath = path.join(typeDir, 'core.rcltype');
+  const source = 'reality Editor { facet value : Number = 1 }\r\n# Valid \uFFFD\r\n';
+  const module = 'module core\r\nexport alias Name = Text\r\n';
+  const badBytes = Buffer.from([0x23, 0x20, 0x80, 0x0a]);
+  fs.mkdirSync(typeDir);
+  fs.writeFileSync(sourcePath, source);
+  fs.writeFileSync(modulePath, module);
+  assert.equal(buildLspIndex({ sourcePath, typePath: typeDir }).ok, true);
+
+  for (const [invalidFile, typePath, repaired] of [
+    [sourcePath, typeDir, source],
+    [modulePath, modulePath, module],
+    [modulePath, typeDir, module],
+  ]) {
+    fs.appendFileSync(invalidFile, badBytes);
+    const built = buildLspIndex({ sourcePath, typePath });
+    assert.equal(built.ok, false);
+    assert.equal(built.lspIndex.programRoot, null);
+    assert.equal(built.lspIndex.document.uri, pathToFileURL(sourcePath).href);
+    const { result: [diagnostic] } = queryLspIndex(built.lspIndex, { kind: 'diagnostics' });
+    assert.equal(diagnostic.code, 'RCL_SOURCE_UTF8_INVALID');
+    assert.equal(diagnostic.data.uri, pathToFileURL(invalidFile).href);
+    fs.writeFileSync(invalidFile, repaired);
+  }
+
+  const nested = path.join(typeDir, 'nested');
+  fs.mkdirSync(nested);
+  fs.writeFileSync(path.join(nested, 'ignored.rcltype'), badBytes);
+  assert.equal(buildLspIndex({ sourcePath, typePath: typeDir }).ok, true);
+
+  fs.appendFileSync(modulePath, badBytes);
+  const cli = path.join(PACKAGE_ROOT, 'src', 'cli.mjs');
+  const out = path.join(root, 'lsp-index');
+  const lsp = spawnSync(process.execPath, [cli, 'lsp-index', sourcePath, typeDir, out], { encoding: 'utf8' });
+  assert.equal(lsp.status, 1, lsp.stderr);
+  const report = JSON.parse(lsp.stdout);
+  assert.equal(report.ok, false);
+  assert.equal(JSON.parse(fs.readFileSync(report.diagnosticsPath, 'utf8'))[0].code, 'RCL_SOURCE_UTF8_INVALID');
+
+  const ideOut = path.join(root, 'ide-bridge');
+  const ide = spawnSync(process.execPath, [cli, 'ide-bridge', sourcePath, typeDir, ideOut], { encoding: 'utf8' });
+  assert.equal(ide.status, 1, ide.stderr);
+  assert.equal(JSON.parse(ide.stdout).diagnostics[0].code, 'RCL_SOURCE_UTF8_INVALID');
+  assert.equal(fs.existsSync(ideOut), false);
+});
+
 test('P4.3 DAP Bridge exposes trace-backed initialize, breakpoints, stack, scopes, variables and step plan', () => {
   const sessionResult = runDebugSession({ source: DEFAULT_DEBUG_REPLAY_SOURCE, typeModuleSources: DEFAULT_DEBUG_REPLAY_TYPE_MODULES, debugConfig: DEBUG_CONFIG }, { debugConfig: DEBUG_CONFIG });
   assert.equal(sessionResult.ok, true);

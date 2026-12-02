@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 
-export function decodeUtf8(bytes, code = 'RCL_SOURCE_UTF8_INVALID', file) {
+export function decodeUtf8(bytes, code = 'RCL_SOURCE_UTF8_INVALID', filePath) {
   const text = bytes.toString('utf8');
   if (!Buffer.from(text, 'utf8').equals(bytes)) {
-    throw Object.assign(new Error(file === undefined ? code : `${code} in ${file}`), { code });
+    throw Object.assign(new Error(filePath === undefined ? code : `${code} in ${filePath}`), { code, filePath });
   }
   return text;
 }

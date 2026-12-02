@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { buildFacetOccurrences } from './lsp-facet-occurrences.mjs';
 import { compileReality } from './compiler.mjs';
 import { getTokenSourceRange, lexReality } from './lexer.mjs';
+import { decodeUtf8, readUtf8File } from './utf8-file.mjs';
 import {
   DEFAULT_DEBUG_REPLAY_SOURCE,
   DEFAULT_DEBUG_REPLAY_TYPE_MODULES,
@@ -59,7 +60,7 @@ function readJson(pathname, fallback = null) {
 }
 
 function readText(pathname, fallback = '') {
-  return pathname ? fs.readFileSync(pathname, 'utf8') : fallback;
+  return pathname ? readUtf8File(pathname) : fallback;
 }
 
 function isExistingPath(value) {
@@ -130,9 +131,9 @@ function readTypeSources(typePath) {
     return Object.fromEntries(fs.readdirSync(typePath)
       .filter(name => name.endsWith('.rcltype'))
       .sort((a, b) => a.localeCompare(b))
-      .map(name => [name, fs.readFileSync(path.join(typePath, name), 'utf8')]));
+      .map(name => [name, readUtf8File(path.join(typePath, name))]));
   }
-  return { [path.basename(typePath)]: fs.readFileSync(typePath, 'utf8') };
+  return { [path.basename(typePath)]: readUtf8File(typePath) };
 }
 
 function syntaxDiagnosticRange(source, location) {
@@ -151,7 +152,9 @@ function diagnosticToLsp(diagnostic, index, { uri, source, typeDirectory }) {
   const syntaxError = !moduleLocation && diagnostic?.code === 'RCL_SYNTAX_ERROR';
   const location = moduleLocation ?? (syntaxError ? diagnostic.details : diagnostic);
   const syntaxRange = syntaxError && location ? syntaxDiagnosticRange(source, location) : null;
-  if (moduleLocation) {
+  if (diagnostic?.filePath) {
+    uri = sourceUri(diagnostic.filePath);
+  } else if (moduleLocation) {
     const { modulePath } = moduleLocation;
     if (typeDirectory || path.isAbsolute(modulePath)) uri = sourceUri(path.resolve(typeDirectory ?? '', modulePath));
     else uri = `rcl://memory/${encodeURIComponent(modulePath)}`;
@@ -365,21 +368,23 @@ function buildLspPayloadFromRuntime(sourceMapRuntime, sourceText, uri) {
 export function buildLspIndex(sourceOrOptions = {}, options = {}) {
   const normalized = normalizeSourceInput(sourceOrOptions, options);
   const sourcePath = normalized.sourcePath ?? null;
-  const source = normalized.source ?? readText(sourcePath, DEFAULT_DEBUG_REPLAY_SOURCE);
   const sourceFile = normalized.sourceFile ?? sourcePath ?? (normalized.source == null ? 'examples/debug-replay/src/app.rcl' : null);
   const uri = sourceUri(sourcePath, sourceFile);
   const typePath = normalized.typeModuleSources == null ? normalized.typePath : null;
-  const typeModuleSources = normalized.typeModuleSources ?? (typePath ? readTypeSources(typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
-  const runtimeResult = buildSourceMapRuntime({
-    source,
-    sourcePath,
-    sourceFile,
-    typeModuleSources,
-    typePath: normalized.typePath,
-    lockRoot: normalized.lockRoot,
-  });
+  let source;
+  let runtimeResult;
+  try {
+    source = normalized.source ?? readText(sourcePath, DEFAULT_DEBUG_REPLAY_SOURCE);
+    const typeModuleSources = normalized.typeModuleSources ?? (typePath ? readTypeSources(typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
+    runtimeResult = buildSourceMapRuntime({ source, sourcePath, sourceFile, typeModuleSources, lockRoot: normalized.lockRoot });
+  } catch (error) {
+    if (error.code !== 'RCL_SOURCE_UTF8_INVALID') throw error;
+    runtimeResult = { ok: false, diagnostics: [{ code: error.code, message: error.message, filePath: error.filePath }] };
+  }
   if (!runtimeResult.ok) {
-    const typeDirectory = typePath && (fs.statSync(typePath).isDirectory() ? typePath : path.dirname(typePath));
+    const diagnostics = runtimeResult.diagnostics ?? [];
+    const hasModuleLocation = diagnostics.some(diagnostic => diagnostic.location?.modulePath);
+    const typeDirectory = typePath && hasModuleLocation && (fs.statSync(typePath).isDirectory() ? typePath : path.dirname(typePath));
     const index = {
       format: RCL_LSP_INDEX_FORMAT,
       version: RCL_IDE_BRIDGE_VERSION,
@@ -419,11 +424,11 @@ export function buildLspIndex(sourceOrOptions = {}, options = {}) {
       definitionIndex: {},
       semanticNodeDefinitions: {},
       facetOccurrences: [],
-      diagnostics: (runtimeResult.diagnostics ?? []).map((diag, index) => diagnosticToLsp(diag, index, { uri, source, typeDirectory })),
+      diagnostics: diagnostics.map((diag, index) => diagnosticToLsp(diag, index, { uri, source, typeDirectory })),
       boundary: 'LSP Index v0.41 diagnostic-only mode is emitted when compilation/source-map construction fails.',
     };
     index.indexRoot = sha256(index);
-    return { ok: false, diagnostics: runtimeResult.diagnostics ?? [], lspIndex: index };
+    return { ok: false, diagnostics, lspIndex: index };
   }
   return { ok: true, diagnostics: [], sourceMapRuntime: runtimeResult.sourceMapRuntime, lspIndex: buildLspPayloadFromRuntime(runtimeResult.sourceMapRuntime, source, uri) };
 }
@@ -578,7 +583,8 @@ export function buildFacetRenamePreview(input = {}) {
 
 export function writeFacetRenamePreview(sourcePath, facet, newName, outputDir, options = {}) {
   if (typeof sourcePath !== 'string' || typeof outputDir !== 'string' || !outputDir) return { ok: false, code: 'RCL_LSP_RENAME_OUTPUT_REQUIRED' };
-  const bytes = fs.readFileSync(sourcePath), source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  const bytes = fs.readFileSync(sourcePath);
+  const source = decodeUtf8(bytes, 'RCL_SOURCE_UTF8_INVALID', sourcePath);
   const result = buildFacetRenamePreview({ source, facet, newName, sourceFile: path.resolve(sourcePath),
     typeModuleSources: options.typePath ? readTypeSources(options.typePath) : options.typeModuleSources ?? {},
     ...(options.expectedTextRoot === undefined ? {} : { expectedTextRoot: options.expectedTextRoot }) });
@@ -759,6 +765,7 @@ export function buildIdeBridge(input = {}, options = {}) {
     typePath: input.typePath,
     typeModuleSources: input.typeModuleSources,
   });
+  if (!lspResult.ok) return lspResult;
   const profilerRun = runProfilerDebugUi({
     source: input.source ?? DEFAULT_DEBUG_REPLAY_SOURCE,
     sourcePath: input.sourcePath,

@@ -7,6 +7,7 @@ import { compileRealityToBytecode, decodeBytecode, OPCODES } from './bytecode.mj
 import { runNativeBytecode } from './native-vm.mjs';
 import { realityRoot } from './canonical.mjs';
 import { readTypedModuleSourcesFromDir } from './type-module-kernel.mjs';
+import { readUtf8File } from './utf8-file.mjs';
 import {
   DEFAULT_TYPED_GC_SOURCE,
   DEFAULT_TYPED_GC_TYPE_MODULES,
@@ -40,12 +41,6 @@ function sha256(value) {
 
 function cloneJson(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-
-function readTypeSources(typePath) {
-  if (!typePath) return null;
-  if (fs.statSync(typePath).isDirectory()) return readTypedModuleSourcesFromDir(typePath);
-  return { [path.basename(typePath)]: fs.readFileSync(typePath, 'utf8') };
 }
 
 function normalizeSourceInput(sourceOrOptions, options = {}) {
@@ -176,9 +171,9 @@ function buildFacetEntries({ program, semanticMap, sourceMap, sourceFile }) {
 
 export function buildSourceMapRuntime(input, options = {}) {
   const normalized = normalizeSourceInput(input, options);
-  const source = normalized.source ?? (normalized.sourcePath ? fs.readFileSync(normalized.sourcePath, 'utf8') : DEFAULT_DEBUG_REPLAY_SOURCE);
+  const source = normalized.source ?? (normalized.sourcePath ? readUtf8File(normalized.sourcePath) : DEFAULT_DEBUG_REPLAY_SOURCE);
   const sourceFile = normalized.sourceFile ?? normalized.sourcePath ?? null;
-  const typeModuleSources = normalized.typeModuleSources ?? (normalized.typePath ? readTypeSources(normalized.typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
+  const typeModuleSources = normalized.typeModuleSources ?? (normalized.typePath ? readTypedModuleSourcesFromDir(normalized.typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
   const compiled = compileDebugProgram({ source, typeModuleSources, typeModuleDir: normalized.typeModuleDir, sourceFile });
   if (!compiled.ok) return { ok: false, diagnostics: compiled.diagnostics };
   const facets = buildFacetEntries({ program: compiled.program, semanticMap: compiled.semanticMap, sourceMap: compiled.sourceMap, sourceFile });
@@ -469,9 +464,9 @@ function createTraceEmitter({ programRoot, lockRoot, watchpoints }) {
 
 export class RCLExecutionTraceRuntime {
   constructor({ source, sourcePath = null, typeModuleSources = null, typePath = null, watchpoints = [], nativeRuntime = {} } = {}) {
-    this.source = source ?? (sourcePath ? fs.readFileSync(sourcePath, 'utf8') : DEFAULT_DEBUG_REPLAY_SOURCE);
+    this.source = source ?? (sourcePath ? readUtf8File(sourcePath) : DEFAULT_DEBUG_REPLAY_SOURCE);
     this.sourcePath = sourcePath;
-    this.typeModuleSources = typeModuleSources ?? (typePath ? readTypeSources(typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
+    this.typeModuleSources = typeModuleSources ?? (typePath ? readTypedModuleSourcesFromDir(typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
     this.watchpoints = watchpoints;
     this.nativeRuntime = nativeRuntime;
   }
