@@ -20,7 +20,7 @@ if(host==='linux'){
 }
 const compiler=await (host==='linux'?createLinuxResidentCompiler():createResidentSequenceCompiler());
 const utf8=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
-let busy=false,sequence=0;
+let active, closing=false, sequence=0;
 const binding={owner:'RCL_RESIDENT_COMPILER_HTTP',serverPid:process.pid,compiler:compiler.binding,
   vm:vmBinding,
   transport:'AUTHENTICATED_HTTP_LOOPBACK',referenceCompilationUsed:false,referenceExecutionUsed:false,hostedDeploymentClaimed:false,securitySandboxClaimed:false};
@@ -28,18 +28,39 @@ function send(response,status,body){response.writeHead(status,{'content-type':'a
 function decode(body,name,hash){if(typeof body[name]!=='string'||!/^[0-9a-f]{64}$/u.test(body[hash]??''))throw new Error('RCLC_HTTP_INPUT_FORMAT');const bytes=Buffer.from(body[name],'base64');if(sha(bytes)!==body[hash])throw new Error('RCLC_HTTP_INPUT_BINDING');return bytes;}
 const server=http.createServer(async(request,response)=>{
   if(request.headers.authorization!=='Bearer '+token)return send(response,403,{ok:false,code:'RCLC_HTTP_AUTHORITY_DENIED'});
-  if(request.method==='GET'&&request.url==='/health')return send(response,200,{ok:true,binding,sequence,busy});
+  if(request.method==='GET'&&request.url==='/health')return send(response,200,{ok:true,binding,sequence,busy:Boolean(active||closing)});
   if(request.method!=='POST'||!['/compile','/execute','/shutdown'].includes(request.url))return send(response,404,{ok:false,code:'RCLC_HTTP_ROUTE_UNKNOWN'});
-  if(busy)return send(response,409,{ok:false,code:'RCLC_HTTP_BACKPRESSURE'});
-  busy=true;
+  const shutdown = request.url === '/shutdown';
+  if(closing||(active&&!shutdown))return send(response,409,{ok:false,code:'RCLC_HTTP_BACKPRESSURE'});
+  let work, finish, shutdownStarted = false;
+  function cancelDisconnectedExecution() {
+    if (!response.writableEnded) work.cancellation.abort();
+  }
+  if (shutdown) closing = true;
+  else {
+    const finished = new Promise(resolve => { finish = resolve; });
+    active = work = { route: request.url, cancellation: new AbortController(), finished };
+    if (request.url === '/execute') response.once('close', cancelDisconnectedExecution);
+  }
   try{
     const chunks=[];let size=0;for await(const chunk of request){size+=chunk.length;if(size>8*1024*1024)throw new Error('RCLC_HTTP_INPUT_LIMIT');chunks.push(chunk);}
     const bytes=Buffer.concat(chunks),body=JSON.parse(utf8.decode(bytes)||'{}');
     if(!/^[0-9a-f-]{36}$/u.test(body.requestId??''))throw new Error('RCLC_HTTP_REQUEST_ID');
     const requestId=body.requestId,requestHash=sha(bytes),requestSequence=++sequence;
-    if(request.url==='/shutdown'){
-      const compilerExit=await compiler.dispose();send(response,200,{ok:true,requestId,requestHash,requestSequence,compilerExit});server.close(()=>process.exit(0));return;
+    if(shutdown){
+      shutdownStarted = true;
+      const interrupted = active;
+      interrupted?.cancellation.abort();
+      const [compilerResult] = await Promise.allSettled([
+        compiler.dispose({ cancelActive: interrupted?.route === '/compile' }),
+        interrupted?.finished,
+      ]);
+      if (compilerResult.status === 'rejected') throw compilerResult.reason;
+      send(response,200,{ok:true,requestId,requestHash,requestSequence,compilerExit:compilerResult.value});
+      server.close(()=>process.exit(0));
+      return;
     }
+    work.cancellation.signal.throwIfAborted();
     if(request.url==='/compile'){
       const seed=decode(body,'compilerBase64','compilerHash');
       if(typeof body.source!=='string')throw new Error('RCLC_HTTP_SOURCE_BINDING');
@@ -57,12 +78,20 @@ const server=http.createServer(async(request,response)=>{
         binaryErrorCode: 'RCLC_HTTP_VM_BINARY_BINDING',
         utf8ErrorCode: 'RCLC_HTTP_NATIVE_UTF8_INVALID',
         sourceRootErrorMessage: 'RCLC_HTTP_EXECUTION_SOURCE_BINDING',
+        abortSignal: work.cancellation.signal,
       }));
     send(response,200,{ok:true,requestId,requestHash,requestSequence,artifactHash:body.artifactHash,
       result:executed.result,nativeExecutionTrace:executed.trace});
-  }catch(error){send(response,400,{ok:false,code:error.code??'RCLC_HTTP_REQUEST_FAILED',message:error.message,
-    nativeCompilerTrace:error.compilerTrace??null,nativeExecutionTrace:error.nativeExecutionTrace??null});}
-  finally{busy=false;}
+  }catch(error){
+    if (!response.destroyed) send(response,400,{ok:false,code:error.code??'RCLC_HTTP_REQUEST_FAILED',message:error.message,
+      nativeCompilerTrace:error.compilerTrace??null,nativeExecutionTrace:error.nativeExecutionTrace??null});
+  }finally{
+    if (work) {
+      response.off('close', cancelDisconnectedExecution);
+      active = undefined;
+      finish();
+    } else if (!shutdownStarted) closing = false;
+  }
 });
 server.on('error',async error=>{process.stderr.write(String(error.stack));try{await compiler.dispose();}finally{process.exit(1);}});
 server.listen(0,'127.0.0.1',()=>process.stdout.write(JSON.stringify({status:'ready',pid:process.pid,port:server.address().port,binding})+'\n'));

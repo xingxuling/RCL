@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import {syncBuiltinESMExports} from 'node:module';
+import {setTimeout as delay} from 'node:timers/promises';
 import {createResidentCompilerHttpTarget} from '../src/index.mjs';
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
@@ -170,6 +171,7 @@ test('authenticated HTTP worker self-compiles dynamic generations, owns native e
 
 test('resident HTTP worker verifies VM binding and preserves rejected execution evidence', { skip: !linuxHost }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-vm-binding-test-'));
+  const previousTmp = process.env.TMPDIR;
   const mode = path.join(directory, 'mode');
   const dispatch = path.join(directory, 'dispatch');
   const preload = new URL('./fixtures/bound-native-vm-probe.mjs', import.meta.url).href;
@@ -179,6 +181,7 @@ test('resident HTTP worker verifies VM binding and preserves rejected execution 
   const root = compileReality(source).programRoot;
   let target;
   try {
+    process.env.TMPDIR = directory;
     fs.writeFileSync(mode, 'normal');
     fs.writeFileSync(dispatch, '');
     fs.writeFileSync(bytecode, compileRealityToBytecode(source));
@@ -232,10 +235,69 @@ test('resident HTTP worker verifies VM binding and preserves rejected execution 
     fs.writeFileSync(mode, 'normal');
     assert.equal((await target.execute(bytecode, root)).result.state.value, 17);
     assert.equal(fs.readFileSync(dispatch, 'utf8'), 'xxxx');
+    await t.test('cancels a disconnected VM and allows shutdown during active execution', async t => {
+      const spin = path.join(directory, 'spin.rbc');
+      const spinSource = fs.readFileSync(new URL('../examples/runtime-hosts/realtime-spin-control.rcl', import.meta.url), 'utf8');
+      fs.writeFileSync(spin, compileRealityToBytecode(spinSource));
+      const spinRoot = compileReality(spinSource).programRoot;
+      const timeout = AbortSignal.timeout;
+      t.mock.method(AbortSignal, 'timeout', milliseconds => timeout(milliseconds === 300_000 ? 1500 : milliseconds));
+      let vmPid, pendingResponse;
+      async function timeOutExecution() {
+        fs.rmSync(dispatch, { force: true });
+        fs.writeFileSync(mode, 'pause');
+        await assert.rejects(target.execute(spin, spinRoot), { name: 'TimeoutError' });
+        vmPid = Number(fs.readFileSync(dispatch, 'utf8'));
+        assert.ok(Number.isSafeInteger(vmPid) && vmPid > 0);
+      }
+      try {
+        await timeOutExecution();
+        const deadline = performance.now() + 2500;
+        while (performance.now() < deadline) {
+          if (!fs.existsSync('/proc/' + vmPid) && !(await target.inspectHealth()).reply.busy) break;
+          await delay(20);
+        }
+        assert.throws(() => process.kill(vmPid, 0), { code: 'ESRCH' });
+        fs.writeFileSync(mode, 'normal');
+        assert.equal((await target.execute(bytecode, root)).result.state.value, 17);
+
+        const fetchResponse = globalThis.fetch;
+        t.mock.method(globalThis, 'fetch', (url, options) => {
+          if (url !== target.binding.endpoint + '/execute') return fetchResponse(url, options);
+          pendingResponse = fetchResponse(url, { ...options, signal: undefined })
+            .then(async response => ({ status: response.status, reply: await response.json() }));
+          void pendingResponse.catch(() => {});
+          return new Promise((_, reject) => {
+            options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
+          });
+        });
+        await timeOutExecution();
+        process.kill(vmPid, 0);
+        const ended = await target.dispose();
+        assert.deepEqual(ended.compilerExit, { code: 0, signal: null, pid: target.binding.compiler.pid });
+        const { status, reply } = await pendingResponse;
+        assert.equal(status, 400);
+        assert.equal(reply.nativeExecutionTrace.pid, vmPid);
+        assert.equal(reply.nativeExecutionTrace.signal, 'SIGKILL');
+        assert.throws(() => process.kill(vmPid, 0), { code: 'ESRCH' });
+        assert.throws(() => process.kill(ended.compilerExit.pid, 0), { code: 'ESRCH' });
+        assert.equal(fs.existsSync(reply.nativeExecutionTrace.args[0]), false);
+        assert.ok(fs.readdirSync(directory).every(name => !name.startsWith('rcl-')));
+      } finally {
+        if (vmPid && fs.existsSync('/proc/' + vmPid + '/cmdline')) {
+          const program = fs.readFileSync('/proc/' + vmPid + '/cmdline', 'utf8').split('\0');
+          if (program[0] === nativeVm && program[1]?.startsWith(directory + path.sep)) process.kill(vmPid, 'SIGKILL');
+        }
+      }
+    });
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();
     try { await target?.dispose(); }
-    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+    finally {
+      if (previousTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previousTmp;
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   }
 });
