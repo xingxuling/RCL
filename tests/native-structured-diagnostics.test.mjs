@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compileRealityToBytecode } from '../src/bytecode.mjs';
-import { runNativeBytecode, runNativeCompiler } from '../src/native-vm.mjs';
+import { DEFAULT_NATIVE_VM_PATH, runNativeBytecode, runNativeCompiler } from '../src/native-vm.mjs';
 import { runReality } from '../src/runtime.mjs';
 import { handleRclMcpRequest } from '../src/rcl-mcp-server.mjs';
 
@@ -127,8 +127,8 @@ test('ordinary MCP runtime errors keep their previous error-data shape', async (
 test('long Unicode assertion messages remain strict UTF-8 JSON with complete diagnostics', () => {
   const source = 'reality UnicodeError { facet valid : Truth = semantic_assert(false, "RCL_LONG_MESSAGE", "' + '😀'.repeat(200) + '", make_span(17, 3, 9, 6)) }';
   const bytecode = path.join(directory, 'long-unicode-error.rbc'); fs.writeFileSync(bytecode, compileRealityToBytecode(source));
-  const vm = fileURLToPath(new URL('../native/' + (process.platform === 'win32' ? 'rclvm.exe' : 'rclvm'), import.meta.url));
-  const result = spawnSync(vm, [bytecode], {windowsHide: true});
+  const result = spawnSync(DEFAULT_NATIVE_VM_PATH, [bytecode], {windowsHide: true});
+  assert.ifError(result.error);
   assert.equal(result.status, 1);
   const text = new TextDecoder('utf-8', {fatal: true}).decode(result.stderr), payload = JSON.parse(text);
   assert.equal(text.includes('\ufffd'), false);
