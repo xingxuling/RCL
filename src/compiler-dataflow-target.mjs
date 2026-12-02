@@ -19,6 +19,13 @@ function publishFlowOutput(destination, inputs, bytecode, evidence) {
   }
 }
 
+function hasBoundWorkerAssets(binding, role) {
+  const asset = role === 'compile' ? binding.compiler?.binary : binding.vm;
+  if (typeof asset?.sha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(asset.sha256)) return false;
+  if (role === 'execute') return typeof asset.path === 'string' && asset.path.length > 0;
+  return Number.isSafeInteger(binding.compiler.pid) && binding.compiler.pid > 0 && Array.isArray(binding.compiler.sourceBindings);
+}
+
 /** Actual compiler and VM stage workers, linked artifacts, one bounded flow in flight. */
 export async function createCompilerDataflowTarget({host='windows'}={}){
   if(host!=='windows'&&host!=='linux')throw new Error('RCLC_FLOW_HOST_UNSUPPORTED');
@@ -51,9 +58,12 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     worker.on('error',error=>{readyReject(error);rejectPending(error);});
     worker.on('message',message=>{
       if (message?.ready) {
+        peer.greeted = true;
         const reported = message.binding;
-        if (reported?.role !== role || reported.session !== session || reported.threadId !== peer.threadId || reported.hostPid !== process.pid) {
-          readyReject(new Error('RCLC_FLOW_READY_BINDING'));
+        if (reported?.role !== role || reported.session !== session || reported.threadId !== peer.threadId || reported.hostPid !== process.pid
+          || !hasBoundWorkerAssets(reported, role)) {
+          const code = 'RCLC_FLOW_READY_BINDING';
+          readyReject(Object.assign(new Error(code), { code }));
           return;
         }
         peer.binding = reported;
@@ -126,8 +136,11 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
     if(compiler.threadId===execution.threadId)throw new Error('RCLC_FLOW_DISTINCT_WORKERS_REQUIRED');
   }catch(error){
     await Promise.allSettled(peers.map(async peer=>{
-      try{await peer.ready;await peer.shutdown();}
-      catch{await peer.worker.terminate();}
+      try { await peer.ready; }
+      catch {
+        if (!peer.greeted) { await peer.worker.terminate(); return; }
+      }
+      await peer.shutdown();
     }));
     throw error;
   }

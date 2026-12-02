@@ -321,7 +321,7 @@ test('dataflow shutdown has a deadline even if a worker acknowledges without exi
         const source = `
           const { parentPort, threadId, workerData: { role, session } } = require('node:worker_threads');
           const stage = { role, session, threadId, hostPid: process.pid };
-          parentPort.postMessage({ ready: true, binding: { ...stage, compiler: { binary: {}, sourceBindings: [] } } });
+          parentPort.postMessage({ ready: true, binding: { ...stage, compiler: { pid: 1, binary: { sha256: '0'.repeat(64) }, sourceBindings: [] } } });
           parentPort.on('message', ({ id, flowId, operation }) => {
             parentPort.postMessage({ ok: true, id, trace: { ...stage, id, flowId, operation } });
           });
@@ -461,6 +461,58 @@ test('dataflow startup times out an unresponsive worker and shuts down its ready
     t.mock.restoreAll();
     workerThreads.Worker = originalWorker;
     syncBuiltinESMExports();
+    if (previousTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmp;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('dataflow closes both workers when a greeting omits the compiler binding', { skip: !linuxHost }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-flow-invalid-greeting-'));
+  const previousTmp = process.env.TMPDIR;
+  const originalWorker = Worker;
+  const on = originalWorker.prototype.on;
+  const workers = [];
+  const exits = [];
+  let native;
+  try {
+    process.env.TMPDIR = directory;
+    workerThreads.Worker = class ObservedWorker extends originalWorker {
+      constructor(file, options) {
+        super(file, options);
+        workers.push(this);
+        exits.push(new Promise(resolve => this.once('exit', resolve)));
+      }
+    };
+    syncBuiltinESMExports();
+    t.mock.method(originalWorker.prototype, 'on', function (event, listener) {
+      if (event !== 'message') return on.call(this, event, listener);
+      return on.call(this, event, message => {
+        if (message.ready && message.binding.role === 'compile') {
+          native = message.binding.compiler;
+          delete message.binding.compiler;
+        }
+        listener(message);
+      });
+    });
+    await assert.rejects(createCompilerDataflowTarget({ host: 'linux' }), { code: 'RCLC_FLOW_READY_BINDING' });
+    assert.deepEqual(await Promise.all(exits), [0, 0]);
+    assert.ok(native.pid > 0);
+    assert.throws(() => process.kill(native.pid, 0), { code: 'ESRCH' });
+    assert.deepEqual(fs.readdirSync(directory), []);
+  } finally {
+    t.mock.restoreAll();
+    workerThreads.Worker = originalWorker;
+    syncBuiltinESMExports();
+    await Promise.allSettled(workers.map(worker => worker.terminate()));
+    if (native) {
+      try {
+        const args = fs.readFileSync(`/proc/${native.pid}/cmdline`, 'utf8').split('\0');
+        if (args.includes(native.token)) process.kill(native.pid, 'SIGKILL');
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error;
+      }
+    }
     if (previousTmp === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = previousTmp;
     fs.rmSync(directory, { recursive: true, force: true });
