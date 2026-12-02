@@ -45,22 +45,83 @@ export async function createRealtimeCompilerTarget({host='windows'}={}){
     try{return await active;}finally{busy=false;active=undefined;}
   }
   async function waitUntil(release,signal){let timerCount=0;while(performance.now()<release){if(signal.aborted)throw error('RCL_REALTIME_CANCELLED');await sleep(Math.min(10,Math.max(1,release-performance.now())));timerCount++;}if(signal.aborted)throw error('RCL_REALTIME_CANCELLED');return timerCount;}
-  function operation(kind,inputRoot,inputCompilerHash,artifactHash,run,outputFile,options,inputs){return runExclusive(async()=>{const started=performance.now(),release=started+(options.notBeforeMs??2),deadline=started+(options.deadlineMs??(kind==='compile'?50000:2000)),before=controller.snapshot(),start=ledger.length,index=++sequence,nonce=randomUUID();const cancellation=new AbortController(),signal=options.signal?AbortSignal.any([options.signal,cancellation.signal]):cancellation.signal;activeCancel=()=>cancellation.abort();let entry,completion,settlement,nativeTrace,value,timerCount=0,nativeCalled=false,admittedAt,publishedAt;
-    let stagedOutput;
-    try{if(!Number.isFinite(release)||!Number.isFinite(deadline)||(options.notBeforeMs??2)<0)throw error('RCL_REALTIME_TIME_ARGUMENT');timerCount=await waitUntil(Math.min(release,deadline),signal);admittedAt=performance.now();entry=await invoke({rule:'admit',inputs:{'event.root':inputRoot,'event.now':admittedAt,'event.release':release,'event.deadline':deadline,'event.cancelled':signal.aborted}});if(entry.status!=='realized')throw error('RCL_REALTIME_NOT_RELEASED_OR_EXPIRED');if(signal.aborted)throw error('RCL_REALTIME_CANCELLED');if(performance.now()>deadline)throw error('RCL_REALTIME_DEADLINE_EXPIRED');nativeCalled=true;value=await run(deadline,signal);nativeTrace=value.nativeTrace;
-      if (outputFile) {
-        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-        stagedOutput = stageBytecode(outputFile, value.bytecode);
+  function operation(kind, inputRoot, inputCompilerHash, artifactHash, run, outputFile, options, inputs) {
+    return runExclusive(async () => {
+      const started = performance.now();
+      const release = started + (options.notBeforeMs ?? 2);
+      const deadline = started + (options.deadlineMs ?? (kind === 'compile' ? 50000 : 2000));
+      const before = controller.snapshot(), start = ledger.length, index = ++sequence, nonce = randomUUID();
+      const cancellation = new AbortController();
+      const signal = options.signal ? AbortSignal.any([options.signal, cancellation.signal]) : cancellation.signal;
+      activeCancel = () => cancellation.abort();
+      let entry, completion, settlement, nativeTrace, value, admittedAt, publishedAt;
+      let timerCount = 0, nativeCalled = false, filePublished = false;
+      let stagedOutput, publicationAuthorization;
+      try {
+        if (!Number.isFinite(release) || !Number.isFinite(deadline) || (options.notBeforeMs ?? 2) < 0) {
+          throw error('RCL_REALTIME_TIME_ARGUMENT');
+        }
+        timerCount = await waitUntil(Math.min(release, deadline), signal);
+        admittedAt = performance.now();
+        entry = await invoke({ rule: 'admit', inputs: {
+          'event.root': inputRoot, 'event.now': admittedAt, 'event.release': release,
+          'event.deadline': deadline, 'event.cancelled': signal.aborted,
+        } });
+        if (entry.status !== 'realized') throw error('RCL_REALTIME_NOT_RELEASED_OR_EXPIRED');
+        if (signal.aborted) throw error('RCL_REALTIME_CANCELLED');
+        if (performance.now() > deadline) throw error('RCL_REALTIME_DEADLINE_EXPIRED');
+        nativeCalled = true;
+        value = await run(deadline, signal);
+        nativeTrace = value.nativeTrace;
+        if (outputFile) {
+          ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+          stagedOutput = stageBytecode(outputFile, value.bytecode);
+        }
+
+        publishedAt = performance.now();
+        const publicationInputs = { 'event.now': publishedAt, 'event.success': true, 'event.cancelled': signal.aborted };
+        if (stagedOutput) {
+          // Retain the non-mutating authorization in the file publication receipt.
+          publicationAuthorization = await controller.invoke({ rule: 'publish', mode: 'foresee', inputs: publicationInputs });
+          if (publicationAuthorization.status !== 'projected') throw error('RCL_REALTIME_PUBLICATION_NOT_ADMITTED');
+          ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
+          if (signal.aborted) throw error('RCL_REALTIME_CANCELLED');
+          if (performance.now() > deadline) throw error('RCL_REALTIME_DEADLINE_EXPIRED');
+          stagedOutput.publish();
+          filePublished = true;
+        }
+        completion = await invoke({ rule: 'publish', inputs: publicationInputs });
+        if (completion.status !== 'realized') throw error('RCL_REALTIME_PUBLICATION_NOT_ADMITTED');
+
+        return { ...value, ms: performance.now() - started, realtimeTrace: {
+          kind, index, nonce, inputRoot, inputCompilerHash, artifactHash: kind === 'compile' ? sha(value.bytecode) : artifactHash,
+          nativeCalled, before, started, release, deadline, admittedAt, publishedAt, timerCount, nativeTrace, entry, completion,
+          ...(outputFile ? { publicationAuthorization, filePublished } : {}),
+          snapshot: controller.snapshot(), ledgerRange: { start, end: ledger.length },
+        } };
+      } catch (caught) {
+        nativeTrace = caught.nativeTrace ?? nativeTrace;
+        if (controller.snapshot().state['job.active']) {
+          settlement = await invoke({ rule: 'fail', inputs: {
+            'event.now': performance.now(), 'event.success': false,
+            'event.cancelled': signal.aborted || caught.code === 'RCL_REALTIME_CANCELLED',
+          } });
+        }
+        caught.compilerTrace ??= value?.compilerTrace;
+        caught.realtimeFailure = {
+          kind, index, nonce, inputRoot, inputCompilerHash, artifactHash: kind === 'compile' && value ? sha(value.bytecode) : artifactHash,
+          nativeCalled, before, started, release, deadline, admittedAt: admittedAt ?? null, publishedAt: publishedAt ?? null,
+          timerCount, nativeTrace: nativeTrace ?? null, entry: entry ?? null, completion: completion ?? null, settlement: settlement ?? null,
+          ...(outputFile ? { publicationAuthorization: publicationAuthorization ?? null, filePublished } : {}),
+          snapshot: controller.snapshot(), ledgerRange: { start, end: ledger.length },
+        };
+        throw caught;
+      } finally {
+        activeCancel = null;
+        stagedOutput?.dispose();
       }
-      publishedAt=performance.now();completion=await invoke({rule:'publish',inputs:{'event.now':publishedAt,'event.success':true,'event.cancelled':signal.aborted}});if(completion.status!=='realized')throw error('RCL_REALTIME_PUBLICATION_NOT_ADMITTED');
-      if (stagedOutput) {
-        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-        stagedOutput.publish();
-      }
-      return{...value,ms:performance.now()-started,realtimeTrace:{kind,index,nonce,inputRoot,inputCompilerHash,artifactHash:kind==='compile'?sha(value.bytecode):artifactHash,nativeCalled,before,started,release,deadline,admittedAt,publishedAt,timerCount,nativeTrace,entry,completion,snapshot:controller.snapshot(),ledgerRange:{start,end:ledger.length}}};
-    }catch(caught){nativeTrace=caught.nativeTrace??nativeTrace;if(controller.snapshot().state['job.active'])settlement=await invoke({rule:'fail',inputs:{'event.now':performance.now(),'event.success':false,'event.cancelled':signal.aborted||caught.code==='RCL_REALTIME_CANCELLED'}});caught.compilerTrace??=value?.compilerTrace;caught.realtimeFailure={kind,index,nonce,inputRoot,inputCompilerHash,artifactHash:kind==='compile'&&value?sha(value.bytecode):artifactHash,nativeCalled,before,started,release,deadline,admittedAt:admittedAt??null,publishedAt:publishedAt??null,timerCount,nativeTrace:nativeTrace??null,entry:entry??null,completion:completion??null,settlement:settlement??null,snapshot:controller.snapshot(),ledgerRange:{start,end:ledger.length}};throw caught;}
-    finally{activeCancel=null;stagedOutput?.dispose();}
-  });}
+    });
+  }
   const target={environment:'realtime-runtime',binding,
     async compile(compilerFile,sourceFile,outputFile,options={}){ready();
       const inputs = [compilerFile, sourceFile];

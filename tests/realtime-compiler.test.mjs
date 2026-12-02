@@ -3,7 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {syncBuiltinESMExports} from 'node:module';
 import {performance} from 'node:perf_hooks';
 import {createRealtimeCompilerTarget,compileReality,compileRealityToBytecode} from '../src/index.mjs';
 import {DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,readSelfHostedCompilerSource} from '../src/selfhost-compiler.mjs';
@@ -111,5 +113,95 @@ test('actual supplied complete compiler obeys native RCL soft scheduling, deadli
   }finally{
     try{await target.dispose();}
     finally{fs.rmSync(directory,{recursive:true,force:true});}
+  }
+});
+
+test('complete realtime compiler settles file publication only after the actual replacement',{
+  skip:!linuxHost&&process.platform!=='win32',
+}, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-realtime-compiler-test-'));
+  const compiler = linuxHost ? DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH : path.resolve('selfhost/variants/utf16-columns/compiler.rbc');
+  const source = path.join(directory, 'source.rcl');
+  const destination = path.join(directory, 'output.rbc');
+  const text = 'reality TimedPublication { facet value : Number = 72 }';
+  const retained = Buffer.from('previous artifact');
+  const spawn = childProcess.spawn;
+  let target, abortAuthorization;
+  try {
+    fs.writeFileSync(source, text);
+    fs.writeFileSync(destination, retained);
+    t.mock.method(childProcess, 'spawn', function (command, args, options) {
+      const child = spawn.call(this, command, args, options);
+      if (!/^rclvmd(?:\.exe)?$/iu.test(path.basename(command))) return child;
+      const write = child.stdin.write;
+      child.stdin.write = function (frame, ...args) {
+        const written = write.call(this, frame, ...args);
+        if (typeof frame === 'string' && frame.startsWith('STEP 0 publish ')) abortAuthorization?.();
+        return written;
+      };
+      return child;
+    });
+    syncBuiltinESMExports();
+    target = await createRealtimeCompilerTarget({ host: linuxHost ? 'linux' : 'windows' });
+
+    await t.test('filesystem rejects the final replacement', async subtest => {
+      const rename = fs.renameSync;
+      const before = target.snapshotController().state;
+      subtest.mock.method(fs, 'renameSync', function (from, to) {
+        if (to === destination) throw Object.assign(new Error('destination write failed'), { code: 'EIO' });
+        return rename.call(this, from, to);
+      });
+      try {
+        await assert.rejects(target.compile(compiler, source, destination), error => {
+          assert.equal(error.code, 'EIO');
+          const failure = error.realtimeFailure;
+          assert.equal(failure.completion, null);
+          assert.equal(failure.publicationAuthorization.status, 'projected');
+          assert.equal(failure.filePublished, false);
+          assert.equal(failure.settlement.status, 'realized');
+          assert.equal(failure.snapshot.state['job.completed'], before['job.completed']);
+          assert.equal(failure.snapshot.state['job.failed'], before['job.failed'] + 1);
+          return true;
+        });
+      } finally { subtest.mock.restoreAll(); }
+      assert.deepEqual(fs.readFileSync(destination), retained);
+      assert.deepEqual(fs.readdirSync(directory).sort(), ['output.rbc', 'source.rcl']);
+    });
+
+    await t.test('cancellation arrives while publication is being authorized', async () => {
+      const cancellation = new AbortController();
+      abortAuthorization = () => cancellation.abort();
+      const before = target.snapshotController().state;
+      try {
+        await assert.rejects(target.compile(compiler, source, destination, { signal: cancellation.signal }), error => {
+          assert.equal(error.code, 'RCL_REALTIME_CANCELLED');
+          const failure = error.realtimeFailure;
+          assert.equal(failure.publicationAuthorization.status, 'projected');
+          assert.equal(failure.completion, null);
+          assert.equal(failure.filePublished, false);
+          assert.equal(failure.settlement.status, 'realized');
+          assert.equal(failure.snapshot.state['job.completed'], before['job.completed']);
+          assert.equal(failure.snapshot.state['job.cancelled'], before['job.cancelled'] + 1);
+          return true;
+        });
+      } finally { abortAuthorization = undefined; }
+      assert.equal(cancellation.signal.aborted, true);
+      assert.deepEqual(fs.readFileSync(destination), retained);
+      assert.deepEqual(fs.readdirSync(directory).sort(), ['output.rbc', 'source.rcl']);
+    });
+
+    const compiled = await target.compile(compiler, source, destination);
+    const trace = compiled.realtimeTrace;
+    assert.equal(trace.publicationAuthorization.status, 'projected');
+    assert.equal(trace.publicationAuthorization.transition.afterRoot, trace.completion.afterRoot);
+    assert.equal(trace.completion.status, 'realized');
+    assert.equal(trace.filePublished, true);
+    assert.deepEqual(fs.readFileSync(destination), compileRealityToBytecode(text));
+    assert.deepEqual(fs.readdirSync(directory).sort(), ['output.rbc', 'source.rcl']);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await target?.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
   }
 });
