@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import childProcess from 'node:child_process';
+import {createHash} from 'node:crypto';
+import {EventEmitter} from 'node:events';
+import {syncBuiltinESMExports} from 'node:module';
+import {PassThrough, Writable} from 'node:stream';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createLinuxResidentCompiler,createResidentSequenceCompiler} from '../src/index.mjs';
@@ -31,5 +36,119 @@ test('resident native compiler reuses its C ABI instance, self-compiles and reco
   }finally{
     try{const exit=await compiler.dispose();assert.equal(exit.code,0);assert.equal(exit.signal,null);}
     finally{fs.rmSync(directory,{recursive:true,force:true});}
+  }
+});
+
+test('Windows resident host validates framed receipts and output before publication', { timeout: 10_000 }, async t => {
+  const root = path.resolve(import.meta.dirname, '..');
+  const manifest = path.join(root, 'native/sequence-compiler/build.json');
+  const binary = path.join(root, 'native/sequence-compiler/rclcd.exe');
+  const readFile = fs.readFileSync;
+  const build = JSON.parse(readFile(manifest, 'utf8'));
+  // Bind the simulated transport to current fixture inputs without changing the recorded Windows build.
+  for (const entry of build.sourceBindings) {
+    entry.sha256 = createHash('sha256').update(readFile(path.join(root, entry.path))).digest('hex');
+  }
+  t.mock.method(fs, 'readFileSync', (file, ...args) => file === manifest ? JSON.stringify(build) : readFile(file, ...args));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-resident-transport-test-'));
+  const source = path.join(directory, 'input.rcl');
+  const seed = path.join(directory, 'compiler.rbc');
+  const output = path.join(directory, 'out.rbc');
+  const text = 'reality ResidentTransport { facet value : Text = "�" }';
+  const bytecode = compileRealityToBytecode(text);
+  const previous = Buffer.from('previous output');
+  fs.writeFileSync(source, text);
+  fs.writeFileSync(seed, bytecode);
+  let fault, state;
+  t.mock.method(childProcess, 'spawn', (executable, [work, token]) => {
+    assert.equal(executable, binary);
+    const child = new EventEmitter();
+    child.pid = 8123;
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    state = { work, killed: false };
+    let request = 0, closing = false;
+    const close = signal => {
+      if (closing) return;
+      closing = true;
+      setImmediate(() => {
+        child.stdout.end();
+        child.stderr.end();
+        child.emit('close', signal ? null : 0, signal);
+      });
+    };
+    child.kill = () => { state.killed = true; close('SIGTERM'); return true; };
+    const send = reply => child.stdout.write(JSON.stringify(reply) + '\r\n');
+    child.stdin = new Writable({ write(chunk, encoding, callback) {
+      const command = chunk.toString('utf8').trimEnd();
+      if (command === 'QUIT') close(null);
+      else {
+        const [verb, , , outputName] = command.split('\t');
+        assert.equal(verb, 'COMPILE');
+        const artifact = Buffer.from(bytecode);
+        if (fault === 'artifact') artifact[0] = 0;
+        fs.writeFileSync(path.join(work, outputName), artifact);
+        const reply = { status: 'ok', pid: child.pid, request: ++request, token, instance: 1,
+          outputState: 'compiler.output', bytes: artifact.length, executedInstructions: 10, instructionBudget: 300_000_000,
+          output: `${work}/${outputName}`, note: '�' };
+        const wire = Buffer.from(JSON.stringify(reply) + '\r\n');
+        const at = wire.indexOf(Buffer.from('�'));
+        if (fault === 'utf8') child.stdout.write(Buffer.concat([wire.subarray(0, at), Buffer.from([0x80]), wire.subarray(at + 3)]));
+        else if (fault === 'limit') {
+          child.stdout.write(Buffer.alloc(1024 * 1024 + 1, 0x20));
+          child.stdout.write(wire);
+        }
+        else {
+          child.stdout.write(wire.subarray(0, at + 1));
+          child.stdout.write(wire.subarray(at + 1));
+        }
+      }
+      callback();
+    } });
+    setImmediate(() => send({ status: 'ready', pid: child.pid, token, protocol: 'RCL_COMPILER_ABI_FILES_V1' }));
+    return child;
+  });
+  syncBuiltinESMExports();
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  async function open() {
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try { return await createResidentSequenceCompiler(); }
+    finally { Object.defineProperty(process, 'platform', platform); }
+  }
+  try {
+    for (const [kind, code] of [['utf8', 'RCLC_RESIDENT_REPLY_UTF8_INVALID'], ['limit', 'RCLC_RESIDENT_REPLY_LIMIT']]) {
+      await t.test(`rejects ${kind} transport failures and preserves the previous artifact`, async () => {
+        fs.writeFileSync(output, previous);
+        fault = kind;
+        const compiler = await open();
+        try {
+          await assert.rejects(() => compiler.compile(seed, source, output), { code });
+          assert.deepEqual(fs.readFileSync(output), previous);
+          assert.equal(state.killed, true);
+        } finally {
+          if (state.killed) await assert.rejects(() => compiler.dispose(), /RCLC_RESIDENT_UNCLEAN_EXIT/u);
+          else await compiler.dispose();
+          assert.equal(fs.existsSync(state.work), false);
+        }
+      });
+    }
+    await t.test('rejects corrupt bytecode and accepts a subsequent valid reply', async () => {
+      fs.writeFileSync(output, previous);
+      const compiler = await open();
+      try {
+        fault = 'artifact';
+        await assert.rejects(() => compiler.compile(seed, source, output), { code: 'RCLC_RESIDENT_OUTPUT_INVALID' });
+        assert.deepEqual(fs.readFileSync(output), previous);
+        fault = undefined;
+        const accepted = await compiler.compile(seed, source, output);
+        assert.deepEqual(accepted.bytecode, bytecode);
+        assert.equal(accepted.compilerTrace.metrics.note, '�');
+        assert.deepEqual(fs.readFileSync(output), bytecode);
+      } finally { await compiler.dispose(); }
+    });
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 });
