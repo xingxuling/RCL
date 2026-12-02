@@ -21,7 +21,7 @@ if(role==='execute'){
     vmBinding.sourceRoot=proof.sourceRoot;
   }
 }
-const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-compiler-flow-'));let compiler,busy=false,sequence=0;
+const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-compiler-flow-'));let compiler,active,closing=false,sequence=0;
 function cleanup(){if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-compiler-flow-'))throw new Error('RCLC_FLOW_CLEANUP_SCOPE');fs.rmSync(directory,{recursive:true,force:true});}
 try{
   if(role==='compile')compiler=await (host==='linux'?createLinuxResidentCompiler():createResidentSequenceCompiler());
@@ -29,16 +29,30 @@ try{
 const binding={role,session,threadId,hostPid:process.pid,compiler:compiler?.binding??null,
   vm:vmBinding};
 parentPort.postMessage({ready:true,binding});
-parentPort.on('message',async message=>{
-  const trace={role,session,threadId,hostPid:process.pid,id:message.id,flowId:message.flowId,sequence:++sequence,operation:message.operation,
-    inputHash:message.inputHash,sourceHash:message.sourceHash??null,sourceRoot:message.sourceRoot??null,fromCompile:message.fromCompile??null,nativeCalled:false};
-  if(busy)return parentPort.postMessage({ok:false,id:message.id,code:'RCLC_FLOW_WORKER_BACKPRESSURE',message:'RCLC_FLOW_WORKER_BACKPRESSURE',trace});
-  busy=true;
+function replyFailure(message, trace, error) {
+  if (error.compilerTrace) trace.nativeCompilerTrace = error.compilerTrace;
+  if (error.nativeExecutionTrace) trace.nativeExecutionTrace = error.nativeExecutionTrace;
+  parentPort.postMessage({ ok: false, id: message.id, code: error.code ?? null, message: error.message, trace });
+}
+
+async function shutdown(message, trace) {
+  closing = true;
+  const work = active;
+  work?.cancellation.abort();
+  try {
+    try {
+      const [native] = await Promise.allSettled([compiler?.dispose({ cancelActive: Boolean(work) }), work?.promise]);
+      if (work) trace.interruptedStage = work.trace;
+      if (native.status === 'rejected') throw native.reason;
+      trace.compilerExit = native.value ?? null;
+    } finally { cleanup(); }
+    parentPort.postMessage({ ok: true, id: message.id, trace });
+  } catch (error) { replyFailure(message, trace, error); }
+  finally { parentPort.close(); }
+}
+
+async function runStage(message, trace, abortSignal) {
   try{
-    if(message.operation==='shutdown'){
-      try{trace.compilerExit=compiler?await compiler.dispose():null;}finally{cleanup();}
-      parentPort.postMessage({ok:true,id:message.id,trace});parentPort.close();return;
-    }
     if(message.operation!==role||!/^[0-9a-f-]{36}$/u.test(message.flowId))throw new Error('RCLC_FLOW_ROLE_BINDING');
     const bytes=Buffer.from(message.bytes);if(sha(bytes)!==message.inputHash)throw new Error('RCLC_FLOW_INPUT_BINDING');
     if(role==='compile'){
@@ -61,13 +75,24 @@ parentPort.on('message',async message=>{
         utf8ErrorCode: 'RCLC_FLOW_VM_UTF8_INVALID',
         sourceRootErrorMessage: 'RCLC_FLOW_SOURCE_ROOT_MISMATCH',
         onDispatch: () => { trace.nativeCalled = true; },
+        abortSignal,
       }));
     trace.nativeExecutionTrace = executed.trace;
     parentPort.postMessage({ok:true,id:message.id,trace,result:executed.result});
-  } catch (error) {
-    if (error.compilerTrace) trace.nativeCompilerTrace = error.compilerTrace;
-    if (error.nativeExecutionTrace) trace.nativeExecutionTrace = error.nativeExecutionTrace;
-    parentPort.postMessage({ok:false,id:message.id,code:error.code??null,message:error.message,trace});
+  } catch (error) { replyFailure(message, trace, error); }
+}
+
+parentPort.on('message', async message => {
+  const trace={role,session,threadId,hostPid:process.pid,id:message.id,flowId:message.flowId,sequence:++sequence,operation:message.operation,
+    inputHash:message.inputHash,sourceHash:message.sourceHash??null,sourceRoot:message.sourceRoot??null,fromCompile:message.fromCompile??null,nativeCalled:false};
+  if (closing || (active && message.operation !== 'shutdown')) {
+    parentPort.postMessage({ ok: false, id: message.id, code: 'RCLC_FLOW_WORKER_BACKPRESSURE', message: 'RCLC_FLOW_WORKER_BACKPRESSURE', trace });
+    return;
   }
-  finally{busy=false;}
+  if (message.operation === 'shutdown') return shutdown(message, trace);
+  const cancellation = new AbortController();
+  const promise = runStage(message, trace, cancellation.signal);
+  active = { promise, trace, cancellation };
+  try { await promise; }
+  finally { active = undefined; }
 });

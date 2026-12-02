@@ -31,7 +31,7 @@ export function runBoundNativeProcess(binary, file, sourceRoot, { timeout = 8000
 }
 
 export async function runBoundNativeProcessAsync(binary, file, sourceRoot, {
-  binaryDigest, binaryErrorCode, utf8ErrorCode, sourceRootErrorMessage, onDispatch,
+  binaryDigest, binaryErrorCode, utf8ErrorCode, sourceRootErrorMessage, onDispatch, abortSignal,
 }) {
   function verifyBinary() {
     let actual;
@@ -46,10 +46,16 @@ export async function runBoundNativeProcessAsync(binary, file, sourceRoot, {
     const child = execFile(binary, args, {
       encoding: 'buffer', windowsHide: true, timeout: 300000, maxBuffer: 32 * 1024 * 1024,
       env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: RCL_SEMANTIC_STATE_ROOT_V2 },
-    }, (error, stdout, stderr) => resolve({
-      pid: child.pid, status: error ? (Number.isInteger(error.code) ? error.code : null) : 0,
-      signal: error?.signal ?? null, stdoutBytes: stdout ?? Buffer.alloc(0), stderrBytes: stderr ?? Buffer.alloc(0),
-    }));
+    }, (error, stdout, stderr) => {
+      abortSignal?.removeEventListener('abort', stop);
+      resolve({
+        pid: child.pid, status: error ? (Number.isInteger(error.code) ? error.code : null) : 0,
+        signal: error?.signal ?? null, stdoutBytes: stdout ?? Buffer.alloc(0), stderrBytes: stderr ?? Buffer.alloc(0),
+      });
+    });
+    function stop() { child.kill('SIGKILL'); }
+    if (abortSignal?.aborted) stop();
+    else abortSignal?.addEventListener('abort', stop, { once: true });
   });
   const trace = { pid, command: binary, args, status, signal, stdout: undefined, stderr: undefined,
     stdoutHash: sha(stdoutBytes), stderrHash: sha(stderrBytes) };

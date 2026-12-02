@@ -202,14 +202,16 @@ async function openCompiler(directory, build, cleanup) {
         return payload;
       });
     },
-    dispose() {
+    dispose({ cancelActive = false } = {}) {
       disposed ??= (async () => {
+        const interrupted = cancelActive && Boolean(active) && child.kill('SIGKILL');
+        if (interrupted) fail(errorWithCode('RCLC_RESIDENT_CANCELLED'));
         await active?.catch(() => {});
         if (!terminalError) child.stdin.end('QUIT\n');
         const timer = setTimeout(() => child.kill('SIGKILL'), 3000);
         try {
           const result = await exited;
-          if (result.code !== 0 || result.signal !== null) throw errorWithCode('RCLC_RESIDENT_UNCLEAN_EXIT');
+          if (!interrupted && (result.code !== 0 || result.signal !== null)) throw errorWithCode('RCLC_RESIDENT_UNCLEAN_EXIT');
           return result;
         } finally {
           clearTimeout(timer);

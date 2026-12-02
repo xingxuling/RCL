@@ -129,14 +129,16 @@ export async function createResidentSequenceCompiler(){
       return result;
     });
   }
-  function dispose() {
+  function dispose({ cancelActive = false } = {}) {
     return disposed ??= (async () => {
+      const interrupted = cancelActive && Boolean(active) && child.kill('SIGKILL');
+      if (interrupted) fail(errorWithCode('RCLC_RESIDENT_CANCELLED'));
       await active?.catch(() => {});
       if (!terminalError) child.stdin.end('QUIT\n');
       const timer = setTimeout(() => child.kill(), 3000);
       try {
         const result = await exit;
-        if (result.code !== 0 || result.signal !== null) throw errorWithCode('RCLC_RESIDENT_UNCLEAN_EXIT');
+        if (!interrupted && (result.code !== 0 || result.signal !== null)) throw errorWithCode('RCLC_RESIDENT_UNCLEAN_EXIT');
         return result;
       } finally {
         clearTimeout(timer);
