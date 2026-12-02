@@ -5,7 +5,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {Worker} from 'node:worker_threads';
+import workerThreads, {Worker} from 'node:worker_threads';
+import {syncBuiltinESMExports} from 'node:module';
 import {createCompilerDataflowTarget,compileReality,compileRealityToBytecode} from '../src/index.mjs';
 import {DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,readSelfHostedCompilerSource} from '../src/selfhost-compiler.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -168,6 +169,72 @@ test('actual compiler and VM workers transfer complete generations and linked pr
       }
       fs.rmSync(directory,{recursive:true,force:true});
     }
+  }
+});
+
+test('dataflow VM checks the bound executable and retains rejected process evidence', { skip: !linuxHost }, async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-flow-vm-binding-'));
+  const mode = path.join(directory, 'mode');
+  const dispatch = path.join(directory, 'dispatch');
+  const artifact = path.join(directory, 'program.rbc');
+  const preload = new URL('./fixtures/bound-native-vm-probe.mjs', import.meta.url).href;
+  const vm = path.resolve(import.meta.dirname, '../native/linux/rclvm');
+  const source = 'reality FlowBoundVm { facet value : Number = 23 }';
+  const root = compileReality(source).programRoot;
+  const originalWorker = Worker;
+  let target;
+  try {
+    fs.writeFileSync(mode, 'normal');
+    fs.writeFileSync(dispatch, '');
+    fs.writeFileSync(artifact, compileRealityToBytecode(source));
+    workerThreads.Worker = class ProbedWorker extends originalWorker {
+      constructor(file, options) {
+        super(file, options.workerData?.role !== 'execute' ? options : {
+          ...options, execArgv: ['--import', preload], env: {
+            ...process.env,
+            RCL_TEST_BOUND_VM_PATH: vm,
+            RCL_TEST_BOUND_VM_MODE: mode,
+            RCL_TEST_BOUND_VM_DISPATCH: dispatch,
+          },
+        });
+      }
+    };
+    syncBuiltinESMExports();
+    target = await createCompilerDataflowTarget({ host: 'linux' });
+    fs.writeFileSync(mode, 'before');
+    await assert.rejects(target.execute(artifact, root), error => {
+      assert.equal(error.code, 'RCLC_FLOW_VM_BINARY_BINDING');
+      assert.equal(error.stageTrace.nativeCalled, false);
+      assert.equal(error.stageTrace.nativeExecutionTrace, undefined);
+      return true;
+    });
+    assert.equal(fs.readFileSync(dispatch, 'utf8'), '');
+
+    for (const [fault, code] of [
+      ['after', 'RCLC_FLOW_VM_BINARY_BINDING'],
+      ['invalid-utf8', 'RCLC_FLOW_VM_UTF8_INVALID'],
+      ['state-root', 'RCL_NATIVE_STATE_ROOT_MISMATCH'],
+    ]) {
+      fs.writeFileSync(mode, fault);
+      await assert.rejects(target.execute(artifact, root), error => {
+        assert.equal(error.code, code);
+        assert.equal(error.stageTrace.nativeCalled, true);
+        const native = error.stageTrace.nativeExecutionTrace;
+        assert.equal(native.status, 0);
+        assert.ok(native.pid > 0);
+        assert.match(native.stdoutHash, /^[0-9a-f]{64}$/u);
+        assert.equal(fs.existsSync(native.args[0]), false);
+        return true;
+      });
+    }
+    fs.writeFileSync(mode, 'normal');
+    assert.equal((await target.execute(artifact, root)).result.state.value, 23);
+    assert.equal(fs.readFileSync(dispatch, 'utf8'), 'xxxx');
+  } finally {
+    workerThreads.Worker = originalWorker;
+    syncBuiltinESMExports();
+    try { await target?.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
   }
 });
 

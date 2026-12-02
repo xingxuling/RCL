@@ -1,4 +1,5 @@
-import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot } from './semantic-state-root.mjs';
@@ -27,4 +28,44 @@ export function runBoundNativeProcess(binary, file, sourceRoot, { timeout = 8000
     throw Object.assign(new Error(JSON.stringify({ code: sourceRootErrorCode })), { code: sourceRootErrorCode });
   }
   return { result, ms: ended - started, trace: { processPid: pid, status, signal, started, ended, stdoutHash: sha(stdout), stderrHash: sha(stderr) } };
+}
+
+export async function runBoundNativeProcessAsync(binary, file, sourceRoot, {
+  binaryDigest, binaryErrorCode, utf8ErrorCode, sourceRootErrorMessage, onDispatch,
+}) {
+  function verifyBinary() {
+    let actual;
+    try { actual = sha(fs.readFileSync(binary)); }
+    catch (cause) { throw Object.assign(new Error(binaryErrorCode, { cause }), { code: binaryErrorCode }); }
+    if (actual !== binaryDigest) throw Object.assign(new Error(binaryErrorCode), { code: binaryErrorCode });
+  }
+  verifyBinary();
+  onDispatch?.();
+  const args = [file];
+  const { stdoutBytes, stderrBytes, pid, status, signal } = await new Promise(resolve => {
+    const child = execFile(binary, args, {
+      encoding: 'buffer', windowsHide: true, timeout: 300000, maxBuffer: 32 * 1024 * 1024,
+      env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: RCL_SEMANTIC_STATE_ROOT_V2 },
+    }, (error, stdout, stderr) => resolve({
+      pid: child.pid, status: error ? (Number.isInteger(error.code) ? error.code : null) : 0,
+      signal: error?.signal ?? null, stdoutBytes: stdout ?? Buffer.alloc(0), stderrBytes: stderr ?? Buffer.alloc(0),
+    }));
+  });
+  const trace = { pid, command: binary, args, status, signal, stdout: undefined, stderr: undefined,
+    stdoutHash: sha(stdoutBytes), stderrHash: sha(stderrBytes) };
+  try {
+    if (status !== 0 || signal !== null) throw new Error(stdoutBytes.toString('utf8') + '\n' + stderrBytes.toString('utf8'));
+    trace.stdout = decodeUtf8(stdoutBytes, utf8ErrorCode);
+    trace.stderr = decodeUtf8(stderrBytes, utf8ErrorCode);
+    verifyBinary();
+    const result = verifyNativeSemanticStateRoot(JSON.parse(trace.stdout), {
+      requireNativeRoot: true, expectedAlgorithm: RCL_SEMANTIC_STATE_ROOT_V2,
+    });
+    if (result.sourceRoot !== sourceRoot) throw new Error(sourceRootErrorMessage);
+    return { result, trace };
+  } catch (error) {
+    trace.stdout ??= stdoutBytes.toString('utf8');
+    trace.stderr ??= stderrBytes.toString('utf8');
+    throw Object.assign(error, { nativeExecutionTrace: trace });
+  }
 }

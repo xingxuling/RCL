@@ -159,7 +159,7 @@ test('resident HTTP worker verifies VM binding and preserves rejected execution 
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-vm-binding-test-'));
   const mode = path.join(directory, 'mode');
   const dispatch = path.join(directory, 'dispatch');
-  const preload = path.join(directory, 'probe.mjs');
+  const preload = new URL('./fixtures/bound-native-vm-probe.mjs', import.meta.url).href;
   const bytecode = path.join(directory, 'program.rbc');
   const nativeVm = path.resolve(import.meta.dirname, '../native/linux/rclvm');
   const source = 'reality HttpBoundVm { facet value : Number = 17 }';
@@ -169,37 +169,16 @@ test('resident HTTP worker verifies VM binding and preserves rejected execution 
     fs.writeFileSync(mode, 'normal');
     fs.writeFileSync(dispatch, '');
     fs.writeFileSync(bytecode, compileRealityToBytecode(source));
-    fs.writeFileSync(preload, [
-      "import fs from 'node:fs';",
-      "import childProcess from 'node:child_process';",
-      "import { syncBuiltinESMExports } from 'node:module';",
-      'const vm = ' + JSON.stringify(nativeVm) + ';',
-      'const modeFile = ' + JSON.stringify(mode) + ';',
-      'const dispatchFile = ' + JSON.stringify(dispatch) + ';',
-      'const read = fs.readFileSync, exec = childProcess.execFile;',
-      "const mode = () => read(modeFile, 'utf8');",
-      'let finished = false;',
-      'fs.readFileSync = (file, ...args) => {',
-      "  if (file === vm && (mode() === 'before' || (mode() === 'after' && finished))) return Buffer.from('different VM bytes');",
-      '  return read(file, ...args);',
-      '};',
-      'childProcess.execFile = (command, args, options, callback) => {',
-      '  if (command !== vm) return exec(command, args, options, callback);',
-      "  fs.appendFileSync(dispatchFile, 'x');",
-      '  return exec(command, args, options, (error, stdout, stderr) => {',
-      '    const fault = mode();',
-      "    if (fault === 'after') finished = true;",
-      "    if (fault === 'invalid-utf8') stdout = Buffer.concat([stdout, Buffer.from([0x80])]);",
-      "    if (fault === 'state-root') stdout = Buffer.from(JSON.stringify({ ...JSON.parse(stdout), stateRoot: '0'.repeat(64) }));",
-      '    callback(error, stdout, stderr);',
-      '  });',
-      '};',
-      'syncBuiltinESMExports();',
-    ].join('\n'));
     const spawn = childProcess.spawn;
     t.mock.method(childProcess, 'spawn', (command, args, options) => {
       const worker = Array.isArray(args) && path.basename(args[0] ?? '') === 'resident-compiler-http-worker.mjs';
-      return spawn(command, worker ? ['--import', preload, ...args] : args, options);
+      if (!worker) return spawn(command, args, options);
+      return spawn(command, ['--import', preload, ...args], { ...options, env: {
+        ...process.env,
+        RCL_TEST_BOUND_VM_PATH: nativeVm,
+        RCL_TEST_BOUND_VM_MODE: mode,
+        RCL_TEST_BOUND_VM_DISPATCH: dispatch,
+      } });
     });
     syncBuiltinESMExports();
     target = await createResidentCompilerHttpTarget({ host: 'linux' });
