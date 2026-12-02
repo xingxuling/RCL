@@ -264,3 +264,58 @@ test('timed compiler rechecks the captured executable before and after each nati
   mode = undefined;
   assert.deepEqual((await compile()).bytecode, expected);
 });
+
+test('timed compiler rejects malformed success metrics and preserves the received evidence', {
+  skip: process.platform !== 'linux' || process.arch !== 'x64',
+}, async t => {
+  const target = await createTimedSequenceCompiler({ host: 'linux' });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-timed-metrics-test-'));
+  const input = path.join(directory, 'source.rcl');
+  const source = 'reality TimedMetrics { facet value : Number = 5 }';
+  fs.writeFileSync(input, source);
+  const compile = () => target.compile(DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH, input, { deadline: performance.now() + 10_000 });
+  const spawn = childProcess.spawn;
+  let metric, replacement, injected;
+  t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    const child = spawn(command, args, options);
+    if (path.basename(command) !== 'rclcd') return child;
+    const push = child.stdout.push;
+    child.stdout.push = function (chunk, encoding) {
+      if (!metric || !Buffer.isBuffer(chunk)) return push.call(this, chunk, encoding);
+      let receipt;
+      try { receipt = JSON.parse(chunk.toString('utf8')); }
+      catch { return push.call(this, chunk, encoding); }
+      if (receipt.status !== 'ok') return push.call(this, chunk, encoding);
+      injected = true;
+      return push.call(this, Buffer.from(JSON.stringify({ ...receipt, [metric]: replacement }) + '\n'), encoding);
+    };
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(async () => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await target.dispose(); }
+    finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  });
+  for (const [field, value] of [
+    ['executedInstructions', '10'], ['executedInstructions', 300_000_001], ['instance', 1.25], ['status', 'partial'],
+  ]) {
+    await t.test(`rejects ${field} set to ${JSON.stringify(value)}`, async () => {
+      metric = field;
+      replacement = value;
+      injected = false;
+      await assert.rejects(compile, error => {
+        assert.equal(error.code, 'RCLC_TIMED_METRICS_BINDING');
+        assert.equal(error.compilerTrace.metrics[field], value);
+        assert.equal(error.nativeTrace.exitObserved, true);
+        assert.equal(error.nativeTrace.code, 0);
+        assert.equal(fs.existsSync(error.nativeTrace.args[0]), false);
+        return true;
+      });
+      assert.equal(injected, true);
+    });
+  }
+  metric = undefined;
+  assert.deepEqual((await compile()).bytecode, compileRealityToBytecode(source));
+});

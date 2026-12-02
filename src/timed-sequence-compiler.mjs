@@ -88,13 +88,37 @@ export async function createTimedSequenceCompiler({host='windows'}={}){
       });
       const next=()=>closed?Promise.reject(failure(reason??'RCLC_TIMED_EXIT')):new Promise((resolve,reject)=>{if(pending)return reject(failure('RCLC_TIMED_OVERLAP'));pending={resolve,reject};});
       const expire=()=>{const remaining=deadline-performance.now();if(remaining>0)timer=setTimeout(expire,Math.max(1,remaining));else stop('RCL_REALTIME_DEADLINE_EXPIRED');};timer=setTimeout(expire,Math.max(1,deadline-performance.now()));if(signal?.aborted)abort();
-      let caught;
-      try{readyReply=await next();const ready=JSON.parse(readyReply);if(ready.status!=='ready'||ready.protocol!==binding.protocol||ready.pid!==child.pid||ready.token!==token)throw failure('RCLC_TIMED_READY_BINDING');if(reason)throw failure(reason);const reply=next();frameSentAt=performance.now();child.stdin.write(frame+'\n');replyLine=await reply;const metrics=JSON.parse(replyLine);if(metrics.pid!==child.pid||metrics.token!==token||metrics.request!==1)throw failure('RCLC_TIMED_REPLY_BINDING');
-        const compilerTrace={frame,replyLine,metrics,compilerHash,sourceHash,nativePid:child.pid,contextToken:token,readyReply};if(metrics.status!=='ok'){caught=failure(metrics.code,metrics.code+':'+metrics.message);caught.compilerTrace=compilerTrace;}else{if(metrics.output!==directory+'/'+outputName||metrics.outputState!=='compiler.output'||metrics.instructionBudget!==300000000||!(metrics.executedInstructions>0)||!(metrics.instance>0))throw failure('RCLC_TIMED_METRICS_BINDING');const bytecode=fs.readFileSync(outputFile);if(bytecode.length!==metrics.bytes)throw failure('RCLC_TIMED_OUTPUT_LENGTH');
-          try { validateNativeCompilerArtifact(bytecode); }
-          catch (error) { throw failure('RCLC_TIMED_OUTPUT_INVALID', error.message); }
-          compiled={bytecode,compilerTrace:{...compilerTrace,artifactHash:sha(bytecode),instance:metrics.instance,request:metrics.request}};}
-      }catch(error){caught=error;}
+      let caught, compilerTrace;
+      try {
+        readyReply = await next();
+        const ready = JSON.parse(readyReply);
+        if (ready?.status !== 'ready' || ready.protocol !== binding.protocol || ready.pid !== child.pid || ready.token !== token) {
+          throw failure('RCLC_TIMED_READY_BINDING');
+        }
+        if (reason) throw failure(reason);
+        const reply = next();
+        frameSentAt = performance.now();
+        child.stdin.write(frame + '\n');
+        replyLine = await reply;
+        const metrics = JSON.parse(replyLine);
+        if (metrics?.pid !== child.pid || metrics.token !== token || metrics.request !== 1) throw failure('RCLC_TIMED_REPLY_BINDING');
+        compilerTrace = { frame, replyLine, metrics, compilerHash, sourceHash, nativePid: child.pid, contextToken: token, readyReply };
+        if (metrics.status === 'error') throw failure(metrics.code, `${metrics.code}:${metrics.message}`);
+        if (metrics.status !== 'ok' || metrics.output !== directory + '/' + outputName || metrics.outputState !== 'compiler.output'
+          || metrics.instructionBudget !== 300_000_000 || !Number.isSafeInteger(metrics.executedInstructions)
+          || metrics.executedInstructions < 1 || metrics.executedInstructions > metrics.instructionBudget
+          || !Number.isSafeInteger(metrics.instance) || metrics.instance < 1) {
+          throw failure('RCLC_TIMED_METRICS_BINDING');
+        }
+        const bytecode = fs.readFileSync(outputFile);
+        if (bytecode.length !== metrics.bytes) throw failure('RCLC_TIMED_OUTPUT_LENGTH');
+        try { validateNativeCompilerArtifact(bytecode); }
+        catch (error) { throw failure('RCLC_TIMED_OUTPUT_INVALID', error.message); }
+        compiled = { bytecode, compilerTrace: { ...compilerTrace, artifactHash: sha(bytecode), instance: metrics.instance, request: metrics.request } };
+      } catch (error) {
+        if (compilerTrace) error.compilerTrace = compilerTrace;
+        caught = error;
+      }
       if(!closed){if(caught&&!replyLine)stop(caught.code??'RCLC_TIMED_PROTOCOL_FAILURE');else{child.stdin.write('QUIT\n');child.stdin.end();}}const ended=await exit;clearTimeout(timer);signal?.removeEventListener('abort',abort);lines.close();
       const stdout = Buffer.concat(stdoutChunks);
       nativeTrace={processPid:child.pid,command:binary,args:[directory,token],started,ended:performance.now(),exitObserved:true,...ended,stopRequestedAt,stopSignalSent,stopReason:reason,readyReply,frame,frameSentAt,replyLine,stdout:stdout.toString('utf8'),stderr,stdoutHash:sha(stdout),stderrHash:sha(stderr)};
