@@ -225,7 +225,8 @@ function reserveExport(target, operation) {
 }
 
 function requestKey(value) {
-  if (typeof value !== 'string' || !value.length || value.length > 256 || value.includes('\0')) throw sessionError('RCL_SESSION_REQUEST_ID_REQUIRED');
+  if (typeof value !== 'string' || !value.length || value.length > 256 || value.includes('\0')
+      || Buffer.from(value, 'utf8').toString('utf8') !== value) throw sessionError('RCL_SESSION_REQUEST_ID_REQUIRED');
   return value;
 }
 

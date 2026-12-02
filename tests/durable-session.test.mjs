@@ -217,6 +217,29 @@ test('rejected rules do not append state, inputs or journal records', async () =
   } finally { await session?.close(); fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
+test('an invalid Unicode request ID cannot advance or close a durable writer', async () => {
+  const directory = temp(); let session;
+  try {
+    session = await openDurableRealitySession(directory, { source });
+    const before = session.snapshot(), journal = path.join(directory, 'journal.jsonl');
+    const retained = fs.readFileSync(journal);
+    for (const requestId of ['\uD800', '\uDFFF']) {
+      await assert.rejects(session.invoke({ ...first, requestId }), { code: 'RCL_SESSION_REQUEST_ID_REQUIRED' });
+      assert.deepEqual(session.snapshot(), before);
+      assert.deepEqual(fs.readFileSync(journal), retained);
+    }
+    const accepted = { ...first, requestId: '计数😀' };
+    const saved = await session.invoke(accepted);
+    assert.equal(saved.receipt.requestId, accepted.requestId);
+    assert.equal(session.snapshot().native.processId, before.native.processId);
+    await session.close();
+    session = await openDurableRealitySession(directory, { expectedJournalRoot: saved.receipt.root });
+    const retried = await session.invoke(accepted);
+    assert.equal(retried.replayed, true);
+    assert.deepEqual(retried.receipt, saved.receipt);
+  } finally { await session?.close(); fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
 test('an externally pinned head/revision detects an otherwise valid history truncation', async () => {
   const directory = temp(); let session;
   try {
