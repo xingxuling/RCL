@@ -143,6 +143,54 @@ for (const [name, createTarget] of realtimeTargets) {
     }
   });
 
+  test(`${name} real-time VM keeps staging until a spawn failure closes`, { skip: !linuxHost && process.platform !== 'win32' }, async t => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-realtime-test-'));
+    const source = 'reality TimedSpawnFailure { facet value : Number = 5 }';
+    const artifact = path.join(directory, 'program.rbc');
+    const missing = path.join(directory, 'missing-vm');
+    const root = compileReality(source).programRoot;
+    let target;
+    let staged;
+    let stagedAtClose;
+    try {
+      fs.writeFileSync(artifact, compileRealityToBytecode(source));
+      target = await createTarget({ host: linuxHost ? 'linux' : 'windows' });
+      const binding = (target.binding.runtimeOwner ?? target.binding).binary;
+      const binary = path.resolve(import.meta.dirname, '..', binding.path);
+      const spawn = childProcess.spawn;
+      t.mock.method(childProcess, 'spawn', function (command, args, options) {
+        if (command !== binary) return spawn.call(this, command, args, options);
+        staged = args[0];
+        const child = spawn.call(this, missing, args, options);
+        child.once('close', () => { stagedAtClose = fs.existsSync(staged); });
+        return child;
+      });
+      syncBuiltinESMExports();
+      const completed = target.snapshotController().state['job.completed'];
+      await assert.rejects(target.execute(artifact, root), error => {
+        assert.equal(error.code, 'ENOENT');
+        const trace = error.realtimeFailure.nativeTrace;
+        assert.equal(trace.closeObserved, true);
+        assert.equal(trace.exitObserved, false);
+        assert.notEqual(trace.code, 0);
+        assert.equal(trace.processPid, undefined);
+        return true;
+      });
+      assert.equal(stagedAtClose, true);
+      assert.equal(fs.existsSync(staged), false);
+      assert.equal(target.snapshotController().state['job.active'], false);
+      assert.equal(target.snapshotController().state['job.completed'], completed);
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      assert.equal((await target.execute(artifact, root)).result.state.value, 5);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      try { await target?.dispose(); }
+      finally { fs.rmSync(directory, { recursive: true, force: true }); }
+    }
+  });
+
   test(`${name} real-time VM rejects a malformed byte where a valid replacement character is expected`, { skip: !linuxHost && process.platform !== 'win32' }, async t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-realtime-test-'));
     const source = 'reality TimedReceipt { facet text : Text = "�" }';

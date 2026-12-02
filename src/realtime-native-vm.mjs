@@ -55,10 +55,11 @@ export function createRealtimeNativeVm({ binary, binaryDigest, error, includeOut
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', text => { stderr = (stderr + text).slice(-8192); });
 
+    let processError;
+    child.on('error', caught => { processError ??= caught; });
     let exit;
     try {
-      exit = await new Promise((resolve, reject) => {
-        child.once('error', reject);
+      exit = await new Promise(resolve => {
         child.once('close', (code, signal) => resolve({ code, signal }));
       });
     } finally {
@@ -75,7 +76,8 @@ export function createRealtimeNativeVm({ binary, binaryDigest, error, includeOut
       stdout = stdoutBytes.toString('utf8');
     }
     const nativeTrace = {
-      processPid: child.pid, started, ended, exitObserved: true, ...exit,
+      processPid: child.pid, started, ended, exitObserved: child.pid !== undefined, ...exit,
+      ...(processError ? { closeObserved: true } : {}),
       stopRequestedAt, stopSignalSent, stopReason: reason,
       ...(includeOutput ? { stdout, stderr, command: binary, args } : {}),
       stdoutHash: hash(stdoutBytes), stderrHash: hash(stderr),
@@ -83,6 +85,7 @@ export function createRealtimeNativeVm({ binary, binaryDigest, error, includeOut
 
     try {
       if (reason) throw error(reason);
+      if (processError) throw processError;
       if (encodingError) throw encodingError;
       let payload;
       try { payload = JSON.parse(stdout); }
