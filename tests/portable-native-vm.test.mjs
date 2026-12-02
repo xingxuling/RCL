@@ -34,6 +34,7 @@ test('portable Linux compiler replaces an artifact only after successful compila
     const source = 'reality PreservedOutput { facet value : Number = 17 }';
     fs.writeFileSync(file, source);
     const original = target.compile(file, artifact).bytecode;
+    fs.chmodSync(artifact, 0o400);
     fs.writeFileSync(file, 'realty Invalid {}');
     assert.throws(() => target.compile(file, artifact), /RCL_PORTABLE_TARGET_COMMAND_FAILED/u);
     assert.deepEqual(fs.readFileSync(artifact), original);
@@ -42,6 +43,7 @@ test('portable Linux compiler replaces an artifact only after successful compila
     const updated = source.replace('17', '42');
     fs.writeFileSync(file, updated);
     assert.deepEqual(target.compile(file, artifact).bytecode, compileRealityToBytecode(updated));
+    assert.equal(fs.statSync(artifact).mode & 0o777, 0o400);
     assert.equal(target.execute(artifact, compileReality(updated).programRoot).result.state.value, 42);
   } finally { target.dispose(); fs.rmSync(directory, { recursive: true, force: true }); }
 });
