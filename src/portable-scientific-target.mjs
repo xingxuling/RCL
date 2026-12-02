@@ -160,6 +160,8 @@ export async function createPortableScientificTarget(options={}){
     controllerLedger:()=>structuredClone(ledger),snapshotController:()=>controller.snapshot(),observerRecords:()=>structuredClone(observerRecords),
     async analyse(values,options={}){ready();return analyse(values,options.source??kernel);},
     controlCommand: command => runControl(() => invoke(command)),
+    previewCommand: command => runControl(() => recordNativeControllerInvocation(controller, ledger,
+      { ...command, mode: 'foresee' }, { recordProjections: false })),
     pause: () => runControl(() => invoke({ rule: 'pause' })),
     resume: () => runControl(() => invoke({ rule: 'resume' })),
     reset: () => runControl(async () => {

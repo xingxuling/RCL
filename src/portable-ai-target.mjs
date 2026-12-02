@@ -104,6 +104,8 @@ export async function createPortableAiTarget({host='windows'}={}){
         }catch(error){const settlement=admitted&&controller.snapshot().state['request.active']?await invoke({rule:'fail'}):undefined;error.aiFailure={nonce,sourceRoot,artifactHash,program:program?.result,programTrace:program?.trace,entry,inference,settlement,snapshot:controller.snapshot(),ledgerRange:{start:ledgerStart,end:ledger.length}};throw error;}finally{busy=false;}},
       async infer(samples){ready();return infer(samples);},controllerLedger:()=>structuredClone(ledger),snapshotController:()=>controller.snapshot(),
       controlCommand: command => runControl(() => invoke(command)),
+      previewCommand: command => runControl(() => recordNativeControllerInvocation(controller, ledger,
+        { ...command, mode: 'foresee' }, { recordProjections: false })),
       pause: () => runControl(() => invoke({ rule: 'pause' })),
       resume: () => runControl(() => invoke({ rule: 'resume' })),
       reset: () => runControl(async () => {

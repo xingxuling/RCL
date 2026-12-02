@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+export function bindFilePath(file) {
+  if (typeof file !== 'string' || file.length === 0) return file;
+  if (process.platform === 'win32') return path.resolve(file);
+  return path.isAbsolute(file) ? file : `${process.cwd()}/${file}`;
+}
+
 export function findOutputInputAlias(outputPath, inputPaths) {
   if (inputPaths.includes(outputPath)) return outputPath;
 
