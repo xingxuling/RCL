@@ -98,7 +98,7 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
       } catch (error) { outcome.cleanupError = error; }
       resolve(outcome);
     }));
-    const peer={role,threadId:worker.threadId,worker,ready,exit};peers.push(peer);
+    const peer={role,threadId:worker.threadId,worker,ready,exit,expectNativeExecution:processHost.expect};peers.push(peer);
     worker.on('error',error=>{readyReject(error);rejectPending(error);});
     worker.on('message',message=>{
       if (message?.ready) {
@@ -218,7 +218,8 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
   async function executeStage(bytes,sourceRoot,flowId,fromCompile){
     const started = performance.now();
     const inputHash = sha(bytes);
-    const reply = await execution.request('execute', { bytes, inputHash, sourceRoot, fromCompile }, flowId);
+    const invocation = execution.expectNativeExecution(inputHash);
+    const reply = await execution.request('execute', { bytes, inputHash, sourceRoot, fromCompile }, flowId).finally(invocation.release);
     const trace = reply.trace;
     try {
       if (trace.inputHash !== inputHash || trace.sourceRoot !== sourceRoot || reply.result?.sourceRoot !== sourceRoot
@@ -226,7 +227,16 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
         const code = 'RCLC_FLOW_EXECUTE_BINDING';
         throw Object.assign(new Error(code), { code });
       }
-      const result = verifyNativeSemanticStateRoot(reply.result, { requireNativeRoot: true, expectedAlgorithm: RCL_SEMANTIC_STATE_ROOT_V2 });
+      const code = 'RCLC_FLOW_VM_PROCESS_BINDING';
+      const receipt = invocation.receipt;
+      if (trace.nativeCalled !== true || receipt?.status !== 0 || receipt.signal !== null
+        || !isDeepStrictEqual(trace.nativeExecutionTrace, receipt)) throw Object.assign(new Error(code), { code });
+      const options = { requireNativeRoot: true, expectedAlgorithm: RCL_SEMANTIC_STATE_ROOT_V2 };
+      const result = verifyNativeSemanticStateRoot(JSON.parse(receipt.stdout), options);
+      if (!isDeepStrictEqual(reply.result, result)) {
+        verifyNativeSemanticStateRoot(reply.result, options);
+        throw Object.assign(new Error(code), { code });
+      }
       return { result, stageTrace: trace, ms: performance.now() - started };
     } catch (error) {
       throw Object.assign(error, { stageTrace: trace });

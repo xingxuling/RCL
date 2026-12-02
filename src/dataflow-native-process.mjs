@@ -1,5 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
@@ -7,6 +9,7 @@ import { launchLinuxCompilerBuild, LINUX_RESIDENT_BUILD_ARGS } from './linux-res
 import { RCL_SEMANTIC_STATE_ROOT_V2 } from './semantic-state-root.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const packError = error => ({ message: error.message, code: error.code, path: error.path, syscall: error.syscall, signal: error.signal });
 const unpackError = data => Object.assign(new Error(data.message), data);
 
@@ -140,9 +143,12 @@ function hostBufferedProcess(port, operation, bindingErrorCode, prepare, launch 
     const exited = new Promise(resolve => child.once('close', (code, signal) => resolve({ pid: child.pid, code, signal })));
     active = { id, stop, exited };
     send('started', id, { pid: child.pid });
-    Promise.all([received, exited]).then(([result]) => {
+    Promise.all([received, exited]).then(([result, exit]) => {
       active = undefined;
-      if (!closing) send('result', id, result);
+      if (!closing) {
+        command.onComplete?.(result, exit);
+        send('result', id, result);
+      }
     });
   });
 
@@ -162,16 +168,43 @@ function hostBufferedProcess(port, operation, bindingErrorCode, prepare, launch 
 
 export function hostDataflowVm(port, directory, platform) {
   const binary = path.join(root, platform === 'linux' ? 'native/linux/rclvm' : 'native/rclvm.exe');
-  return hostBufferedProcess(port, 'execute', 'RCLC_FLOW_VM_PROCESS_BINDING', message => {
+  let expected;
+  const host = hostBufferedProcess(port, 'execute', 'RCLC_FLOW_VM_PROCESS_BINDING', message => {
     const [file] = Array.isArray(message.args) ? message.args : [];
     const workspace = typeof file === 'string' ? path.dirname(file) : '';
-    if (message.program !== binary || path.dirname(workspace) !== directory || !path.basename(workspace).startsWith('request-')
-      || !/^[0-9a-f]{64}\.rbc$/u.test(path.basename(file)) || message.args.length !== 1) return null;
-    return { program: binary, args: [file], options: {
-      encoding: 'buffer', windowsHide: true, timeout: 300_000, maxBuffer: 32 * 1024 * 1024,
-      env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: RCL_SEMANTIC_STATE_ROOT_V2 },
-    } };
+    const request = expected;
+    if (!request || request.dispatched || message.program !== binary || path.dirname(workspace) !== directory
+      || !path.basename(workspace).startsWith('request-') || message.args.length !== 1
+      || path.basename(file) !== request.inputHash + '.rbc') return null;
+    try {
+      if (sha(readFileSync(file)) !== request.inputHash) return null;
+    } catch { return null; }
+    request.dispatched = true;
+    return {
+      program: binary, args: [file],
+      options: {
+        encoding: 'buffer', windowsHide: true, timeout: 300_000, maxBuffer: 32 * 1024 * 1024,
+        env: { ...process.env, RCL_SEMANTIC_STATE_ROOT_ALGORITHM: RCL_SEMANTIC_STATE_ROOT_V2 },
+      },
+      onComplete({ stdout = Buffer.alloc(0), stderr = Buffer.alloc(0) }, { pid, code, signal }) {
+        request.receipt = {
+          pid, command: binary, args: [file], status: code, signal,
+          stdout: stdout.toString('utf8'), stderr: stderr.toString('utf8'), stdoutHash: sha(stdout), stderrHash: sha(stderr),
+        };
+      },
+    };
   });
+  return {
+    ...host,
+    expect(inputHash) {
+      const request = { inputHash };
+      expected = request;
+      return {
+        get receipt() { return request.receipt; },
+        release() { if (expected === request) expected = undefined; },
+      };
+    },
+  };
 }
 
 export function hostDataflowBuild(port, directory) {

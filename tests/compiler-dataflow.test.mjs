@@ -30,7 +30,7 @@ test('actual compiler and VM workers transfer complete generations and linked pr
       if (changeNextTrace && message.ok && message.trace?.operation === 'execute') {
         const edit = changeNextTrace;
         changeNextTrace = undefined;
-        edit(message.trace);
+        edit(message.trace, message.result);
       }
       if (omitNextTrace && message.ok && message.trace?.operation === 'execute') {
         omitNextTrace = false;
@@ -143,6 +143,18 @@ test('actual compiler and VM workers transfer complete generations and linked pr
     assert.deepEqual(fs.readFileSync(published), first.bytecode);
     const replayArtifact = path.join(directory, 'replay.rbc');
     fs.writeFileSync(replayArtifact, linked.compiled.bytecode);
+    for (const edit of [
+      trace => { trace.nativeExecutionTrace.pid++; },
+      trace => {
+        trace.nativeExecutionTrace.stdout += ' ';
+        trace.nativeExecutionTrace.stdoutHash = sha(Buffer.from(trace.nativeExecutionTrace.stdout));
+      },
+      (_trace, result) => { result.metrics.instructions++; },
+    ]) {
+      changeNextTrace = edit;
+      await assert.rejects(target.execute(replayArtifact, expectedSourceRoot), { code: 'RCLC_FLOW_VM_PROCESS_BINDING' });
+      assert.equal(changeNextTrace, undefined);
+    }
     await assert.rejects(target.execute(replayArtifact, Symbol('uncloneable')), { name: 'DataCloneError' });
     assert.equal((await target.execute(replayArtifact, expectedSourceRoot)).result.state.value, 11);
     omitNextTrace = true;
