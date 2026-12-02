@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
 import {createCompilerDataflowTarget,compileReality,compileRealityToBytecode} from '../src/index.mjs';
 import {DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,readSelfHostedCompilerSource} from '../src/selfhost-compiler.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -42,4 +43,22 @@ test('actual compiler and VM workers transfer complete generations and linked pr
     fs.mkdirSync('output/dataflow-selfhost-probe',{recursive:true});fs.writeFileSync('output/dataflow-selfhost-probe/report.json',JSON.stringify({status:'PASS_DATAFLOW_FULL_COMPILER_DIAGNOSTIC_NOT_K400',binding:target.binding,
       runtime:{environment:'dataflow-runtime',compiler:target.binding.stages.find(s=>s.role==='compile').compiler.binary,vm:target.binding.stages.find(s=>s.role==='execute').vm},generation:{outputHash:sha(first.bytecode),bytes:first.bytecode.length,stageTrace:first.stageTrace},linked:{compiled:linked.compiled.stageTrace,executed:linked.executed.stageTrace,edge:linked.edge,result:linked.executed.result},rejection,exited},null,2)+'\n');
   }finally{await target.dispose();assert.equal(path.dirname(path.resolve(directory)),path.resolve(os.tmpdir()));assert.ok(path.basename(directory).startsWith('rcl-flow-compiler-test-'));fs.rmSync(directory,{recursive:true,force:true});}
+});
+
+test('Linux compiler dataflow releases a ready peer when the compiler cannot start',{skip:!linuxHost},()=>{
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-flow-missing-cc-'));
+  const entry=new URL('../src/compiler-dataflow-target.mjs',import.meta.url).href;
+  try{
+    const script=`
+      import assert from 'node:assert/strict';
+      import {createCompilerDataflowTarget} from ${JSON.stringify(entry)};
+      await assert.rejects(() => createCompilerDataflowTarget({host:'linux'}),/spawn cc ENOENT/u);
+    `;
+    const result=spawnSync(process.execPath,['--input-type=module','--eval',script],{
+      encoding:'utf8',timeout:8000,env:{...process.env,PATH:directory,TMPDIR:directory},
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status,0,result.stderr);
+    assert.deepEqual(fs.readdirSync(directory),[]);
+  }finally{fs.rmSync(directory,{recursive:true,force:true});}
 });
