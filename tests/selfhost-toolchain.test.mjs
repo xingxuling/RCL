@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { compileRealityToBytecode, decodeBytecode } from '../src/bytecode.mjs';
+import { compileRealityToBytecode, compileRealitySessionBytecode, decodeBytecode } from '../src/bytecode.mjs';
+import { runNativeBytecode } from '../src/native-vm.mjs';
+import { compileRealitySessionNative } from '../src/session-compiler.mjs';
 import {
   DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,
   bootstrapSelfHostedCompiler,
@@ -74,6 +76,21 @@ test('production self-hosted compiler compiles core and transactional rule progr
     const source = fs.readFileSync(path.join(ROOT, relative), 'utf8');
     assert.deepEqual(compileSourceSelfHosted(source), compileRealityToBytecode(source), relative);
   }
+});
+
+test('self-hosted compilers use the final slot and type of a repeated parameter name', () => {
+  for (const [source, value] of [
+    ['reality Overlap { reckon f(a : Number, b : Number, a : Number) -> Number = a + b facet value : Number = f(1, 10, 5) }', 15],
+    ['reality Overlap { reckon f(a : Number, a : Text) -> Text = a facet value : Text = f(1, "last") }', 'last'],
+  ]) {
+    const native = compileSourceSelfHosted(source);
+    assert.deepEqual(native, compileRealityToBytecode(source));
+    assert.equal(runNativeBytecode(native).state.value, value);
+    assert.deepEqual(compileRealitySessionNative(source).bytecode, compileRealitySessionBytecode(source));
+  }
+  const badArgument = 'reality Overlap { reckon f(a : Number, a : Text) -> Text = a facet value : Text = f("wrong", "last") }';
+  assert.throws(() => compileRealityToBytecode(badArgument));
+  assert.throws(() => compileSourceSelfHosted(badArgument), /RCL_CALL_TYPE/u);
 });
 
 test('production self-hosted compiler rejects invalid native-core sources', { timeout: 120_000 }, () => {
