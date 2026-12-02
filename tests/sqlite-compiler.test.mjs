@@ -11,6 +11,59 @@ import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode, decodeBytecode} from '../src/bytecode.mjs';
 import {DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,readSelfHostedCompilerSource} from '../src/selfhost-compiler.mjs';
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
+test('SQLite removes native staging files after each compile or execute attempt', { skip: !linuxHost }, async t => {
+  const target = await createSqliteCompilerTarget({ host: 'linux' });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-sqlite-staging-test-'));
+  const work = path.dirname(target.binding.database);
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    target.dispose();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const staged = () => fs.readdirSync(work).filter(name => /\.(?:rbc|rcl)(?:\.tmp\.[0-9]+\.[0-9]+)?$/u.test(name)).sort();
+  const baseline = staged();
+  const source = 'reality StagedFiles { facet value : Number = 42 }';
+  const sourcePath = path.join(directory, 'source.rcl');
+  const output = path.join(directory, 'output.rbc');
+  const root = compileReality(source).programRoot;
+  fs.writeFileSync(sourcePath, source);
+  const compile = () => target.compile(DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH, sourcePath, output);
+  for (let iteration = 0; iteration < 3; iteration += 1) {
+    const result = compile();
+    assert.deepEqual(staged(), baseline);
+    assert.deepEqual(target.inspectJob(result.transaction.id), result.transaction.persisted);
+    assert.equal(target.execute(output, root).result.state.value, 42);
+    assert.deepEqual(staged(), baseline);
+  }
+  fs.writeFileSync(sourcePath, 'realty Invalid {}');
+  assert.throws(compile, /RCL_SEMANTIC_ASSERT/u);
+  assert.deepEqual(staged(), baseline);
+  assert.throws(() => target.execute(output, '0'.repeat(64)), /SOURCE_ROOT_MISMATCH/u);
+  assert.deepEqual(staged(), baseline);
+
+  fs.writeFileSync(sourcePath, source);
+  const spawn = childProcess.spawnSync;
+  let interruptedOutput;
+  t.mock.method(childProcess, 'spawnSync', (executable, args, options) => {
+    const result = spawn(executable, args, options);
+    if (executable === target.binding.compiler.path && result.status === 0) {
+      const outputName = options.input.split('\n', 1)[0].split('\t')[3];
+      interruptedOutput = path.join(args[0], `${outputName}.tmp.${result.pid}.0`);
+      fs.writeFileSync(interruptedOutput, 'incomplete native output');
+      result.status = 1;
+    }
+    return result;
+  });
+  syncBuiltinESMExports();
+  const before = target.inspectCounts();
+  assert.throws(compile, /RCLC_SQLITE_COMPILER_EXIT/u);
+  assert.ok(interruptedOutput);
+  assert.deepEqual(staged(), baseline);
+  assert.deepEqual(target.inspectCounts(), before);
+  assert.deepEqual(fs.readFileSync(output), compileRealityToBytecode(source));
+});
+
 test('SQLite functions self-compile supplied generations, persist jobs, rollback failures and recover after reopen',{skip:process.platform!=='win32'&&!linuxHost},async()=>{
   const target=await createSqliteCompilerTarget(linuxHost?{host:'linux'}:undefined);
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-sqlite-compiler-test-'));
