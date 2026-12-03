@@ -260,6 +260,14 @@ test('authenticated HTTP worker self-compiles dynamic generations, owns native e
         await assert.rejects(target.compile(seed, file, vmOutput), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
         assert.equal(fs.statSync(vmOutput).ino, fs.statSync(path.resolve(vmPath)).ino);
       } finally { vm.path = vmPath; }
+      const executable = fs.readlinkSync('/proc/' + compilerPid + '/exe');
+      const executableAlias = path.join(directory, 'rclcd-alias');
+      fs.linkSync(executable, executableAlias);
+      for (const output of [executable, executableAlias]) {
+        await assert.rejects(target.compile(seed, file, output), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+      }
+      assert.equal(fs.statSync(executableAlias).ino, fs.statSync(executable).ino);
+      assert.equal(createHash('sha256').update(fs.readFileSync(executable)).digest('hex'), target.binding.compiler.binary.sha256);
     }
     const unavailableOutput = path.join(directory, 'uncreated', 'output.rbc');
     target.binding.compiler.pid = compilerPid + 1;

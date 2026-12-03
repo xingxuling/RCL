@@ -98,7 +98,8 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
       } catch (error) { outcome.cleanupError = error; }
       resolve(outcome);
     }));
-    const peer={role,threadId:worker.threadId,worker,ready,exit,expectNativeExecution:processHost.expect};peers.push(peer);
+    const peer={role,threadId:worker.threadId,worker,ready,exit,expectNativeExecution:processHost.expect,
+      get executable() { return processHost.executable; }};peers.push(peer);
     worker.on('error',error=>{readyReject(error);rejectPending(error);});
     worker.on('message',message=>{
       if (message?.ready) {
@@ -197,6 +198,7 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
   const assets = [execution.binding.vm, compiler.binding.compiler.binary, ...compiler.binding.compiler.sourceBindings];
   const runtimeFiles = [path.join(ROOT, workerFile), process.execPath,
     ...assets.filter(asset => typeof asset?.path === 'string').map(asset => path.resolve(ROOT, asset.path))];
+  if (compiler.executable) runtimeFiles.push(compiler.executable);
   const binding={owner:'RCL_COMPLETE_COMPILER_DATAFLOW',environment:'dataflow-runtime',session,hostPid:process.pid,maxInFlight:1,
     stages:structuredClone([compiler.binding,execution.binding]),worker:{path:workerFile,sha256:sha(fs.readFileSync(path.join(ROOT,workerFile)))},
     hostRuntime:{path:process.execPath,sha256:sha(fs.readFileSync(process.execPath)),version:process.version},referenceCompilationUsed:false,referenceExecutionUsed:false,externalStreamClaimed:false,multiHostClaimed:false,securitySandboxClaimed:false};

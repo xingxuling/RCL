@@ -82,6 +82,16 @@ test('actual compiler and VM workers transfer complete generations and linked pr
         assert.equal(fs.statSync(vmOutput).ino, fs.statSync(vm).ino);
         assert.equal(sha(fs.readFileSync(vm)), publicVm.sha256);
       } finally { publicVm.path = vmPath; }
+      const executable = fs.readlinkSync('/proc/' + compilerPid + '/exe');
+      const executableAlias = path.join(directory, 'rclcd-alias');
+      fs.linkSync(executable, executableAlias);
+      for (const output of [executable, executableAlias]) {
+        await assert.rejects(target.compile(seed, file, output), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+        await assert.rejects(target.compileAndExecute(seed, file, compileReality(text).programRoot, output),
+          { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+      }
+      assert.equal(fs.statSync(executableAlias).ino, fs.statSync(executable).ino);
+      assert.equal(sha(fs.readFileSync(executable)), publicCompiler.binary.sha256);
     }
     const linked=await target.compileAndExecute(path.join(directory,'c1.rbc'),file,compileReality(text).programRoot);assert.deepEqual(linked.compiled.bytecode,compileRealityToBytecode(text));assert.equal(linked.executed.result.state.value,11);
     assert.equal(linked.compiled.stageTrace.sourceHash,sha(fs.readFileSync(file)));

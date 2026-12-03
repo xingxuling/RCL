@@ -58,6 +58,7 @@ export function hostDataflowCompiler(port, directory, platform) {
 
   return {
     get pid() { return child?.pid; },
+    get executable() { return child?.spawnfile; },
     close() {
       return closing ??= (async () => {
         try {

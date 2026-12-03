@@ -14,10 +14,15 @@ import {decodeUtf8} from './utf8-file.mjs';
 import {hostDataflowCompiler,hostDataflowVm,hostLinuxCompilerBuild,processMessagePort} from './dataflow-native-process.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 const worker = path.join(ROOT, 'src/resident-compiler-http-worker.mjs');
+const runtimeFilesByTarget = new WeakMap();
 
 export function httpCompilerRuntimeFiles(vm, compiler, sourceBindings = []) {
   const assets = [vm, compiler, ...sourceBindings].filter(asset => typeof asset?.path === 'string');
   return [worker, process.execPath, ...assets.map(asset => path.resolve(ROOT, asset.path))];
+}
+
+export function residentHttpRuntimeFiles(target) {
+  return [...runtimeFilesByTarget.get(target)];
 }
 
 /** Dynamic compiler generations through a separate authenticated HTTP worker. */
@@ -84,6 +89,7 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   const vmPath = path.join(ROOT, relativeVm);
   const workspace = path.resolve(directory);
   const runtimeFiles = httpCompilerRuntimeFiles(ready.binding.vm, ready.binding.compiler.binary, ready.binding.compiler.sourceBindings);
+  if (compilerHost?.executable) runtimeFiles.push(compilerHost.executable);
   const binding={...ready.binding,worker:{path:'src/resident-compiler-http-worker.mjs',sha256:sha(fs.readFileSync(worker))},endpoint,
     hostRuntime:{path:process.execPath,sha256:sha(fs.readFileSync(process.execPath)),version:process.version}};
   async function request(route,body,overrideToken=token,signal=AbortSignal.timeout(300000)){
@@ -108,7 +114,7 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
     active=fn();
     try{return await active;}finally{active=undefined;}
   }
-  return{environment:'server',binding,
+  const target={environment:'server',binding,
     compile(compilerFile,sourceFile,outputFile){return exclusive(async()=>{
       const [seedPath, sourcePath] = [compilerFile, sourceFile].map(bindFilePath);
       const inputs = [seedPath, sourcePath, ...runtimeFiles];
@@ -215,4 +221,6 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
       })();
       return disposed;
     }};
+  runtimeFilesByTarget.set(target, runtimeFiles);
+  return target;
 }

@@ -8,7 +8,7 @@ import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
-import {createResidentCompilerHttpTarget,httpCompilerRuntimeFiles} from './resident-compiler-http-target.mjs';
+import {createResidentCompilerHttpTarget,residentHttpRuntimeFiles} from './resident-compiler-http-target.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 
 /** Two actual HTTP/native compiler peers; publication requires both complete results. */
@@ -19,9 +19,8 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
     for(let i=0;i<2;i++)peers.push(await createResidentCompilerHttpTarget({host}));
     if(peers[0].binding.serverPid===peers[1].binding.serverPid||peers[0].binding.compiler.pid===peers[1].binding.compiler.pid)throw new Error('RCLC_REPLICA_DISTINCT_PEERS_REQUIRED');
   }catch(error){await Promise.allSettled(peers.map(peer=>peer.dispose()));cleanup();throw error;}
-  const filesFor = ({ vm, compiler }) => httpCompilerRuntimeFiles(vm, compiler.binary, compiler.sourceBindings);
   const peerBindings = peers.map(peer => structuredClone(peer.binding));
-  const runtimeFiles = new Set(peerBindings.flatMap(filesFor));
+  const runtimeFiles = new Set(peers.flatMap(residentHttpRuntimeFiles));
   const binding={owner:'RCL_COMPLETE_COMPILER_REPLICA',environment:'distributed-runtime',session,peers:structuredClone(peerBindings),quorum:2,
     referenceCompilationUsed:false,referenceExecutionUsed:false,multiHostClaimed:false,independentImplementationClaimed:false,securitySandboxClaimed:false};
   async function flow(operation){if(closed)throw new Error('RCLC_REPLICA_CLOSED');if(busy)throw new Error('RCLC_REPLICA_BACKPRESSURE');busy=true;active=(async()=>{try{return await operation();}finally{busy=false;}})();return active;}
@@ -74,7 +73,7 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
         await replacement.dispose();
         throw new Error('RCLC_REPLICA_RECOVERY_IDENTITY');
       }
-      for (const file of filesFor(replacementBinding)) runtimeFiles.add(file);
+      for (const file of residentHttpRuntimeFiles(replacement)) runtimeFiles.add(file);
       peers[1]=replacement;
       peerBindings[1] = replacementBinding;
       return{lost:structuredClone(lost),exit,partialFailure:failure,artifactPublished:false,replacement:structuredClone(replacementBinding)};

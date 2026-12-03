@@ -38,6 +38,15 @@ test('two actual HTTP/native peers self-compile, agree on execution and fail clo
       fs.linkSync(vm, vmOutput);
       await assert.rejects(target.compile(seed, file, vmOutput), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
       assert.equal(fs.statSync(vmOutput).ino, fs.statSync(vm).ino);
+      const native = target.binding.peers[0].compiler;
+      const executable = fs.readlinkSync('/proc/' + native.pid + '/exe');
+      const executableAlias = path.join(directory, 'rclcd-alias');
+      fs.linkSync(executable, executableAlias);
+      for (const output of [executable, executableAlias]) {
+        await assert.rejects(target.compile(seed, file, output), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+      }
+      assert.equal(fs.statSync(executableAlias).ino, fs.statSync(executable).ino);
+      assert.equal(sha(fs.readFileSync(executable)), native.binary.sha256);
     }
     const artifact=file+'.rbc',compiled=await target.compile(seed,file,artifact);assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));const run=await target.execute(artifact,compileReality(text).programRoot);assert.equal(run.result.state.value,11);assert.deepEqual(run.replicaTrace.peers[0].result,run.replicaTrace.peers[1].result);
     const originalPid = compiled.replicaTrace.peers[0].nativeCompilerTrace.nativePid;
@@ -73,6 +82,9 @@ test('two actual HTTP/native peers self-compile, agree on execution and fail clo
     if(linuxHost){
       assert.equal(recovery.replacement.compiler.platform,'linux');
       assert.equal(recovery.replacement.vm.sourceRoot,target.binding.peers[0].vm.sourceRoot);
+      const executable = fs.readlinkSync('/proc/' + recovery.replacement.compiler.pid + '/exe');
+      await assert.rejects(target.compile(seed, source, executable), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
+      assert.equal(sha(fs.readFileSync(executable)), recovery.replacement.compiler.binary.sha256);
     }
     const replacementPid = recovery.replacement.compiler.pid;
     recovery.replacement.compiler.pid = -3;
