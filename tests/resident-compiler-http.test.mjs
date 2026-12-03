@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {syncBuiltinESMExports} from 'node:module';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createResidentCompilerHttpTarget} from '../src/index.mjs';
@@ -12,6 +13,56 @@ import {compileRealityToBytecode} from '../src/bytecode.mjs';
 import {DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,readSelfHostedCompilerSource} from '../src/selfhost-compiler.mjs';
 
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
+
+test('resident HTTP binds shutdown cancellation to the timed-out compiler request', { skip: !linuxHost }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-cancel-compile-'));
+  const previousTmp = process.env.TMPDIR;
+  const source = path.join(directory, 'source.rcl');
+  const marker = path.join(directory, 'compiler.pid');
+  const preload = new URL('./fixtures/resident-compiler-pause-probe.mjs', import.meta.url).href;
+  const spawn = childProcess.spawn;
+  const fetchResponse = globalThis.fetch;
+  const timeout = AbortSignal.timeout;
+  let target, sent;
+  try {
+    process.env.TMPDIR = directory;
+    fs.writeFileSync(source, 'reality TerminatedCompile { facet value : Number = 11 }');
+    t.mock.method(childProcess, 'spawn', (program, args, options) => {
+      if (path.basename(args?.[0] ?? '') !== 'resident-compiler-http-worker.mjs') return spawn(program, args, options);
+      return spawn(program, ['--import', preload, ...args], {
+        ...options, env: { ...process.env, RCL_TEST_PAUSE_RESIDENT_COMPILER: marker },
+      });
+    });
+    syncBuiltinESMExports();
+    target = await createResidentCompilerHttpTarget({ host: 'linux' });
+    t.mock.method(AbortSignal, 'timeout', milliseconds => timeout(milliseconds === 300_000 ? 1500 : milliseconds));
+    t.mock.method(globalThis, 'fetch', (url, options) => {
+      if (url === target.binding.endpoint + '/compile') {
+        sent = { requestId: JSON.parse(options.body).requestId,
+          requestHash: createHash('sha256').update(options.body).digest('hex') };
+      }
+      return fetchResponse(url, options);
+    });
+    await assert.rejects(target.compile(DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH, source), { name: 'TimeoutError' });
+    const pid = Number(fs.readFileSync(marker, 'utf8'));
+    assert.equal(pid, target.binding.compiler.pid);
+    const ended = await target.dispose();
+    assert.deepEqual(ended.compilerExit, { code: null, signal: 'SIGKILL', pid });
+    assert.deepEqual(ended.interruptedCompile, sent);
+    assert.equal(ended.code, 0);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    assert.deepEqual(fs.readdirSync(directory).sort(), ['compiler.pid', 'source.rcl']);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await target?.dispose().catch(() => {}); }
+    finally {
+      if (previousTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previousTmp;
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});
 
 test('resident HTTP startup removes its owned directory when process creation throws', { skip: !linuxHost }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-startup-test-'));

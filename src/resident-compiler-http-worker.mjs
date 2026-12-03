@@ -56,11 +56,28 @@ const server=http.createServer(async(request,response)=>{
         interrupted?.finished,
       ]);
       if (compilerResult.status === 'rejected') throw compilerResult.reason;
-      send(response,200,{ok:true,requestId,requestHash,requestSequence,compilerExit:compilerResult.value});
-      server.close(()=>process.exit(0));
+      const compilerExit = compilerResult.value;
+      const interruptedCompile = interrupted?.route === '/compile' && compilerExit.code === null && compilerExit.signal === 'SIGKILL'
+        ? { requestId: interrupted.requestId, requestHash: interrupted.requestHash } : undefined;
+      function stopServer() {
+        response.off('finish', stopServer);
+        response.off('close', stopServer);
+        server.close(() => process.exit(0));
+        server.closeAllConnections();
+      }
+      if (response.destroyed) {
+        stopServer();
+        return;
+      }
+      response.once('finish', stopServer);
+      response.once('close', stopServer);
+      response.setHeader('connection', 'close');
+      send(response,200,{ok:true,requestId,requestHash,requestSequence,compilerExit,interruptedCompile});
       return;
     }
     work.cancellation.signal.throwIfAborted();
+    work.requestId = requestId;
+    work.requestHash = requestHash;
     if(request.url==='/compile'){
       const seed=decode(body,'compilerBase64','compilerHash');
       if(typeof body.source!=='string')throw new Error('RCLC_HTTP_SOURCE_BINDING');

@@ -30,7 +30,7 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   let child;
   try { child=spawn(process.execPath,[worker,directory,token,host],{stdio:['ignore','pipe','pipe'],windowsHide:true}); }
   catch (error) { cleanup(); throw error; }
-  const lines=readline.createInterface({input:child.stdout});let stderr='',closed=false,active,disposed;
+  const lines=readline.createInterface({input:child.stdout});let stderr='',closed=false,active,disposed,lastCompile;
   child.stderr.on('data',b=>{stderr=(stderr+b.toString()).slice(-16384);});
   const exit=new Promise(resolve=>child.once('close',(code,signal)=>{closed=true;resolve({pid:child.pid,code,signal});}));
   let ready;
@@ -47,15 +47,18 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
     hostRuntime:{path:process.execPath,sha256:sha(fs.readFileSync(process.execPath)),version:process.version}};
   async function request(route,body,overrideToken=token){
     if(closed)throw new Error('RCLC_HTTP_CLOSED');
-    const data=body===undefined?undefined:JSON.stringify({...body,requestId:randomUUID()});
+    const requestId = body === undefined ? undefined : randomUUID();
+    const data = body === undefined ? undefined : JSON.stringify({ ...body, requestId });
+    const requestHash = data === undefined ? null : sha(data);
+    if (route === '/compile') lastCompile = { requestId, requestHash };
     const response=await fetch(endpoint+route,{method:data===undefined?'GET':'POST',headers:{authorization:'Bearer '+overrideToken,...(data===undefined?{}:{'content-type':'application/json'})},body:data,signal:AbortSignal.timeout(300000)});
     const replyBytes = Buffer.from(await response.arrayBuffer());
     const replyText = decodeUtf8(replyBytes, 'RCLC_HTTP_REPLY_UTF8_INVALID');
     const reply = JSON.parse(replyText.startsWith('\uFEFF') ? replyText.slice(1) : replyText);
-    const trace={route,requestHash:data===undefined?null:sha(data),replyHash:sha(replyBytes),status:response.status,reply};
+    const trace={route,requestHash,replyHash:sha(replyBytes),status:response.status,reply};
     if(reply.serverPid!==child.pid)throw new Error('RCLC_HTTP_WORKER_BINDING');
     if(!response.ok||!reply.ok){const error=new Error(reply.code+':'+(reply.message??''));error.code=reply.code;error.httpTrace=trace;throw error;}
-    if(data!==undefined&&(reply.requestHash!==sha(data)||reply.requestId!==JSON.parse(data).requestId))throw new Error('RCLC_HTTP_REPLY_BINDING');
+    if(data!==undefined&&(reply.requestHash!==requestHash||reply.requestId!==requestId))throw new Error('RCLC_HTTP_REPLY_BINDING');
     return{reply,trace};
   }
   async function exclusive(fn){
@@ -121,12 +124,18 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
       disposed??=(async()=>{
         await active?.catch(()=>{});
         let shutdown,result;
-        try{if(!closed)shutdown=(await request('/shutdown',{})).reply;const timer=setTimeout(()=>child.kill(),3000);try{result=await exit;}finally{clearTimeout(timer);}}
+        try{if(!closed)shutdown=await request('/shutdown',{});const timer=setTimeout(()=>child.kill(),3000);try{result=await exit;}finally{clearTimeout(timer);}}
         finally{if(!closed){child.kill();await exit;}lines.close();cleanup();}
-        if(result.code!==0||result.signal!==null)throw new Error('RCLC_HTTP_UNCLEAN_EXIT');
-        const compilerExit=shutdown?.compilerExit;
-        if(compilerExit?.pid!==compilerPid||compilerExit.code!==0||compilerExit.signal!==null)throw new Error('RCLC_HTTP_COMPILER_EXIT_BINDING');
-        return{...result,compilerExit};
+        const evidence = { workerExit: result, httpTrace: shutdown?.trace };
+        if(result.code!==0||result.signal!==null)throw Object.assign(new Error('RCLC_HTTP_UNCLEAN_EXIT'),evidence);
+        const { compilerExit, interruptedCompile } = shutdown?.reply ?? {};
+        const clean = compilerExit?.code === 0 && compilerExit.signal === null && interruptedCompile === undefined;
+        const cancelled = compilerExit?.code === null && compilerExit.signal === 'SIGKILL'
+          && lastCompile !== undefined && isDeepStrictEqual(interruptedCompile, lastCompile);
+        if (compilerExit?.pid !== compilerPid || (!clean && !cancelled)) {
+          throw Object.assign(new Error('RCLC_HTTP_COMPILER_EXIT_BINDING'), { ...evidence, compilerExit, interruptedCompile });
+        }
+        return { ...result, compilerExit, ...(cancelled ? { interruptedCompile } : {}) };
       })();
       return disposed;
     }};

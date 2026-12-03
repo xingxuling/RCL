@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 export function pauseResidentCompiler(spawn, marker) {
   return (program, args, options) => {
     const child = spawn(program, args, options);
@@ -12,4 +14,10 @@ export function pauseResidentCompiler(spawn, marker) {
     };
     return child;
   };
+}
+
+const marker = process.env.RCL_TEST_PAUSE_RESIDENT_COMPILER;
+if (marker) {
+  childProcess.spawn = pauseResidentCompiler(childProcess.spawn, marker);
+  syncBuiltinESMExports();
 }
