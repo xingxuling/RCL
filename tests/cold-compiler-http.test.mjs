@@ -3,6 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import {syncBuiltinESMExports} from 'node:module';
 import {createColdCompilerHttpTarget} from '../src/index.mjs';
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
@@ -12,7 +14,7 @@ const linuxHost=process.platform==='linux'&&process.arch==='x64';
 
 test('cold HTTP compiler uses actual supplied generations and closes every worker on success and failure',{
   skip:!linuxHost&&process.platform!=='win32',
-},async()=>{
+},async t=>{
   const target=await createColdCompilerHttpTarget({host:linuxHost?'linux':'windows'}),invocations=[];
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-cold-compiler-test-'));
   const ended=r=>{
@@ -48,6 +50,44 @@ test('cold HTTP compiler uses actual supplied generations and closes every worke
       fs.linkSync(vm, vmOutput);
       await assert.rejects(target.compile(seed, file, vmOutput), { code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION' });
       assert.equal(fs.statSync(vmOutput).ino, fs.statSync(vm).ino);
+
+      await t.test('protects a compiler hard link created while the cold worker shuts down', async t => {
+        const destination = path.join(directory, 'shutdown-compiler-alias.rbc');
+        const spawn = childProcess.spawn;
+        const fetchResponse = globalThis.fetch;
+        let executable, original;
+        t.mock.method(childProcess, 'spawn', (command, args, options) => {
+          if (path.basename(command) === 'rclcd') executable = command;
+          return spawn(command, args, options);
+        });
+        syncBuiltinESMExports();
+        t.mock.method(globalThis, 'fetch', (url, options) => {
+          if (String(url).endsWith('/shutdown')) {
+            original = fs.readFileSync(executable);
+            fs.linkSync(executable, destination);
+          }
+          return fetchResponse(url, options);
+        });
+        try {
+          await assert.rejects(target.compile(seed, file, destination), error => {
+            assert.equal(error.code, 'RCL_NATIVE_COMPILER_INPUT_COLLISION');
+            ended(error);
+            assert.equal(error.httpTrace.status, 200);
+            assert.equal(error.nativeCompilerTrace.nativePid, error.coldInvocation.exit.compilerExit.pid);
+            return true;
+          });
+          assert.equal(fs.existsSync(executable), false);
+          assert.deepEqual(fs.readFileSync(destination), original);
+          for (const name of fs.readdirSync('/proc/self/fd')) {
+            try {
+              assert.notEqual(fs.readlinkSync('/proc/self/fd/' + name), executable + ' (deleted)');
+            } catch (error) { if (error.code !== 'ENOENT') throw error; }
+          }
+        } finally {
+          t.mock.restoreAll();
+          syncBuiltinESMExports();
+        }
+      });
     }
     const artifact=file+'.rbc',pendingCompile=target.compile(seed,file,artifact);
     fs.writeFileSync(file,'realty Invalid {}');

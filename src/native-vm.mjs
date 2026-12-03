@@ -210,8 +210,8 @@ export function validateNativeCompilerArtifact(bytecode) {
   if (unsupported) throw new Error(`Unknown RBC opcode ${unsupported.op} at instruction ${unsupported.index}`);
 }
 
-export function ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths) {
-  const inputPath = findOutputInputAlias(outputPath, inputPaths);
+export function ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths, retainedInput) {
+  const inputPath = findOutputInputAlias(outputPath, inputPaths, retainedInput);
   if (inputPath !== undefined) {
     throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_INPUT_COLLISION', message: `Compiler output '${outputPath}' would replace input '${inputPath}'` }, { outputPath, inputPath });
   }

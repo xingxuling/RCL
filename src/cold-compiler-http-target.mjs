@@ -9,7 +9,7 @@ import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
-import {createResidentCompilerHttpTarget,httpCompilerRuntimeFiles} from './resident-compiler-http-target.mjs';
+import {createResidentCompilerHttpTarget,httpCompilerRuntimeFiles,residentHttpCompilerExecutable} from './resident-compiler-http-target.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 function artifact(file){
   const bytes=fs.readFileSync(path.join(ROOT,file));
@@ -48,9 +48,10 @@ export async function createColdCompilerHttpTarget({host='windows'}={}){
     const destination = bindFilePath(outputFile);
     const protectedInputs = [...inputs, ...runtimeFiles];
     if (destination) ensureNativeCompilerOutputIsSeparate(destination, protectedInputs);
+    let compilerFd;
     active=(async()=>{
       const started=performance.now(),invocation={format:'rcl.cold-compiler-invocation.v1',id:randomUUID(),sequence:++sequence};
-      let directory,service,result,failure;
+      let directory,service,result,failure,compilerInput;
       try{
         const staged=[];
         if(inputs.length)directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-cold-compiler-input-'));
@@ -62,6 +63,15 @@ export async function createColdCompilerHttpTarget({host='windows'}={}){
         service=await createResidentCompilerHttpTarget({host});invocation.service=service.binding;
         if(!isDeepStrictEqual(service.binding.compiler.binary,expected.compiler)||!isDeepStrictEqual(service.binding.vm,expected.vm)||
            (expected.compilerSourceBindings&&!isDeepStrictEqual(service.binding.compiler.sourceBindings,expected.compilerSourceBindings)))throw new Error('RCLC_COLD_ARTIFACT_CHANGED');
+        const executable = destination && residentHttpCompilerExecutable(service);
+        if (executable) {
+          // The worker removes the executable path before the caller can publish.
+          compilerFd = fs.openSync(executable, 'r');
+          const { dev, ino } = fs.fstatSync(compilerFd, { bigint: true });
+          compilerInput = { path: executable, dev, ino };
+          protectedInputs.push(executable);
+          ensureNativeCompilerOutputIsSeparate(destination, protectedInputs, compilerInput);
+        }
         result=await operation(service,...staged);
       }catch(error){failure=error;}
       finally{
@@ -77,7 +87,7 @@ export async function createColdCompilerHttpTarget({host='windows'}={}){
       if(failure){failure.coldInvocation=invocation;throw failure;}
       if (destination) {
         try {
-          ensureNativeCompilerOutputIsSeparate(destination, protectedInputs);
+          ensureNativeCompilerOutputIsSeparate(destination, protectedInputs, compilerInput);
           publishBytecode(destination, result.bytecode);
         } catch (error) {
           throw Object.assign(error, { coldInvocation: invocation, httpTrace: result.httpTrace, nativeCompilerTrace: result.nativeCompilerTrace });
@@ -85,7 +95,11 @@ export async function createColdCompilerHttpTarget({host='windows'}={}){
       }
       return{...result,coldInvocation:invocation,ms:invocation.ms};
     })();
-    try{return await active;}finally{active=undefined;}
+    try { return await active; }
+    finally {
+      active = undefined;
+      if (compilerFd !== undefined) fs.closeSync(compilerFd);
+    }
   }
   return{environment:'serverless',binding,
     compile:(compilerFile,sourceFile,outputFile)=>invoke([compilerFile,sourceFile],(service,compiler,source)=>service.compile(compiler,source),outputFile),

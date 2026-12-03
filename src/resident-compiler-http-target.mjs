@@ -22,7 +22,11 @@ export function httpCompilerRuntimeFiles(vm, compiler, sourceBindings = []) {
 }
 
 export function residentHttpRuntimeFiles(target) {
-  return [...runtimeFilesByTarget.get(target)];
+  return [...runtimeFilesByTarget.get(target).files];
+}
+
+export function residentHttpCompilerExecutable(target) {
+  return runtimeFilesByTarget.get(target).compilerExecutable;
 }
 
 /** Dynamic compiler generations through a separate authenticated HTTP worker. */
@@ -89,7 +93,8 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   const vmPath = path.join(ROOT, relativeVm);
   const workspace = path.resolve(directory);
   const runtimeFiles = httpCompilerRuntimeFiles(ready.binding.vm, ready.binding.compiler.binary, ready.binding.compiler.sourceBindings);
-  if (compilerHost?.executable) runtimeFiles.push(compilerHost.executable);
+  const compilerExecutable = compilerHost?.executable;
+  if (compilerExecutable) runtimeFiles.push(compilerExecutable);
   const binding={...ready.binding,worker:{path:'src/resident-compiler-http-worker.mjs',sha256:sha(fs.readFileSync(worker))},endpoint,
     hostRuntime:{path:process.execPath,sha256:sha(fs.readFileSync(process.execPath)),version:process.version}};
   async function request(route,body,overrideToken=token,signal=AbortSignal.timeout(300000)){
@@ -221,6 +226,6 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
       })();
       return disposed;
     }};
-  runtimeFilesByTarget.set(target, runtimeFiles);
+  runtimeFilesByTarget.set(target, { files: runtimeFiles, compilerExecutable });
   return target;
 }

@@ -8,12 +8,15 @@ export function bindFilePath(file) {
   return path.isAbsolute(file) ? file : `${process.cwd()}/${file}`;
 }
 
-export function findOutputInputAlias(outputPath, inputPaths) {
+export function findOutputInputAlias(outputPath, inputPaths, retainedInput) {
   if (inputPaths.includes(outputPath)) return outputPath;
 
   const statOptions = { bigint: true, throwIfNoEntry: false };
   const output = fs.statSync(outputPath, statOptions);
   if (!output?.isFile()) return undefined;
+  if (retainedInput && output.ino !== 0n && output.dev === retainedInput.dev && output.ino === retainedInput.ino) {
+    return retainedInput.path;
+  }
   return inputPaths.find(inputPath => {
     const input = fs.statSync(inputPath, statOptions);
     if (!input?.isFile()) return false;
