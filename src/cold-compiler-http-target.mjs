@@ -6,10 +6,9 @@ import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
 import {buildLinuxResidentCompiler} from './linux-resident-compiler-build.mjs';
 import {recordCompilerRequestCleanupError} from './compiler-request-files.mjs';
-import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
-import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
+import {ensureNativeCompilerOutputIsSeparate,publishNativeCompilerBytecode} from './native-vm.mjs';
 import {createResidentCompilerHttpTarget,httpCompilerRuntimeFiles,residentHttpCompilerExecutable} from './resident-compiler-http-target.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 function artifact(file){
@@ -102,8 +101,7 @@ export async function createColdCompilerHttpTarget({host='windows'}={}){
       }
       if (destination) {
         try {
-          ensureNativeCompilerOutputIsSeparate(destination, protectedInputs, compilerInput);
-          publishBytecode(destination, result.bytecode);
+          publishNativeCompilerBytecode(destination, result.bytecode, protectedInputs, compilerInput);
         } catch (error) {
           throw Object.assign(error, { coldInvocation: invocation, httpTrace: result.httpTrace, nativeCompilerTrace: result.nativeCompilerTrace });
         }

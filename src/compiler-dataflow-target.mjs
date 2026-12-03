@@ -5,17 +5,15 @@ import {MessageChannel,Worker} from 'node:worker_threads';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
-import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
 import {hostLinuxCompilerBuild,hostDataflowCompiler,hostDataflowVm} from './dataflow-native-process.mjs';
-import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
+import {ensureNativeCompilerOutputIsSeparate,publishNativeCompilerBytecode} from './native-vm.mjs';
 import {RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 
 function publishFlowOutput(destination, inputs, bytecode, evidence) {
   try {
-    ensureNativeCompilerOutputIsSeparate(destination, inputs);
-    publishBytecode(destination, bytecode);
+    publishNativeCompilerBytecode(destination, bytecode, inputs);
   } catch (error) {
     throw Object.assign(error, evidence);
   }

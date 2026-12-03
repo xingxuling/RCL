@@ -217,6 +217,12 @@ export function ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths, ret
   }
 }
 
+export function publishNativeCompilerBytecode(outputPath, bytecode, inputPaths, retainedInput) {
+  const check = () => ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths, retainedInput);
+  check();
+  publishBytecode(outputPath, bytecode, check);
+}
+
 export function ensureBoundCompilerOutputIsSeparate(outputPath, sourcePath, binding) {
   const assets = [binding.binary, binding.compilerBinary, binding.compilerArtifact];
   const inputs = [sourcePath, ...assets.map(asset => path.resolve(ROOT, asset.path))];
@@ -295,8 +301,7 @@ export function runNativeCompiler(compilerBytecodePath, sourcePath, outputPath, 
       throw new RCLNativeVMError({ code: 'RCL_NATIVE_COMPILER_OUTPUT', message: `Invalid native compiler artifact: ${error.message}` }, { result: processDetails() });
     }
     if (!directWindowsOutput) {
-      ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths);
-      publishBytecode(outputPath, bytecode);
+      publishNativeCompilerBytecode(outputPath, bytecode, inputPaths);
       if (payload?.output === nativeOutput) payload.output = outputPath;
     }
     return { ...payload, ...(nativeCompilerBinding ? { nativeCompilerBinding } : {}), outputPath, bytecode };

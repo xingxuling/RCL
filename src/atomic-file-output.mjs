@@ -55,9 +55,10 @@ export function stageFile(outputPath, content) {
   };
 }
 
-export function publishFile(outputPath, content) {
+export function publishFile(outputPath, content, beforePublish) {
   const staged = stageFile(outputPath, content);
   try {
+    beforePublish?.();
     staged.publish();
   } finally {
     staged.dispose();

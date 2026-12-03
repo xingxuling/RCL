@@ -6,9 +6,8 @@ import {spawn} from 'node:child_process';
 import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
-import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
-import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
+import {ensureNativeCompilerOutputIsSeparate,publishNativeCompilerBytecode} from './native-vm.mjs';
 import {RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 import {decodeUtf8} from './utf8-file.mjs';
 import {hostDataflowCompiler,hostDataflowVm,hostLinuxCompilerBuild,processMessagePort} from './dataflow-native-process.mjs';
@@ -137,8 +136,7 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
       if(reply.compilerHash!==compilerHash||reply.sourceHash!==sourceHash||reply.artifactHash!==sha(bytecode)||native.nativePid!==compilerPid||native.compilerHash!==compilerHash||native.sourceHash!==sourceHash||native.artifactHash!==reply.artifactHash)throw new Error('RCLC_HTTP_COMPILE_BINDING');
       if (destination) {
         try {
-          ensureNativeCompilerOutputIsSeparate(destination, inputs);
-          publishBytecode(destination, bytecode);
+          publishNativeCompilerBytecode(destination, bytecode, inputs);
         } catch (error) {
           error.httpTrace = trace;
           error.nativeCompilerTrace = native;

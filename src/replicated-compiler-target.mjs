@@ -5,9 +5,8 @@ import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
 import {recordCompilerRequestCleanupError,withCompilerRequestFiles} from './compiler-request-files.mjs';
-import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
-import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
+import {ensureNativeCompilerOutputIsSeparate,publishNativeCompilerBytecode} from './native-vm.mjs';
 import {createResidentCompilerHttpTarget,residentHttpRuntimeFiles} from './resident-compiler-http-target.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 
@@ -65,8 +64,7 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
       if (cleanupError) throw tracedFailure(cleanupError);
       if (destination) {
         try {
-          ensureNativeCompilerOutputIsSeparate(destination, inputs);
-          publishBytecode(destination, left.bytecode);
+          publishNativeCompilerBytecode(destination, left.bytecode, inputs);
         } catch (error) {
           error.replicaTrace = trace;
           throw error;

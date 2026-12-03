@@ -251,6 +251,31 @@ test('authenticated HTTP worker self-compiles dynamic generations, owns native e
     assert.equal(fs.readFileSync(file, 'utf8'), text);
     assert.deepEqual(fs.readFileSync(seedCopy), fs.readFileSync(seed));
     if (linuxHost) {
+      await t.test('rejects an input hard link created during bytecode staging', async t => {
+        const output = path.join(directory, 'late-output.rbc');
+        const open = fs.openSync;
+        let linked = false;
+        t.mock.method(fs, 'openSync', (filename, ...options) => {
+          if (!linked && typeof filename === 'string' && path.dirname(filename) === directory
+            && path.basename(filename).startsWith('.rcl-output-')) {
+            fs.linkSync(file, output);
+            linked = true;
+          }
+          return open(filename, ...options);
+        });
+        try {
+          await assert.rejects(target.compile(seed, file, output), error => {
+            assert.equal(error.code, 'RCL_NATIVE_COMPILER_INPUT_COLLISION');
+            assert.equal(error.nativeCompilerTrace.metrics.status, 'ok');
+            assert.equal(error.httpTrace.status, 200);
+            return true;
+          });
+          assert.equal(linked, true);
+          assert.equal(fs.statSync(output).ino, fs.statSync(file).ino);
+          assert.equal(fs.readFileSync(output, 'utf8'), text);
+          assert.ok(fs.readdirSync(directory).every(name => !name.startsWith('.rcl-output-')));
+        } finally { t.mock.restoreAll(); }
+      });
       const vm = target.binding.vm;
       const vmPath = vm.path;
       const vmOutput = path.join(directory, 'vm-output.rbc');
