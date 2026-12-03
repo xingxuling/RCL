@@ -4,9 +4,8 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {createLinuxResidentCompiler} from './linux-resident-compiler.mjs';
-import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
-import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
+import {ensureNativeCompilerOutputIsSeparate,publishNativeCompilerBytecode} from './native-vm.mjs';
 import {createResidentSequenceCompiler} from './resident-sequence-compiler.mjs';
 import {createPortableGameTarget,GAME_FRAME_INPUTS,projectGameMetric,projectGameFrame} from './portable-game-target.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex'),failure=code=>Object.assign(new Error(code),{code});
@@ -56,8 +55,7 @@ export async function createGameCompilerTarget({host='windows'}={}){
             if (destination) {
               loadAuthorization = await game.previewCommand(loadCommand);
               if (loadAuthorization.status !== 'projected') throw failure('RCLC_GAME_COMPILER_NOT_LOADED');
-              ensureNativeCompilerOutputIsSeparate(destination, inputs);
-              publishBytecode(destination, compiled.bytecode);
+              publishNativeCompilerBytecode(destination, compiled.bytecode, inputs);
               filePublished = true;
             }
             load = await game.controlCommand(loadCommand);

@@ -4,9 +4,8 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {createLinuxResidentCompiler} from './linux-resident-compiler.mjs';
-import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
-import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
+import {ensureNativeCompilerOutputIsSeparate,publishNativeCompilerBytecode} from './native-vm.mjs';
 import {createPortableAiTarget} from './portable-ai-target.mjs';
 import {createPortableScientificTarget} from './portable-scientific-target.mjs';
 import {createResidentSequenceCompiler} from './resident-sequence-compiler.mjs';
@@ -64,8 +63,7 @@ export async function createApplicationCompilerTarget(environment,{host='windows
             if (destination) {
               publicationAuthorization = await workflow.previewCommand(publication);
               if (publicationAuthorization.status !== 'projected') throw failure('RCLC_APPLICATION_NOT_PUBLISHED');
-              ensureNativeCompilerOutputIsSeparate(destination, inputs);
-              publishBytecode(destination, compiled.bytecode);
+              publishNativeCompilerBytecode(destination, compiled.bytecode, inputs);
               filePublished = true;
             }
             completion = await workflow.controlCommand(publication);

@@ -33,15 +33,27 @@ test('supplied complete compiler enters native game preview, commits rooted fram
     assert.deepEqual(fs.readFileSync(privateSeed), fs.readFileSync(compiler));
     const missingOutput = path.join(directory, 'uncreated', 'output.rbc');
     const retainedOutput = path.join(directory, 'retained.rbc');
+    const lateAlias = path.join(directory, 'late-alias.rbc');
     const retained = Buffer.from('previous game bytecode');
     fs.writeFileSync(retainedOutput, retained);
-    for (const [destination, code] of [[missingOutput, 'ENOENT'], [retainedOutput, 'EIO']]) {
+    for (const [destination, code] of [[missingOutput, 'ENOENT'], [retainedOutput, 'EIO'],
+      [lateAlias, 'RCL_NATIVE_COMPILER_INPUT_COLLISION']]) {
       const before = target.snapshotController();
       const rename = fs.renameSync;
       if (code === 'EIO') {
         t.mock.method(fs, 'renameSync', function (from, to) {
           if (to === destination) throw Object.assign(new Error('output replacement failed'), { code });
           return rename.call(this, from, to);
+        });
+      }
+      if (destination === lateAlias) {
+        const open = fs.openSync;
+        t.mock.method(fs, 'openSync', function (file, ...args) {
+          const descriptor = open.call(this, file, ...args);
+          if (typeof file === 'string' && path.dirname(file) === directory && path.basename(file).startsWith('.rcl-output-')) {
+            fs.linkSync(aliasSource, lateAlias);
+          }
+          return descriptor;
         });
       }
       try {
@@ -60,6 +72,7 @@ test('supplied complete compiler enters native game preview, commits rooted fram
       } finally { t.mock.restoreAll(); }
       assert.equal(fs.existsSync(missingOutput), false);
       assert.deepEqual(fs.readFileSync(retainedOutput), retained);
+      if (destination === lateAlias) assert.equal(fs.readFileSync(lateAlias, 'utf8'), aliasText);
       assert.ok(fs.readdirSync(directory).every(name => !name.startsWith('.rcl-output-')));
     }
     const out=path.join(directory,'c1.rbc'),pending=target.compile(compiler,source,out);await assert.rejects(()=>target.execute(compiler,'0'.repeat(64)),/RCLC_GAME_BACKPRESSURE/u);const first=await pending;assert.deepEqual(first.bytecode,fs.readFileSync(compiler));assert.equal(first.gameCompilerTrace.preflight.status,'projected');assert.equal(first.gameCompilerTrace.publication.status,'projected');assert.equal(first.gameCompilerTrace.frames.length,3);for(const frame of first.gameCompilerTrace.frames){assert.equal(frame.snapshot.state['plugin.result_root'],sha(first.bytecode));assert.equal(frame.commit.transition.actor,'engine');assert.ok(frame.scene.svg.includes('<svg'));}
