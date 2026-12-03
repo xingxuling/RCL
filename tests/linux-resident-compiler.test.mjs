@@ -116,6 +116,30 @@ test('Linux resident compiler self-hosts and recovers while keeping one native p
         }
       } finally { process.chdir(previous); }
     });
+    await t.test('preserves the validated native receipt when output staging cleanup fails', async t => {
+      const executable = fs.readlinkSync('/proc/' + compiler.binding.pid + '/exe');
+      const staged = path.resolve(executable, '../../output.rbc');
+      const remove = fs.rmSync;
+      t.mock.method(fs, 'rmSync', (file, options) => {
+        if (file === staged) throw Object.assign(new Error('controlled native cleanup failure'), { code: 'EIO' });
+        return remove(file, options);
+      });
+      try {
+        await assert.rejects(compiler.compile(seed, sourcePath, c1), error => {
+          assert.equal(error.code, 'RCLC_RESIDENT_NATIVE_STAGING_CLEANUP');
+          assert.equal(error.errors[0].code, 'EIO');
+          assert.equal(error.compilerTrace.metrics.status, 'ok');
+          assert.equal(error.compilerTrace.artifactHash, sha256(compileRealityToBytecode(source)));
+          assert.equal(error.compilerTrace.nativePid, compiler.binding.pid);
+          return true;
+        });
+        assert.ok(fs.existsSync(staged));
+        assert.deepEqual(fs.readFileSync(c1), reference);
+      } finally {
+        t.mock.restoreAll();
+        remove(staged, { force: true });
+      }
+    });
     const active = compiler.compileAndExecute(seed, sourcePath, programRoot, c1);
     await assert.rejects(() => compiler.compile(seed, sourcePath), { code: 'RCLC_RESIDENT_BACKPRESSURE' });
     const exit = compiler.dispose();

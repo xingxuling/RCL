@@ -142,14 +142,14 @@ async function openCompiler(directory, build, cleanup, spawnProcess) {
       if (bytecode.length !== metrics.bytes) throw errorWithCode('RCLC_RESIDENT_OUTPUT_LENGTH');
       try { validateNativeCompilerArtifact(bytecode); }
       catch (error) { throw errorWithCode('RCLC_RESIDENT_OUTPUT_INVALID', error.message); }
+      compilerTrace.artifactHash = sha256(bytecode);
     } catch (error) {
       failure = error;
       throw error;
     } finally {
       if (terminalError) await exited;
-      staging.cleanup(failure);
+      staging.cleanup(failure, compilerTrace?.artifactHash ? { compilerTrace } : undefined);
     }
-    compilerTrace.artifactHash = sha256(bytecode);
     if (outputPath !== undefined) {
       try { publishNativeCompilerBytecode(outputPath, bytecode, inputs); }
       catch (error) { throw Object.assign(error, { compilerTrace }); }

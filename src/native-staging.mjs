@@ -23,7 +23,7 @@ export function createNativeStaging(directory, cleanupCode) {
       files.push(file);
       return file;
     },
-    cleanup(failure) {
+    cleanup(failure, evidence) {
       const errors = [];
       if (outputName) {
         try {
@@ -36,7 +36,7 @@ export function createNativeStaging(directory, cleanupCode) {
         catch (error) { errors.push(error); }
       }
       if (errors.length) {
-        const error = Object.assign(new AggregateError(errors, cleanupCode), { code: cleanupCode });
+        const error = Object.assign(new AggregateError(errors, cleanupCode), { code: cleanupCode }, evidence);
         if (failure) failure.cleanupError = error;
         else throw error;
       }

@@ -204,6 +204,32 @@ test('Windows resident host validates framed receipts and output before publicat
         assert.deepEqual(fs.readdirSync(state.work), []);
       } finally { await compiler.dispose(); }
     });
+    await t.test('preserves the framed compiler receipt if native output cleanup fails', async t => {
+      fault = undefined;
+      fs.writeFileSync(output, previous);
+      const compiler = await open();
+      const remove = fs.rmSync;
+      t.mock.method(fs, 'rmSync', (file, options) => {
+        if (path.dirname(file) === state.work && /^[0-9a-f-]{36}\.rbc$/u.test(path.basename(file))) {
+          throw Object.assign(new Error('controlled native cleanup failure'), { code: 'EIO' });
+        }
+        return remove(file, options);
+      });
+      try {
+        await assert.rejects(compiler.compile(seed, source, output), error => {
+          assert.equal(error.code, 'RCLC_RESIDENT_NATIVE_STAGING_CLEANUP');
+          assert.equal(error.compilerTrace.metrics.status, 'ok');
+          assert.equal(error.compilerTrace.artifactHash, createHash('sha256').update(bytecode).digest('hex'));
+          assert.equal(error.compilerTrace.nativePid, compiler.binding.pid);
+          return true;
+        });
+        assert.deepEqual(fs.readFileSync(output), previous);
+        assert.equal(fs.readdirSync(state.work).length, 1);
+      } finally {
+        t.mock.restoreAll();
+        await compiler.dispose();
+      }
+    });
     await t.test('cleans its working directory when process creation throws', async () => {
       fault = 'spawn';
       try {

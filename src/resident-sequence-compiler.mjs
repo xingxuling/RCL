@@ -88,7 +88,7 @@ export async function createResidentSequenceCompiler({spawnProcess=spawn}={}){
       const compilerName = `${compilerHash}.rbc`, sourceName = `${sourceHash}.rcl`, outputName = `${randomUUID()}.rbc`;
       const frame = `COMPILE\t${compilerName}\t${sourceName}\t${outputName}`;
       const staging = createNativeStaging(directory, 'RCLC_RESIDENT_NATIVE_STAGING_CLEANUP');
-      let metrics, bytecode, failure;
+      let metrics, bytecode, failure, compilerTrace;
       try {
         staging.write(compilerName, compiler);
         staging.write(sourceName, source);
@@ -109,14 +109,17 @@ export async function createResidentSequenceCompiler({spawnProcess=spawn}={}){
         if (bytecode.length !== metrics.bytes) throw errorWithCode('RCLC_RESIDENT_OUTPUT_LENGTH');
         try { validateNativeCompilerArtifact(bytecode); }
         catch (cause) { throw errorWithCode('RCLC_RESIDENT_OUTPUT_INVALID', cause); }
+        compilerTrace = {
+          frame, replyLine: metrics.wireLine, metrics, compilerHash, sourceHash, artifactHash: sha(bytecode),
+          nativePid: child.pid, contextToken: token, instance: metrics.instance, request: metrics.request,
+        };
       } catch (error) {
         failure = error;
         throw error;
       } finally {
         if (terminalError) await exit;
-        staging.cleanup(failure);
+        staging.cleanup(failure, compilerTrace ? { compilerTrace } : undefined);
       }
-      const compilerTrace={frame,replyLine:metrics.wireLine,metrics,compilerHash,sourceHash,artifactHash:sha(bytecode),nativePid:child.pid,contextToken:token,instance:metrics.instance,request:metrics.request};
       if (destination) {
         try { publishNativeCompilerBytecode(destination, bytecode, inputs); }
         catch (error) { throw Object.assign(error, { compilerTrace }); }
