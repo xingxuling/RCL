@@ -8,7 +8,7 @@ import {createRncsCompilerTarget,compileReality,compileRealityToBytecode} from '
 import {DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,readSelfHostedCompilerSource} from '../src/selfhost-compiler.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
-test('RNCS executes the supplied complete compiler provider, binds local candidate publication and rolls back rejected work',{skip:process.platform!=='win32'&&!linuxHost},async()=>{
+test('RNCS executes the supplied complete compiler provider, binds local candidate publication and rolls back rejected work',{skip:process.platform!=='win32'&&!linuxHost},async t=>{
   const target=await createRncsCompilerTarget(linuxHost?{host:'linux'}:undefined);
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-rncs-compiler-test-'));assert.equal(path.dirname(path.resolve(directory)),path.resolve(os.tmpdir()));assert.ok(path.basename(directory).startsWith('rcl-rncs-compiler-test-'));
   try{
@@ -34,6 +34,27 @@ test('RNCS executes the supplied complete compiler provider, binds local candida
     assert.equal(fs.readFileSync(aliasSource, 'utf8'), aliasText);
     assert.deepEqual(fs.readFileSync(aliasSeed), fs.readFileSync(compiler));
     assert.deepEqual(fs.readFileSync(privateSeed), fs.readFileSync(compiler));
+    const lateAlias = path.join(directory, 'late-alias.rbc');
+    const beforePublication = target.snapshotCandidate();
+    const open = fs.openSync;
+    t.mock.method(fs, 'openSync', function (file, ...args) {
+      const descriptor = open.call(this, file, ...args);
+      if (typeof file === 'string' && path.dirname(file) === directory && path.basename(file).startsWith('.rcl-output-')) {
+        fs.linkSync(aliasSource, lateAlias);
+      }
+      return descriptor;
+    });
+    try {
+      await assert.rejects(target.compile(compiler, aliasSource, lateAlias), error => {
+        assert.equal(error.code, 'RCL_NATIVE_COMPILER_INPUT_COLLISION');
+        assert.equal(error.rncsFailure.executionReceipt.status, 'completed');
+        assert.equal(error.rncsFailure.provider.stageTrace.nativeCalled, true);
+        assert.deepEqual(error.rncsFailure.after, beforePublication);
+        return true;
+      });
+    } finally { t.mock.restoreAll(); }
+    assert.equal(fs.readFileSync(lateAlias, 'utf8'), aliasText);
+    assert.ok(fs.readdirSync(directory).every(name => !name.startsWith('.rcl-output-')));
     const pending=target.compile(compiler,source,firstOutput);await assert.rejects(()=>target.compile(compiler,source),/RCLC_RNCS_BACKPRESSURE/u);const first=await pending;assert.deepEqual(first.bytecode,fs.readFileSync(compiler));assert.equal(first.rncsTrace.providerCalls,1);assert.equal(first.rncsTrace.rollbacks,0);assert.equal(first.rncsTrace.after.generation,1);assert.equal(first.rncsTrace.executionReceipt.status,'completed');assert.equal(first.rncsTrace.after.state.body.artifactHash,sha(first.bytecode));
     const file=path.join(directory,'case.rcl'),text='reality RncsCompiler { facet value : Number = 9 + 2 }';fs.writeFileSync(file,text);const compilePending=target.compile(firstOutput,file,file+'.rbc');fs.writeFileSync(firstOutput,Buffer.from('RCLB'));fs.writeFileSync(file,'realty Changed {}');const compiled=await compilePending;assert.deepEqual(compiled.bytecode,compileRealityToBytecode(text));fs.writeFileSync(firstOutput,first.bytecode);fs.writeFileSync(file,text);
     const executePending=target.execute(file+'.rbc',compileReality(text).programRoot);fs.writeFileSync(file+'.rbc',Buffer.from('RCLB'));const executed=await executePending;assert.equal(executed.result.state.value,11);assert.equal(executed.rncsTrace.providerCalls,1);fs.writeFileSync(file+'.rbc',compiled.bytecode);

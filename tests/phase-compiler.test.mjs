@@ -36,15 +36,27 @@ for(const environment of ['automation-runtime','simulation-runtime'])test('nativ
     assert.deepEqual(fs.readFileSync(privateSeed), fs.readFileSync(seed));
     const missingOutput = path.join(directory, 'uncreated', 'output.rbc');
     const retainedOutput = path.join(directory, 'retained.rbc');
+    const lateAlias = path.join(directory, 'late-alias.rbc');
     const retained = Buffer.from('existing bytecode');
     fs.writeFileSync(retainedOutput, retained);
-    for (const [destination, code] of [[missingOutput, 'ENOENT'], [retainedOutput, 'EIO']]) {
+    for (const [destination, code] of [[missingOutput, 'ENOENT'], [retainedOutput, 'EIO'],
+      [lateAlias, 'RCL_NATIVE_COMPILER_INPUT_COLLISION']]) {
       const before = target.snapshotController();
       const rename = fs.renameSync;
       if (code === 'EIO') {
         t.mock.method(fs, 'renameSync', function (from, to) {
           if (to === destination) throw Object.assign(new Error('output replacement failed'), { code });
           return rename.call(this, from, to);
+        });
+      }
+      if (destination === lateAlias) {
+        const open = fs.openSync;
+        t.mock.method(fs, 'openSync', function (file, ...args) {
+          const descriptor = open.call(this, file, ...args);
+          if (typeof file === 'string' && path.dirname(file) === directory && path.basename(file).startsWith('.rcl-output-')) {
+            fs.linkSync(aliasSource, lateAlias);
+          }
+          return descriptor;
         });
       }
       try {
@@ -69,6 +81,7 @@ for(const environment of ['automation-runtime','simulation-runtime'])test('nativ
       } finally { t.mock.restoreAll(); }
       assert.equal(fs.existsSync(missingOutput), false);
       assert.deepEqual(fs.readFileSync(retainedOutput), retained);
+      if (destination === lateAlias) assert.equal(fs.readFileSync(lateAlias, 'utf8'), aliasText);
       assert.ok(fs.readdirSync(directory).every(name => !name.startsWith('.rcl-output-')));
     }
     const pending=target.compile(seed,source,path.join(directory,'c1.rbc'));await assert.rejects(()=>target.compile(seed,source),/RCLC_PHASE_BACKPRESSURE/u);const first=await pending;assert.deepEqual(first.bytecode,fs.readFileSync(seed));

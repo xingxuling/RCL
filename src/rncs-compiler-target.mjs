@@ -4,8 +4,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {createPhaseCompilerTarget} from './phase-compiler-target.mjs';
-import {publishBytecode} from './native-bytecode-output.mjs';
-import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
+import {ensureNativeCompilerOutputIsSeparate,publishNativeCompilerBytecode} from './native-vm.mjs';
 import {packRncsValue} from './portable-rncs-target.mjs';
 import * as rncs from './vendor/rncs-reality-branch/src/index.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex'),vendorRoot=path.join(ROOT,'src/vendor/rncs-reality-branch'),failure=code=>Object.assign(new Error(code),{code});
@@ -35,8 +34,7 @@ export async function createRncsCompilerTarget(options){
       const merged=rncs.applyMergeProposal(state,proposal,{current_generation_root:options.currentGenerationRoot??generationRoot,authority_decision:authorityDecision});if(merged.state_root!==execution.receipt.final_state_root||rncs.rootHash(merged.state.body)!==rncs.rootHash(body))throw failure('RCLC_RNCS_MATERIALIZATION_BINDING');
 
       if (kind === 'compile' && outputFile) {
-        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-        publishBytecode(outputFile, executed.bytecode);
+        publishNativeCompilerBytecode(outputFile, executed.bytecode, inputs);
       }
       state=merged.state;generation++;generationRoot=rncs.rootHash({generation,previous:before.generationRoot,stateRoot:merged.state_root,proposalRoot:proposal.proposal_root});
       return{...executed,ms:performance.now()-started,rncsTrace:{kind,inputRoot:root,inputCompilerHash:compilerHash,artifactHash:actualHash,before,after:snapshot(),preview:{stageTrace:preview.stageTrace,phaseTrace:preview.phaseTrace},provider:{stageTrace:executed.stageTrace,phaseTrace:executed.phaseTrace},workspace,simulation,comparison,plan,executionReceipt:execution.receipt,proposal,authorityRequest,authorityDecision,providerCalls,rollbacks,ledgerRange:{start:ledgerStart,end:phase.controllerLedger().length}}};

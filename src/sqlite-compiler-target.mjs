@@ -5,10 +5,9 @@ import {spawnSync} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {buildLinuxResidentCompiler} from './linux-resident-compiler-build.mjs';
-import {publishBytecode} from './native-bytecode-output.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {createNativeStaging} from './native-staging.mjs';
-import {ensureNativeCompilerOutputIsSeparate, validateNativeCompilerArtifact} from './native-vm.mjs';
+import {ensureNativeCompilerOutputIsSeparate, publishNativeCompilerBytecode, validateNativeCompilerArtifact} from './native-vm.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 import {decodeUtf8} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
@@ -221,8 +220,7 @@ export async function createSqliteCompilerTarget({host='windows'}={}){
       const result=transaction('compile',fs.readFileSync(compilerFile),source,null,options.expectedArtifactHash);
       if (outputFile) {
         try {
-          ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-          publishBytecode(outputFile, result.bytecode);
+          publishNativeCompilerBytecode(outputFile, result.bytecode, inputs);
         } catch (error) {
           error.transaction = result.transaction;
           error.nativeTrace = result.nativeTrace;

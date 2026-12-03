@@ -285,6 +285,29 @@ test('SQLite verifies stored artifacts and source text before using their hash k
     assert.deepEqual(fs.readdirSync(blocked), []);
     assert.ok(fs.readdirSync(directory).every(name => !name.startsWith('.rcl-output-')));
   });
+  await t.test('rejects an input hardlink introduced while staging a committed compile', caseTest => {
+    const lateAlias = path.join(directory, 'late-alias.rbc');
+    const open = fs.openSync;
+    const original = fs.readFileSync(file);
+    caseTest.mock.method(fs, 'openSync', function (filename, ...args) {
+      const descriptor = open.call(this, filename, ...args);
+      if (typeof filename === 'string' && path.dirname(filename) === directory && path.basename(filename).startsWith('.rcl-output-')) {
+        fs.linkSync(file, lateAlias);
+      }
+      return descriptor;
+    });
+    try {
+      assert.throws(() => compile(lateAlias), error => {
+        assert.equal(error.code, 'RCL_NATIVE_COMPILER_INPUT_COLLISION');
+        assert.equal(error.transaction.completion, 'COMMIT');
+        assert.deepEqual(target.inspectJob(error.transaction.id), error.transaction.persisted);
+        assert.equal(error.nativeTrace.artifactHash, digest(bytecode));
+        return true;
+      });
+    } finally { caseTest.mock.restoreAll(); }
+    assert.deepEqual(fs.readFileSync(lateAlias), original);
+    assert.ok(fs.readdirSync(directory).every(name => !name.startsWith('.rcl-output-')));
+  });
   assert.deepEqual(compile(output).bytecode, bytecode);
   assert.equal(target.execute(artifact, decoded.sourceRoot).result.state.value, 5);
 });

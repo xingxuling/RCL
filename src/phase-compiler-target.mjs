@@ -8,9 +8,8 @@ import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
 import {recordNativeControllerInvocation} from './native-controller-ledger.mjs';
 import {createCompilerDataflowTarget} from './compiler-dataflow-target.mjs';
-import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
-import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
+import {ensureNativeCompilerOutputIsSeparate,publishNativeCompilerBytecode} from './native-vm.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 const SOURCES={'automation-runtime':'examples/runtime-hosts/automation-gate.rcl','simulation-runtime':'examples/runtime-hosts/simulation-clock.rcl'};
 const failure=code=>Object.assign(new Error(code),{code});
@@ -59,8 +58,7 @@ export async function createPhaseCompilerTarget(environment,{host='windows'}={})
           publicationAuthorization = simulation ? entry : await recordNativeControllerInvocation(controller, ledger,
             { ...finish, mode: 'foresee' }, { recordProjections: false });
           if (publicationAuthorization.status !== 'projected') throw failure('RCLC_PHASE_COMPLETION_NOT_ADMITTED');
-          ensureNativeCompilerOutputIsSeparate(destination, inputs);
-          publishBytecode(destination, result.bytecode);
+          publishNativeCompilerBytecode(destination, result.bytecode, inputs);
           filePublished = true;
         }
         completion = await invoke(finish);
