@@ -4,6 +4,7 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
+import {bindFilePath} from './atomic-file-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate, publishNativeCompilerBytecode, validateNativeCompilerArtifact} from './native-vm.mjs';
 import {createNativeStaging} from './native-staging.mjs';
 import {readNativeUtf8Lines} from './native-utf8-lines.mjs';
@@ -78,10 +79,11 @@ export async function createResidentSequenceCompiler({spawnProcess=spawn}={}){
   function compile(compilerFile, sourceFile, outputFile) {
     return runExclusive(async () => {
       const started = performance.now();
-      const inputs = [compilerFile, sourceFile, binary];
-      if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-      const compiler = fs.readFileSync(compilerFile), source = fs.readFileSync(sourceFile);
-      decodeUtf8(source, 'RCLC_RESIDENT_SOURCE_UTF8', sourceFile);
+      const [seedPath, sourcePath, destination] = [compilerFile, sourceFile, outputFile].map(bindFilePath);
+      const inputs = [seedPath, sourcePath, binary];
+      if (destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
+      const compiler = fs.readFileSync(seedPath), source = fs.readFileSync(sourcePath);
+      decodeUtf8(source, 'RCLC_RESIDENT_SOURCE_UTF8', sourcePath);
       const compilerHash = sha(compiler), sourceHash = sha(source);
       const compilerName = `${compilerHash}.rbc`, sourceName = `${sourceHash}.rcl`, outputName = `${randomUUID()}.rbc`;
       const frame = `COMPILE\t${compilerName}\t${sourceName}\t${outputName}`;
@@ -115,8 +117,8 @@ export async function createResidentSequenceCompiler({spawnProcess=spawn}={}){
         staging.cleanup(failure);
       }
       const compilerTrace={frame,replyLine:metrics.wireLine,metrics,compilerHash,sourceHash,artifactHash:sha(bytecode),nativePid:child.pid,contextToken:token,instance:metrics.instance,request:metrics.request};
-      if (outputFile) {
-        try { publishNativeCompilerBytecode(outputFile, bytecode, inputs); }
+      if (destination) {
+        try { publishNativeCompilerBytecode(destination, bytecode, inputs); }
         catch (error) { throw Object.assign(error, { compilerTrace }); }
       }
       return { bytecode, ms: performance.now()-started, compilerTrace };

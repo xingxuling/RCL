@@ -94,6 +94,28 @@ test('Linux resident compiler self-hosts and recovers while keeping one native p
         } finally { t.mock.restoreAll(); }
       });
     }
+    await t.test('publishes relative outputs in the working directory captured at invocation', async () => {
+      const previous = process.cwd();
+      const original = path.join(directory, 'original-cwd');
+      const later = path.join(directory, 'later-cwd');
+      fs.mkdirSync(original);
+      fs.mkdirSync(later);
+      fs.copyFileSync(seed, path.join(original, 'seed.rbc'));
+      fs.copyFileSync(sourcePath, path.join(original, 'source.rcl'));
+      try {
+        for (const linked of [false, true]) {
+          const output = `relative-${linked}.rbc`;
+          fs.writeFileSync(path.join(later, output), 'unrelated existing file');
+          process.chdir(original);
+          const pending = linked ? compiler.compileAndExecute('seed.rbc', 'source.rcl', programRoot, output)
+            : compiler.compile('seed.rbc', 'source.rcl', output);
+          process.chdir(later);
+          await pending;
+          assert.deepEqual(fs.readFileSync(path.join(original, output)), compileRealityToBytecode(source));
+          assert.equal(fs.readFileSync(path.join(later, output), 'utf8'), 'unrelated existing file');
+        }
+      } finally { process.chdir(previous); }
+    });
     const active = compiler.compileAndExecute(seed, sourcePath, programRoot, c1);
     await assert.rejects(() => compiler.compile(seed, sourcePath), { code: 'RCLC_RESIDENT_BACKPRESSURE' });
     const exit = compiler.dispose();

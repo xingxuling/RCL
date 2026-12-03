@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { bindFilePath } from './atomic-file-output.mjs';
 import { decodeBytecode } from './bytecode.mjs';
 import { buildLinuxResidentCompiler } from './linux-resident-compiler-build.mjs';
 import { ensureNativeCompilerOutputIsSeparate, publishNativeCompilerBytecode, RCLNativeVMError, runNativeBytecode, validateNativeCompilerArtifact } from './native-vm.mjs';
@@ -167,13 +168,14 @@ async function openCompiler(directory, build, cleanup, spawnProcess) {
   return {
     binding,
     compile(compilerPath, sourcePath, outputPath) {
-      return runExclusive(() => compileOnce(compilerPath, sourcePath, outputPath));
+      return runExclusive(() => compileOnce(...[compilerPath, sourcePath, outputPath].map(bindFilePath)));
     },
     compileAndExecute(compilerPath, sourcePath, expectedSourceRoot, outputPath) {
       return runExclusive(async () => {
-        const inputs = [compilerPath, sourcePath, ...executables];
-        if (outputPath !== undefined) ensureNativeCompilerOutputIsSeparate(outputPath, inputs);
-        const compiled = await compileOnce(compilerPath, sourcePath);
+        const [compilerFile, sourceFile, destination] = [compilerPath, sourcePath, outputPath].map(bindFilePath);
+        const inputs = [compilerFile, sourceFile, ...executables];
+        if (destination !== undefined) ensureNativeCompilerOutputIsSeparate(destination, inputs);
+        const compiled = await compileOnce(compilerFile, sourceFile);
         const { sourceRoot } = decodeBytecode(compiled.bytecode);
         if (!/^[0-9a-f]{64}$/u.test(sourceRoot ?? '') || (expectedSourceRoot !== undefined && sourceRoot !== expectedSourceRoot)) {
           throw errorWithCode('RCLC_RESIDENT_SOURCE_ROOT_MISMATCH');
@@ -185,8 +187,8 @@ async function openCompiler(directory, build, cleanup, spawnProcess) {
         });
         if (executed.status !== 'ok') throw new RCLNativeVMError(executed);
         if (executed.sourceRoot !== sourceRoot) throw errorWithCode('RCLC_RESIDENT_SOURCE_ROOT_MISMATCH');
-        if (outputPath !== undefined) {
-          try { publishNativeCompilerBytecode(outputPath, compiled.bytecode, inputs); }
+        if (destination !== undefined) {
+          try { publishNativeCompilerBytecode(destination, compiled.bytecode, inputs); }
           catch (error) {
             throw Object.assign(error, {
               compilerTrace: compiled.compilerTrace,
