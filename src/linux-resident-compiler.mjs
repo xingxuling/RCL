@@ -5,8 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { decodeBytecode } from './bytecode.mjs';
 import { buildLinuxResidentCompiler } from './linux-resident-compiler-build.mjs';
-import { publishBytecode } from './native-bytecode-output.mjs';
-import { ensureNativeCompilerOutputIsSeparate, RCLNativeVMError, runNativeBytecode, validateNativeCompilerArtifact } from './native-vm.mjs';
+import { ensureNativeCompilerOutputIsSeparate, publishNativeCompilerBytecode, RCLNativeVMError, runNativeBytecode, validateNativeCompilerArtifact } from './native-vm.mjs';
 import { readNativeUtf8Lines } from './native-utf8-lines.mjs';
 import { createNativeStaging } from './native-staging.mjs';
 import { RCL_SEMANTIC_STATE_ROOT_V2 } from './semantic-state-root.mjs';
@@ -149,11 +148,11 @@ async function openCompiler(directory, build, cleanup, spawnProcess) {
       if (terminalError) await exited;
       staging.cleanup(failure);
     }
-    if (outputPath !== undefined) {
-      ensureNativeCompilerOutputIsSeparate(outputPath, inputs);
-      publishBytecode(outputPath, bytecode);
-    }
     compilerTrace.artifactHash = sha256(bytecode);
+    if (outputPath !== undefined) {
+      try { publishNativeCompilerBytecode(outputPath, bytecode, inputs); }
+      catch (error) { throw Object.assign(error, { compilerTrace }); }
+    }
     return { bytecode, ms: performance.now() - started, compilerTrace };
   }
 
@@ -187,8 +186,13 @@ async function openCompiler(directory, build, cleanup, spawnProcess) {
         if (executed.status !== 'ok') throw new RCLNativeVMError(executed);
         if (executed.sourceRoot !== sourceRoot) throw errorWithCode('RCLC_RESIDENT_SOURCE_ROOT_MISMATCH');
         if (outputPath !== undefined) {
-          ensureNativeCompilerOutputIsSeparate(outputPath, inputs);
-          publishBytecode(outputPath, compiled.bytecode);
+          try { publishNativeCompilerBytecode(outputPath, compiled.bytecode, inputs); }
+          catch (error) {
+            throw Object.assign(error, {
+              compilerTrace: compiled.compilerTrace,
+              nativeVmExecutionAttestation: executed.nativeVmExecutionAttestation,
+            });
+          }
         }
         return { compiled, executed };
       });

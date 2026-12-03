@@ -9,7 +9,7 @@ import { DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH, readSelfHostedCompiler
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
-test('Linux resident compiler self-hosts and recovers while keeping one native process', { skip: process.platform !== 'linux' }, async () => {
+test('Linux resident compiler self-hosts and recovers while keeping one native process', { skip: process.platform !== 'linux' }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-linux-resident-test-'));
   let compiler;
   try {
@@ -63,6 +63,37 @@ test('Linux resident compiler self-hosts and recovers while keeping one native p
     fs.mkdirSync(directoryOutput);
     await assert.rejects(() => compiler.compile(seed, sourcePath, directoryOutput), { code: 'EISDIR' });
     assert.deepEqual(fs.readdirSync(directory).sort(), ['c1.rbc', 'compiler.rcl', 'invalid-output', 'invalid.rcl', 'simple.rcl']);
+    for (const linked of [false, true]) {
+      await t.test(`rejects an input alias during ${linked ? 'linked execution' : 'compile'} publication`, async t => {
+        const destination = path.join(directory, `late-output-${linked}.rbc`);
+        const open = fs.openSync;
+        let created = false;
+        t.mock.method(fs, 'openSync', (file, ...options) => {
+          if (!created && typeof file === 'string' && path.dirname(file) === directory
+            && path.basename(file).startsWith('.rcl-output-')) {
+            fs.linkSync(sourcePath, destination);
+            created = true;
+          }
+          return open(file, ...options);
+        });
+        try {
+          const result = linked ? compiler.compileAndExecute(seed, sourcePath, programRoot, destination)
+            : compiler.compile(seed, sourcePath, destination);
+          await assert.rejects(result, error => {
+            assert.equal(error.code, 'RCL_NATIVE_COMPILER_INPUT_COLLISION');
+            assert.equal(error.compilerTrace.metrics.status, 'ok');
+            assert.equal(error.compilerTrace.nativePid, compiler.binding.pid);
+            assert.equal(error.compilerTrace.artifactHash, sha256(compileRealityToBytecode(source)));
+            if (linked) assert.equal(error.nativeVmExecutionAttestation.programSourceRoot, programRoot);
+            return true;
+          });
+          assert.equal(created, true);
+          assert.equal(fs.statSync(destination).ino, fs.statSync(sourcePath).ino);
+          assert.equal(fs.readFileSync(destination, 'utf8'), source);
+          assert.ok(fs.readdirSync(directory).every(name => !name.startsWith('.rcl-output-')));
+        } finally { t.mock.restoreAll(); }
+      });
+    }
     const active = compiler.compileAndExecute(seed, sourcePath, programRoot, c1);
     await assert.rejects(() => compiler.compile(seed, sourcePath), { code: 'RCLC_RESIDENT_BACKPRESSURE' });
     const exit = compiler.dispose();

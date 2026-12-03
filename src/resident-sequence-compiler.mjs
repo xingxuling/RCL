@@ -4,8 +4,7 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
-import {publishBytecode} from './native-bytecode-output.mjs';
-import {ensureNativeCompilerOutputIsSeparate, validateNativeCompilerArtifact} from './native-vm.mjs';
+import {ensureNativeCompilerOutputIsSeparate, publishNativeCompilerBytecode, validateNativeCompilerArtifact} from './native-vm.mjs';
 import {createNativeStaging} from './native-staging.mjs';
 import {readNativeUtf8Lines} from './native-utf8-lines.mjs';
 import {decodeUtf8} from './utf8-file.mjs';
@@ -115,11 +114,12 @@ export async function createResidentSequenceCompiler({spawnProcess=spawn}={}){
         if (terminalError) await exit;
         staging.cleanup(failure);
       }
+      const compilerTrace={frame,replyLine:metrics.wireLine,metrics,compilerHash,sourceHash,artifactHash:sha(bytecode),nativePid:child.pid,contextToken:token,instance:metrics.instance,request:metrics.request};
       if (outputFile) {
-        ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-        publishBytecode(outputFile, bytecode);
+        try { publishNativeCompilerBytecode(outputFile, bytecode, inputs); }
+        catch (error) { throw Object.assign(error, { compilerTrace }); }
       }
-      return{bytecode,ms:performance.now()-started,compilerTrace:{frame,replyLine:metrics.wireLine,metrics,compilerHash,sourceHash,artifactHash:sha(bytecode),nativePid:child.pid,contextToken:token,instance:metrics.instance,request:metrics.request}};
+      return { bytecode, ms: performance.now()-started, compilerTrace };
     });
   }
   function verifyScopeRejection() {
