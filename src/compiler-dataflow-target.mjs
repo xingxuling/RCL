@@ -127,7 +127,11 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
         item.reject(Object.assign(new Error(code), { code }));
         return;
       }
-      if(!message.ok){const error=new Error(message.message);error.code=message.code;error.stageTrace=t;item.reject(error);}else item.resolve(message);
+      if(!message.ok){
+        const error=new Error(message.message);error.code=message.code;error.stageTrace=t;
+        if (message.cleanupError) error.cleanupError = message.cleanupError;
+        item.reject(error);
+      }else item.resolve(message);
     });
     peer.request=(operation,body,flowId)=>{
       if (ended || (shutdown && operation !== 'shutdown')) return Promise.reject(new Error('RCLC_FLOW_WORKER_CLOSED'));

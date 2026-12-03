@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {parentPort,threadId,workerData} from 'node:worker_threads';
 import {createHash} from 'node:crypto';
-import {withCompilerRequestFiles} from './compiler-request-files.mjs';
+import {compilerRequestCleanupDetails,withCompilerRequestFiles} from './compiler-request-files.mjs';
 import {createLinuxResidentCompiler} from './linux-resident-compiler.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {createResidentSequenceCompiler} from './resident-sequence-compiler.mjs';
@@ -39,7 +39,8 @@ parentPort.postMessage({ready:true,binding});
 function replyFailure(message, trace, error) {
   if (error.compilerTrace) trace.nativeCompilerTrace = error.compilerTrace;
   if (error.nativeExecutionTrace) trace.nativeExecutionTrace = error.nativeExecutionTrace;
-  parentPort.postMessage({ ok: false, id: message.id, code: error.code ?? null, message: error.message, trace });
+  parentPort.postMessage({ ok: false, id: message.id, code: error.code ?? null, message: error.message, trace,
+    cleanupError: compilerRequestCleanupDetails(error) });
 }
 
 async function shutdown(message, trace) {

@@ -109,7 +109,11 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
     const reply = JSON.parse(replyText.startsWith('\uFEFF') ? replyText.slice(1) : replyText);
     const trace={route,requestHash,replyHash:sha(replyBytes),status:response.status,reply};
     if(reply.serverPid!==child.pid)throw new Error('RCLC_HTTP_WORKER_BINDING');
-    if(!response.ok||!reply.ok){const error=new Error(reply.code+':'+(reply.message??''));error.code=reply.code;error.httpTrace=trace;throw error;}
+    if(!response.ok||!reply.ok){
+      const error=new Error(reply.code+':'+(reply.message??''));error.code=reply.code;error.httpTrace=trace;
+      if (reply.cleanupError) error.cleanupError = reply.cleanupError;
+      throw error;
+    }
     if(data!==undefined&&(reply.requestHash!==requestHash||reply.requestId!==requestId))throw new Error('RCLC_HTTP_REPLY_BINDING');
     return{reply,trace};
   }

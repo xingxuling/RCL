@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import {createHash,randomUUID} from 'node:crypto';
-import {withCompilerRequestFiles} from './compiler-request-files.mjs';
+import {compilerRequestCleanupDetails,withCompilerRequestFiles} from './compiler-request-files.mjs';
 import {createLinuxResidentCompiler} from './linux-resident-compiler.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {createResidentSequenceCompiler} from './resident-sequence-compiler.mjs';
@@ -111,7 +111,8 @@ const server=http.createServer(async(request,response)=>{
       result:executed.result,nativeExecutionTrace:executed.trace});
   }catch(error){
     if (!response.destroyed) send(response,400,{ok:false,code:error.code??'RCLC_HTTP_REQUEST_FAILED',message:error.message,
-      nativeCompilerTrace:error.compilerTrace??null,nativeExecutionTrace:error.nativeExecutionTrace??null});
+      nativeCompilerTrace:error.compilerTrace??null,nativeExecutionTrace:error.nativeExecutionTrace??null,
+      cleanupError:compilerRequestCleanupDetails(error)});
   }finally{
     if (work) {
       response.off('close', cancelDisconnectedExecution);
