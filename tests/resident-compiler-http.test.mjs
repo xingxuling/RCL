@@ -11,6 +11,7 @@ import {createResidentCompilerHttpTarget} from '../src/index.mjs';
 import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
 import {DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,readSelfHostedCompilerSource} from '../src/selfhost-compiler.mjs';
+import {pauseResidentCompiler} from './fixtures/resident-compiler-pause-probe.mjs';
 
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
 
@@ -19,20 +20,13 @@ test('resident HTTP binds shutdown cancellation to the timed-out compiler reques
   const previousTmp = process.env.TMPDIR;
   const source = path.join(directory, 'source.rcl');
   const marker = path.join(directory, 'compiler.pid');
-  const preload = new URL('./fixtures/resident-compiler-pause-probe.mjs', import.meta.url).href;
-  const spawn = childProcess.spawn;
   const fetchResponse = globalThis.fetch;
   const timeout = AbortSignal.timeout;
   let target, sent;
   try {
     process.env.TMPDIR = directory;
     fs.writeFileSync(source, 'reality TerminatedCompile { facet value : Number = 11 }');
-    t.mock.method(childProcess, 'spawn', (program, args, options) => {
-      if (path.basename(args?.[0] ?? '') !== 'resident-compiler-http-worker.mjs') return spawn(program, args, options);
-      return spawn(program, ['--import', preload, ...args], {
-        ...options, env: { ...options.env, RCL_TEST_PAUSE_RESIDENT_COMPILER: marker },
-      });
-    });
+    t.mock.method(childProcess, 'spawn', pauseResidentCompiler(childProcess.spawn, marker));
     syncBuiltinESMExports();
     target = await createResidentCompilerHttpTarget({ host: 'linux' });
     t.mock.method(AbortSignal, 'timeout', milliseconds => timeout(milliseconds === 300_000 ? 1500 : milliseconds));
@@ -158,6 +152,7 @@ test('resident HTTP shutdown keeps the acknowledgement and bounds worker exit', 
       assert.equal(error.code, 'RCLC_HTTP_SHUTDOWN_TIMEOUT');
       assert.deepEqual(error.workerExit, { pid: serverPid, code: null, signal: 'SIGKILL' });
       assert.deepEqual(error.httpTrace.reply.compilerExit, { pid: compilerPid, code: 0, signal: null });
+      assert.deepEqual(error.compilerExit, error.httpTrace.reply.compilerExit);
       return true;
     });
     for (const pid of [serverPid, compilerPid]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
@@ -167,6 +162,39 @@ test('resident HTTP shutdown keeps the acknowledgement and bounds worker exit', 
     syncBuiltinESMExports();
     try { await target?.dispose().catch(() => {}); }
     finally {
+      if (previousTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previousTmp;
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});
+
+test('resident HTTP host reaps the compiler after forcing a paused worker to exit', { skip: !linuxHost }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-paused-worker-'));
+  const previousTmp = process.env.TMPDIR;
+  const schedule = setTimeout;
+  let target;
+  try {
+    process.env.TMPDIR = directory;
+    target = await createResidentCompilerHttpTarget({ host: 'linux' });
+    const server = target.binding.serverPid, compiler = target.binding.compiler.pid;
+    const stat = fs.readFileSync('/proc/' + compiler + '/stat', 'utf8').split(') ').at(-1).split(' ');
+    assert.equal(Number(stat[1]), process.pid);
+    t.mock.method(globalThis, 'setTimeout', (callback, milliseconds, ...args) =>
+      schedule(callback, milliseconds === 10_000 ? 1000 : milliseconds, ...args));
+    process.kill(server, 'SIGSTOP');
+    await assert.rejects(target.dispose(), error => {
+      assert.equal(error.code, 'RCLC_HTTP_SHUTDOWN_TIMEOUT');
+      assert.deepEqual(error.workerExit, { pid: server, code: null, signal: 'SIGKILL' });
+      assert.deepEqual(error.compilerExit, { pid: compiler, code: null, signal: 'SIGKILL' });
+      return true;
+    });
+    for (const pid of [server, compiler]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    assert.deepEqual(fs.readdirSync(directory), []);
+  } finally {
+    try { await target?.dispose().catch(() => {}); }
+    finally {
+      t.mock.restoreAll();
       if (previousTmp === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = previousTmp;
       fs.rmSync(directory, { recursive: true, force: true });

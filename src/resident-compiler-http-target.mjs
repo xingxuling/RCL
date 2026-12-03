@@ -11,7 +11,7 @@ import {bindFilePath} from './atomic-file-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 import {decodeUtf8} from './utf8-file.mjs';
-import {hostLinuxCompilerBuild,processMessagePort} from './dataflow-native-process.mjs';
+import {hostDataflowCompiler,hostLinuxCompilerBuild,processMessagePort} from './dataflow-native-process.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 const worker = path.join(ROOT, 'src/resident-compiler-http-worker.mjs');
 
@@ -41,14 +41,17 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
     nativeRoot = fs.mkdtempSync(path.join(stageRoot, 'rcl-http-native-'));
     child=spawn(process.execPath,[worker,directory,token,host,stageRoot],{
       stdio:host==='linux'?['ignore','pipe','pipe','ipc']:['ignore','pipe','pipe'], windowsHide:true, detached:host==='linux',
+      ...(host === 'linux' ? { serialization: 'advanced' } : {}),
       env: { ...process.env, TMPDIR: nativeRoot, TEMP: nativeRoot, TMP: nativeRoot },
     });
   }
   catch (error) { cleanup(); throw error; }
-  const buildHost = host === 'linux' ? hostLinuxCompilerBuild(processMessagePort(child), nativeRoot) : undefined;
+  const buildHost = host === 'linux' ? hostLinuxCompilerBuild(processMessagePort(child, 'build'), nativeRoot) : undefined;
+  const compilerHost = host === 'linux' ? hostDataflowCompiler(processMessagePort(child, 'compiler'), nativeRoot, host) : undefined;
   const lines=readline.createInterface({input:child.stdout});let stderr='',closed=false,active,disposed,lastCompile;
   child.stderr.on('data',b=>{stderr=(stderr+b.toString()).slice(-16384);});
   const exit=new Promise(resolve=>child.once('close',(code,signal)=>{closed=true;resolve({pid:child.pid,code,signal});}));
+  const nativeExit = exit.then(() => compilerHost?.close());
   function stopWorker() {
     if (child.exitCode !== null || child.signalCode !== null) return;
     if (host === 'linux' && child.pid) {
@@ -60,14 +63,16 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   let ready;
   try{ready=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('RCLC_HTTP_READY_TIMEOUT')),host==='linux'?135000:15000);lines.once('line',line=>{clearTimeout(timer);try{resolve(JSON.parse(line));}catch(e){reject(e);}});child.once('error',e=>{clearTimeout(timer);reject(e);});exit.then(e=>{clearTimeout(timer);reject(new Error('RCLC_HTTP_STARTUP_EXIT:'+e.code+':'+stderr));});});
     if(ready?.status!=='ready'||ready.pid!==child.pid||ready.binding?.serverPid!==child.pid||!Number.isInteger(ready.port)||ready.port<1||ready.port>65535
-      ||!Number.isSafeInteger(ready.binding.compiler?.pid)||ready.binding.compiler.pid<1||ready.binding.vm?.path!==relativeVm)throw new Error('RCLC_HTTP_READY_BINDING');
+      ||!Number.isSafeInteger(ready.binding.compiler?.pid)||ready.binding.compiler.pid<1||ready.binding.vm?.path!==relativeVm
+      ||(compilerHost && ready.binding.compiler.pid !== compilerHost.pid))throw new Error('RCLC_HTTP_READY_BINDING');
     await buildHost?.close();
   }catch(error){
     const buildStopped = buildHost?.close();
     stopWorker();
-    const [workerExit, buildExit] = await Promise.all([exit, buildStopped]);
+    const [workerExit, buildExit, compilerExit] = await Promise.all([exit, buildStopped, nativeExit]);
     error.workerExit = workerExit;
     if (buildExit) error.buildExit = buildExit;
+    if (compilerExit) error.compilerExit = compilerExit;
     lines.close();
     try { cleanup(); }
     catch (cleanupError) { error.cleanupError = cleanupError; }
@@ -158,7 +163,7 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
     dispose(){
       disposed??=(async()=>{
         await active?.catch(()=>{});
-        let shutdown, result, timer, failure;
+        let shutdown, result, observedCompilerExit, timer, failure;
         const cancellation = new AbortController();
         try {
           const deadline = new Promise((_, reject) => {
@@ -171,13 +176,15 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
           });
           const graceful = (async () => {
             if (!closed) shutdown = await request('/shutdown', {}, token, cancellation.signal);
-            return exit;
+            return Promise.all([exit, nativeExit]);
           })();
-          result = await Promise.race([graceful, deadline]);
+          [result, observedCompilerExit] = await Promise.race([graceful, deadline]);
         } catch (error) {
           failure = error;
           stopWorker();
-          error.workerExit = await exit;
+          const [workerExit, compilerExit] = await Promise.all([exit, nativeExit]);
+          error.workerExit = workerExit;
+          if (compilerExit) error.compilerExit = compilerExit;
           if (shutdown) error.httpTrace = shutdown.trace;
           throw error;
         } finally {
@@ -189,13 +196,14 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
             failure.cleanupError = error;
           }
         }
-        const evidence = { workerExit: result, httpTrace: shutdown?.trace };
+        const evidence = { workerExit: result, httpTrace: shutdown?.trace, observedCompilerExit };
         if(result.code!==0||result.signal!==null)throw Object.assign(new Error('RCLC_HTTP_UNCLEAN_EXIT'),evidence);
         const { compilerExit, interruptedCompile } = shutdown?.reply ?? {};
         const clean = compilerExit?.code === 0 && compilerExit.signal === null && interruptedCompile === undefined;
         const cancelled = compilerExit?.code === null && compilerExit.signal === 'SIGKILL'
           && lastCompile !== undefined && isDeepStrictEqual(interruptedCompile, lastCompile);
-        if (compilerExit?.pid !== compilerPid || (!clean && !cancelled)) {
+        if (compilerExit?.pid !== compilerPid || (!clean && !cancelled)
+          || (compilerHost && !isDeepStrictEqual(compilerExit, observedCompilerExit))) {
           throw Object.assign(new Error('RCLC_HTTP_COMPILER_EXIT_BINDING'), { ...evidence, compilerExit, interruptedCompile });
         }
         return { ...result, compilerExit, ...(cancelled ? { interruptedCompile } : {}) };

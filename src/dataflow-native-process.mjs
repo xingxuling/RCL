@@ -57,6 +57,7 @@ export function hostDataflowCompiler(port, directory, platform) {
   });
 
   return {
+    get pid() { return child?.pid; },
     close() {
       return closing ??= (async () => {
         try {
@@ -209,15 +210,17 @@ export function hostDataflowVm(port, directory, platform) {
   };
 }
 
-export function processMessagePort(endpoint) {
+export function processMessagePort(endpoint, channel) {
   let listener;
   return {
     on(event, handle) {
-      listener = handle;
-      endpoint.on(event, handle);
+      listener = envelope => {
+        if (envelope?.channel === channel) handle(envelope.message);
+      };
+      endpoint.on(event, listener);
     },
     postMessage(message) {
-      if (endpoint.connected) endpoint.send(message, () => {});
+      if (endpoint.connected) endpoint.send({ channel, message }, () => {});
     },
     close() {
       if (listener) endpoint.off('message', listener);
