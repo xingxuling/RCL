@@ -209,7 +209,23 @@ export function hostDataflowVm(port, directory, platform) {
   };
 }
 
-export function hostDataflowBuild(port, directory) {
+export function processMessagePort(endpoint) {
+  let listener;
+  return {
+    on(event, handle) {
+      listener = handle;
+      endpoint.on(event, handle);
+    },
+    postMessage(message) {
+      if (endpoint.connected) endpoint.send(message, () => {});
+    },
+    close() {
+      if (listener) endpoint.off('message', listener);
+    },
+  };
+}
+
+export function hostLinuxCompilerBuild(port, directory) {
   const env = { ...process.env, TMPDIR: directory, TEMP: directory, TMP: directory };
   return hostBufferedProcess(port, 'build', 'RCLC_FLOW_BUILD_PROCESS_BINDING', message => {
     const cwd = message.cwd;

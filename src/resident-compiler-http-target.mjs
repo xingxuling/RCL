@@ -11,6 +11,7 @@ import {bindFilePath} from './atomic-file-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 import {decodeUtf8} from './utf8-file.mjs';
+import {hostLinuxCompilerBuild,processMessagePort} from './dataflow-native-process.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 const worker = path.join(ROOT, 'src/resident-compiler-http-worker.mjs');
 
@@ -39,11 +40,12 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   try {
     nativeRoot = fs.mkdtempSync(path.join(stageRoot, 'rcl-http-native-'));
     child=spawn(process.execPath,[worker,directory,token,host,stageRoot],{
-      stdio:['ignore','pipe','pipe'], windowsHide:true, detached:host==='linux',
+      stdio:host==='linux'?['ignore','pipe','pipe','ipc']:['ignore','pipe','pipe'], windowsHide:true, detached:host==='linux',
       env: { ...process.env, TMPDIR: nativeRoot, TEMP: nativeRoot, TMP: nativeRoot },
     });
   }
   catch (error) { cleanup(); throw error; }
+  const buildHost = host === 'linux' ? hostLinuxCompilerBuild(processMessagePort(child), nativeRoot) : undefined;
   const lines=readline.createInterface({input:child.stdout});let stderr='',closed=false,active,disposed,lastCompile;
   child.stderr.on('data',b=>{stderr=(stderr+b.toString()).slice(-16384);});
   const exit=new Promise(resolve=>child.once('close',(code,signal)=>{closed=true;resolve({pid:child.pid,code,signal});}));
@@ -59,7 +61,18 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   try{ready=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('RCLC_HTTP_READY_TIMEOUT')),host==='linux'?135000:15000);lines.once('line',line=>{clearTimeout(timer);try{resolve(JSON.parse(line));}catch(e){reject(e);}});child.once('error',e=>{clearTimeout(timer);reject(e);});exit.then(e=>{clearTimeout(timer);reject(new Error('RCLC_HTTP_STARTUP_EXIT:'+e.code+':'+stderr));});});
     if(ready?.status!=='ready'||ready.pid!==child.pid||ready.binding?.serverPid!==child.pid||!Number.isInteger(ready.port)||ready.port<1||ready.port>65535
       ||!Number.isSafeInteger(ready.binding.compiler?.pid)||ready.binding.compiler.pid<1||ready.binding.vm?.path!==relativeVm)throw new Error('RCLC_HTTP_READY_BINDING');
-  }catch(error){child.kill();await exit;lines.close();cleanup();throw error;}
+    await buildHost?.close();
+  }catch(error){
+    const buildStopped = buildHost?.close();
+    stopWorker();
+    const [workerExit, buildExit] = await Promise.all([exit, buildStopped]);
+    error.workerExit = workerExit;
+    if (buildExit) error.buildExit = buildExit;
+    lines.close();
+    try { cleanup(); }
+    catch (cleanupError) { error.cleanupError = cleanupError; }
+    throw error;
+  }
   const endpoint='http://127.0.0.1:'+ready.port;
   const compilerPid = ready.binding.compiler.pid;
   const vmPath = path.join(ROOT, relativeVm);

@@ -8,6 +8,7 @@ import {createLinuxResidentCompiler} from './linux-resident-compiler.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {createResidentSequenceCompiler} from './resident-sequence-compiler.mjs';
 import {runBoundNativeProcessAsync} from './native-vm-process.mjs';
+import {dataflowExecFile,processMessagePort} from './dataflow-native-process.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 const [directory,token,host='windows',stageRoot=os.tmpdir()]=process.argv.slice(2),owned=path.resolve(directory??'');
 if(path.dirname(owned)!==path.resolve(stageRoot)||!path.basename(owned).startsWith('rcl-resident-http-')||!/^[0-9a-f]{64}$/u.test(token??''))throw new Error('RCLC_HTTP_OWNED_SCOPE');
@@ -18,7 +19,15 @@ if(host==='linux'){
   if(proof.binarySha256!==vmBinding.sha256)throw new Error('RCLC_HTTP_VM_BINARY_BINDING');
   vmBinding.sourceRoot=proof.sourceRoot;
 }
-const compiler=await (host==='linux'?createLinuxResidentCompiler():createResidentSequenceCompiler());
+const buildPort = host === 'linux' && process.connected ? processMessagePort(process) : undefined;
+let compiler;
+try {
+  const execBuild = buildPort ? dataflowExecFile(buildPort, 'build') : undefined;
+  compiler = await (host === 'linux' ? createLinuxResidentCompiler({ execBuild }) : createResidentSequenceCompiler());
+} finally {
+  buildPort?.close();
+  if (buildPort && process.connected) process.disconnect();
+}
 const utf8=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
 let active, closing=false, sequence=0;
 const binding={owner:'RCL_RESIDENT_COMPILER_HTTP',serverPid:process.pid,compiler:compiler.binding,

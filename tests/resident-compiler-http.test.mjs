@@ -95,6 +95,46 @@ test('resident HTTP startup removes its owned directory when process creation th
   }
 });
 
+test('resident HTTP startup timeout reaps the host-owned C compiler', { skip: !linuxHost }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-startup-build-timeout-'));
+  const compiler = path.join(directory, 'cc');
+  const marker = path.join(directory, 'cc.pid');
+  const previous = Object.fromEntries(['TMPDIR', 'PATH', 'RCL_TEST_HTTP_CC_MARKER'].map(key => [key, process.env[key]]));
+  const schedule = setTimeout;
+  try {
+    fs.writeFileSync(compiler, '#!/bin/sh\nprintf "%s\\n" "$$" > "$RCL_TEST_HTTP_CC_MARKER"\nkill -STOP "$$"\n', { mode: 0o700 });
+    process.env.TMPDIR = directory;
+    process.env.PATH = [directory, previous.PATH].filter(Boolean).join(path.delimiter);
+    process.env.RCL_TEST_HTTP_CC_MARKER = marker;
+    t.mock.method(globalThis, 'setTimeout', (callback, milliseconds, ...args) =>
+      schedule(callback, milliseconds === 135_000 ? 1500 : milliseconds, ...args));
+    await assert.rejects(createResidentCompilerHttpTarget({ host: 'linux' }), error => {
+      assert.equal(error.message, 'RCLC_HTTP_READY_TIMEOUT');
+      const pid = Number(fs.readFileSync(marker, 'utf8'));
+      assert.ok(Number.isSafeInteger(pid) && pid > 0);
+      assert.deepEqual(error.buildExit, { pid, code: null, signal: 'SIGKILL' });
+      assert.equal(error.workerExit.signal, 'SIGKILL');
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+      return true;
+    });
+    assert.deepEqual(fs.readdirSync(directory).sort(), ['cc', 'cc.pid']);
+  } finally {
+    t.mock.restoreAll();
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    if (fs.existsSync(marker)) {
+      const pid = Number(fs.readFileSync(marker, 'utf8'));
+      try {
+        const args = fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\0');
+        if (args.includes(compiler)) process.kill(pid, 'SIGKILL');
+      } catch (error) { if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error; }
+    }
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('resident HTTP shutdown keeps the acknowledgement and bounds worker exit', { skip: !linuxHost }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-shutdown-timeout-'));
   const previousTmp = process.env.TMPDIR;

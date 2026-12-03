@@ -7,7 +7,7 @@ import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
-import {hostDataflowBuild,hostDataflowCompiler,hostDataflowVm} from './dataflow-native-process.mjs';
+import {hostLinuxCompilerBuild,hostDataflowCompiler,hostDataflowVm} from './dataflow-native-process.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
@@ -54,7 +54,7 @@ export async function createCompilerDataflowTarget({host='windows'}={}){
         processHost = hostDataflowCompiler(channel.port1, compilerRoot, host);
         if (host === 'linux') {
           buildChannel = new MessageChannel();
-          buildHost = hostDataflowBuild(buildChannel.port1, compilerRoot);
+          buildHost = hostLinuxCompilerBuild(buildChannel.port1, compilerRoot);
         }
       } else processHost = hostDataflowVm(channel.port1, directory, host);
       worker = new Worker(new URL('./compiler-dataflow-worker.mjs', import.meta.url), {
