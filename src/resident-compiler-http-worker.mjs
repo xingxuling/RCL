@@ -42,6 +42,7 @@ const server=http.createServer(async(request,response)=>{
   const shutdown = request.url === '/shutdown';
   if(closing||(active&&!shutdown))return send(response,409,{ok:false,code:'RCLC_HTTP_BACKPRESSURE'});
   let work, finish, shutdownStarted = false;
+  let nativeCompilerTrace, nativeExecutionTrace;
   function cancelDisconnectedExecution() {
     if (!response.writableEnded) work.cancellation.abort();
   }
@@ -93,25 +94,32 @@ const server=http.createServer(async(request,response)=>{
       const sourceBytes=Buffer.from(body.source,'utf8');
       if(sourceBytes.toString('utf8')!==body.source||sha(sourceBytes)!==body.sourceHash)throw new Error('RCLC_HTTP_SOURCE_BINDING');
       const result=await withCompilerRequestFiles(owned,[[body.compilerHash+'.rbc',seed],[body.sourceHash+'.rcl',sourceBytes]],
-        (input,source)=>compiler.compile(input,source));
+        async (input, source) => {
+          const compiled = await compiler.compile(input, source);
+          nativeCompilerTrace = compiled.compilerTrace;
+          return compiled;
+        });
       send(response,200,{ok:true,requestId,requestHash,requestSequence,
         sourceHash:body.sourceHash,compilerHash:body.compilerHash,artifactHash:sha(result.bytecode),bytecodeBase64:result.bytecode.toString('base64'),nativeCompilerTrace:result.compilerTrace});return;
     }
     const artifact=decode(body,'bytecodeBase64','artifactHash');if(!/^[0-9a-f]{64}$/u.test(body.sourceRoot??''))throw new Error('RCLC_HTTP_SOURCE_ROOT');
-    const executed = await withCompilerRequestFiles(owned, [[body.artifactHash + '.rbc', artifact]], file =>
-      runBoundNativeProcessAsync(vm, file, body.sourceRoot, {
+    const executed = await withCompilerRequestFiles(owned, [[body.artifactHash + '.rbc', artifact]], async file => {
+      const result = await runBoundNativeProcessAsync(vm, file, body.sourceRoot, {
         binaryDigest: vmBinding.sha256,
         binaryErrorCode: 'RCLC_HTTP_VM_BINARY_BINDING',
         utf8ErrorCode: 'RCLC_HTTP_NATIVE_UTF8_INVALID',
         sourceRootErrorMessage: 'RCLC_HTTP_EXECUTION_SOURCE_BINDING',
         abortSignal: work.cancellation.signal,
         executeFile,
-      }));
+      });
+      nativeExecutionTrace = result.trace;
+      return result;
+    });
     send(response,200,{ok:true,requestId,requestHash,requestSequence,artifactHash:body.artifactHash,
       result:executed.result,nativeExecutionTrace:executed.trace});
   }catch(error){
     if (!response.destroyed) send(response,400,{ok:false,code:error.code??'RCLC_HTTP_REQUEST_FAILED',message:error.message,
-      nativeCompilerTrace:error.compilerTrace??null,nativeExecutionTrace:error.nativeExecutionTrace??null,
+      nativeCompilerTrace:error.compilerTrace??nativeCompilerTrace??null,nativeExecutionTrace:error.nativeExecutionTrace??nativeExecutionTrace??null,
       cleanupError:compilerRequestCleanupDetails(error)});
   }finally{
     if (work) {

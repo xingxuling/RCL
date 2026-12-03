@@ -67,17 +67,20 @@ async function runStage(message, trace, abortSignal) {
       if(!(message.sourceBytes instanceof Uint8Array))throw new Error('RCLC_FLOW_SOURCE_BINDING');
       const source=Buffer.from(message.sourceBytes);
       if(sha(source)!==message.sourceHash||!Buffer.from(source.toString('utf8'),'utf8').equals(source))throw new Error('RCLC_FLOW_SOURCE_BINDING');
-      const result=await withCompilerRequestFiles(directory,[[message.inputHash+'.rbc',bytes],[message.sourceHash+'.rcl',source]],(seed,file)=>{
+      const result=await withCompilerRequestFiles(directory,[[message.inputHash+'.rbc',bytes],[message.sourceHash+'.rcl',source]],async (seed,file)=>{
         trace.nativeCalled=true;
-        return compiler.compile(seed,file);
+        const compiled = await compiler.compile(seed,file);
+        trace.nativeCompilerTrace = compiled.compilerTrace;
+        trace.outputHash = sha(compiled.bytecode);
+        trace.outputBytes = compiled.bytecode.length;
+        return compiled;
       });
-      trace.nativeCompilerTrace=result.compilerTrace;trace.outputHash=sha(result.bytecode);trace.outputBytes=result.bytecode.length;
       parentPort.postMessage({ok:true,id:message.id,trace,bytecode:result.bytecode});return;
     }
     if(message.fromCompile&&message.fromCompile.artifactHash!==message.inputHash)throw new Error('RCLC_FLOW_EDGE_BINDING');
     if(!/^[0-9a-f]{64}$/u.test(message.sourceRoot??''))throw new Error('RCLC_FLOW_SOURCE_ROOT');
-    const executed = await withCompilerRequestFiles(directory, [[message.inputHash + '.rbc', bytes]], file =>
-      runBoundNativeProcessAsync(vm, file, message.sourceRoot, {
+    const executed = await withCompilerRequestFiles(directory, [[message.inputHash + '.rbc', bytes]], async file => {
+      const result = await runBoundNativeProcessAsync(vm, file, message.sourceRoot, {
         binaryDigest: vmBinding.sha256,
         binaryErrorCode: 'RCLC_FLOW_VM_BINARY_BINDING',
         utf8ErrorCode: 'RCLC_FLOW_VM_UTF8_INVALID',
@@ -85,8 +88,10 @@ async function runStage(message, trace, abortSignal) {
         onDispatch: () => { trace.nativeCalled = true; },
         abortSignal,
         executeFile,
-      }));
-    trace.nativeExecutionTrace = executed.trace;
+      });
+      trace.nativeExecutionTrace = result.trace;
+      return result;
+    });
     parentPort.postMessage({ok:true,id:message.id,trace,result:executed.result});
   } catch (error) { replyFailure(message, trace, error); }
 }

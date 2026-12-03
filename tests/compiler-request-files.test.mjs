@@ -5,7 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import workerThreads, { Worker } from 'node:worker_threads';
 import { syncBuiltinESMExports } from 'node:module';
-import { createCompilerDataflowTarget, createResidentCompilerHttpTarget } from '../src/index.mjs';
+import { compileReality, compileRealityToBytecode, createCompilerDataflowTarget, createResidentCompilerHttpTarget } from '../src/index.mjs';
 import { withCompilerRequestFilesSync } from '../src/compiler-request-files.mjs';
 import { DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH } from '../src/selfhost-compiler.mjs';
 
@@ -64,11 +64,31 @@ for (const [name, create] of [['HTTP', createResidentCompilerHttpTarget], ['data
         assert.ok(fs.existsSync(error.cleanupError.path));
         return true;
       });
+      const valid = 'reality Recovered { facet value : Number = 11 }';
+      fs.writeFileSync(source, valid);
+      const destination = path.join(directory, 'output.rbc');
+      fs.writeFileSync(destination, 'existing output');
+      await assert.rejects(target.compile(DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH, source, destination), error => {
+        assert.equal(error.code, 'EIO');
+        const receipt = error.httpTrace?.reply.nativeCompilerTrace ?? error.stageTrace?.nativeCompilerTrace;
+        assert.equal(receipt.metrics.status, 'ok');
+        assert.match(receipt.artifactHash, /^[0-9a-f]{64}$/u);
+        return true;
+      });
+      assert.equal(fs.readFileSync(destination, 'utf8'), 'existing output');
+      fs.writeFileSync(destination, compileRealityToBytecode(valid));
+      await assert.rejects(target.execute(destination, compileReality(valid).programRoot), error => {
+        assert.equal(error.code, 'EIO');
+        const receipt = error.httpTrace?.reply.nativeExecutionTrace ?? error.stageTrace?.nativeExecutionTrace;
+        assert.equal(receipt.status, 0);
+        assert.equal(JSON.parse(receipt.stdout).state.value, 11);
+        assert.throws(() => process.kill(receipt.pid, 0), { code: 'ESRCH' });
+        return true;
+      });
       fs.rmSync(marker, { force: true });
-      fs.writeFileSync(source, 'reality Recovered { facet value : Number = 11 }');
       assert.ok((await target.compile(DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH, source)).bytecode.length > 0);
       await target.dispose();
-      assert.deepEqual(fs.readdirSync(directory), ['input.rcl']);
+      assert.deepEqual(fs.readdirSync(directory).sort(), ['input.rcl', 'output.rbc']);
     } finally {
       fs.rmSync(marker, { force: true });
       try { await target?.dispose().catch(() => {}); }
