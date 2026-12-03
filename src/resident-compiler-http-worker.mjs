@@ -27,6 +27,7 @@ try {
   const spawnProcess = useNativeHost ? dataflowCompilerSpawn(processMessagePort(process, 'compiler')) : undefined;
   compiler = await (host === 'linux' ? createLinuxResidentCompiler({ execBuild, spawnProcess }) : createResidentSequenceCompiler());
 } finally { buildPort?.close(); }
+const executeFile = useNativeHost ? dataflowExecFile(processMessagePort(process, 'vm'), 'execute') : undefined;
 const utf8=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
 let active, closing=false, sequence=0;
 const binding={owner:'RCL_RESIDENT_COMPILER_HTTP',serverPid:process.pid,compiler:compiler.binding,
@@ -104,6 +105,7 @@ const server=http.createServer(async(request,response)=>{
         utf8ErrorCode: 'RCLC_HTTP_NATIVE_UTF8_INVALID',
         sourceRootErrorMessage: 'RCLC_HTTP_EXECUTION_SOURCE_BINDING',
         abortSignal: work.cancellation.signal,
+        executeFile,
       }));
     send(response,200,{ok:true,requestId,requestHash,requestSequence,artifactHash:body.artifactHash,
       result:executed.result,nativeExecutionTrace:executed.trace});

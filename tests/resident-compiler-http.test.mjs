@@ -12,6 +12,7 @@ import {compileReality} from '../src/compiler.mjs';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
 import {DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,readSelfHostedCompilerSource} from '../src/selfhost-compiler.mjs';
 import {pauseResidentCompiler} from './fixtures/resident-compiler-pause-probe.mjs';
+import {observeBoundNativeVm} from './fixtures/bound-native-vm-probe.mjs';
 
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
 
@@ -169,32 +170,52 @@ test('resident HTTP shutdown keeps the acknowledgement and bounds worker exit', 
   }
 });
 
-test('resident HTTP host reaps the compiler after forcing a paused worker to exit', { skip: !linuxHost }, async t => {
+test('resident HTTP host reaps the compiler and VM after forcing a paused worker to exit', { skip: !linuxHost }, async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-paused-worker-'));
   const previousTmp = process.env.TMPDIR;
+  const mode = path.join(directory, 'mode');
+  const marker = path.join(directory, 'vm.pid');
+  const artifact = path.join(directory, 'spin.rbc');
+  const vm = path.resolve(import.meta.dirname, '../native/linux/rclvm');
   const schedule = setTimeout;
+  const timeout = AbortSignal.timeout;
   let target;
   try {
     process.env.TMPDIR = directory;
+    const source = fs.readFileSync(new URL('../examples/runtime-hosts/realtime-spin-control.rcl', import.meta.url), 'utf8');
+    fs.writeFileSync(artifact, compileRealityToBytecode(source));
+    fs.writeFileSync(mode, 'pause');
+    t.mock.method(childProcess, 'execFile', observeBoundNativeVm(childProcess.execFile, vm, mode, marker));
+    syncBuiltinESMExports();
     target = await createResidentCompilerHttpTarget({ host: 'linux' });
     const server = target.binding.serverPid, compiler = target.binding.compiler.pid;
     const stat = fs.readFileSync('/proc/' + compiler + '/stat', 'utf8').split(') ').at(-1).split(' ');
     assert.equal(Number(stat[1]), process.pid);
     t.mock.method(globalThis, 'setTimeout', (callback, milliseconds, ...args) =>
       schedule(callback, milliseconds === 10_000 ? 1000 : milliseconds, ...args));
+    t.mock.method(AbortSignal, 'timeout', milliseconds => timeout(milliseconds === 300_000 ? 1800 : milliseconds));
+    const executing = target.execute(artifact, compileReality(source).programRoot);
+    void executing.catch(() => {});
+    const dispatched = performance.now() + 1500;
+    while (!fs.existsSync(marker) && performance.now() < dispatched) await delay(20);
+    const pid = Number(fs.readFileSync(marker, 'utf8'));
+    assert.ok(Number.isSafeInteger(pid) && pid > 0);
     process.kill(server, 'SIGSTOP');
+    await assert.rejects(executing, { name: 'TimeoutError' });
     await assert.rejects(target.dispose(), error => {
       assert.equal(error.code, 'RCLC_HTTP_SHUTDOWN_TIMEOUT');
       assert.deepEqual(error.workerExit, { pid: server, code: null, signal: 'SIGKILL' });
       assert.deepEqual(error.compilerExit, { pid: compiler, code: null, signal: 'SIGKILL' });
+      assert.deepEqual(error.vmExit, { pid, code: null, signal: 'SIGKILL' });
       return true;
     });
-    for (const pid of [server, compiler]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
-    assert.deepEqual(fs.readdirSync(directory), []);
+    for (const exited of [server, compiler, pid]) assert.throws(() => process.kill(exited, 0), { code: 'ESRCH' });
+    assert.deepEqual(fs.readdirSync(directory).sort(), ['mode', 'spin.rbc', 'vm.pid']);
   } finally {
     try { await target?.dispose().catch(() => {}); }
     finally {
       t.mock.restoreAll();
+      syncBuiltinESMExports();
       if (previousTmp === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = previousTmp;
       fs.rmSync(directory, { recursive: true, force: true });
@@ -283,13 +304,14 @@ test('authenticated HTTP worker self-compiles dynamic generations, owns native e
       if (fault === 'stdout') payload.nativeExecutionTrace.stdout += ' ';
       if (fault === 'command') payload.nativeExecutionTrace.command = path.join(directory, 'vm-substitute');
       if (fault === 'input') payload.nativeExecutionTrace.args[0] = path.join(directory, path.basename(payload.nativeExecutionTrace.args[0]));
+      if (fault === 'pid') payload.nativeExecutionTrace.pid++;
       return new Response(JSON.stringify(payload), { status: response.status });
     });
     try {
       await assert.rejects(() => target.execute(unicode, unicodeRoot), { code: 'RCLC_HTTP_REPLY_UTF8_INVALID' });
       fault = 'state';
       await assert.rejects(() => target.execute(unicode, unicodeRoot), { code: 'RCL_NATIVE_STATE_ROOT_MISMATCH' });
-      for (fault of ['metrics', 'stdout', 'command', 'input']) {
+      for (fault of ['metrics', 'stdout', 'command', 'input', ...(linuxHost ? ['pid'] : [])]) {
         await assert.rejects(target.execute(unicode, unicodeRoot), error => {
           assert.equal(error.code, 'RCLC_HTTP_EXECUTE_BINDING');
           assert.equal(error.httpTrace.route, '/execute');
@@ -343,6 +365,7 @@ test('resident HTTP worker verifies VM binding and preserves rejected execution 
     fs.writeFileSync(mode, 'normal');
     fs.writeFileSync(dispatch, '');
     fs.writeFileSync(bytecode, compileRealityToBytecode(source));
+    t.mock.method(childProcess, 'execFile', observeBoundNativeVm(childProcess.execFile, nativeVm, mode, dispatch));
     const spawn = childProcess.spawn;
     t.mock.method(childProcess, 'spawn', (command, args, options) => {
       const worker = Array.isArray(args) && path.basename(args[0] ?? '') === 'resident-compiler-http-worker.mjs';
@@ -352,6 +375,7 @@ test('resident HTTP worker verifies VM binding and preserves rejected execution 
         RCL_TEST_BOUND_VM_PATH: nativeVm,
         RCL_TEST_BOUND_VM_MODE: mode,
         RCL_TEST_BOUND_VM_DISPATCH: dispatch,
+        RCL_TEST_BOUND_VM_HOST_OWNED: '1',
       } });
     });
     syncBuiltinESMExports();

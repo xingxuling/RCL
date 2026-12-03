@@ -11,7 +11,7 @@ import {bindFilePath} from './atomic-file-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
 import {RCL_SEMANTIC_STATE_ROOT_V2, verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 import {decodeUtf8} from './utf8-file.mjs';
-import {hostDataflowCompiler,hostLinuxCompilerBuild,processMessagePort} from './dataflow-native-process.mjs';
+import {hostDataflowCompiler,hostDataflowVm,hostLinuxCompilerBuild,processMessagePort} from './dataflow-native-process.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
 const worker = path.join(ROOT, 'src/resident-compiler-http-worker.mjs');
 
@@ -48,10 +48,11 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   catch (error) { cleanup(); throw error; }
   const buildHost = host === 'linux' ? hostLinuxCompilerBuild(processMessagePort(child, 'build'), nativeRoot) : undefined;
   const compilerHost = host === 'linux' ? hostDataflowCompiler(processMessagePort(child, 'compiler'), nativeRoot, host) : undefined;
+  const vmHost = host === 'linux' ? hostDataflowVm(processMessagePort(child, 'vm'), directory, host) : undefined;
   const lines=readline.createInterface({input:child.stdout});let stderr='',closed=false,active,disposed,lastCompile;
   child.stderr.on('data',b=>{stderr=(stderr+b.toString()).slice(-16384);});
   const exit=new Promise(resolve=>child.once('close',(code,signal)=>{closed=true;resolve({pid:child.pid,code,signal});}));
-  const nativeExit = exit.then(() => compilerHost?.close());
+  const nativeExit = exit.then(() => Promise.all([compilerHost?.close(), vmHost?.close()]));
   function stopWorker() {
     if (child.exitCode !== null || child.signalCode !== null) return;
     if (host === 'linux' && child.pid) {
@@ -69,7 +70,7 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   }catch(error){
     const buildStopped = buildHost?.close();
     stopWorker();
-    const [workerExit, buildExit, compilerExit] = await Promise.all([exit, buildStopped, nativeExit]);
+    const [workerExit, buildExit, [compilerExit]] = await Promise.all([exit, buildStopped, nativeExit]);
     error.workerExit = workerExit;
     if (buildExit) error.buildExit = buildExit;
     if (compilerExit) error.compilerExit = compilerExit;
@@ -133,7 +134,9 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
     });},
     execute(file,sourceRoot){return exclusive(async()=>{
       const started = performance.now(), bytecode = fs.readFileSync(file), artifactHash = sha(bytecode);
-      const { reply, trace } = await request('/execute', { artifactHash, bytecodeBase64: bytecode.toString('base64'), sourceRoot });
+      const invocation = vmHost?.expect(artifactHash);
+      const { reply, trace } = await request('/execute', { artifactHash, bytecodeBase64: bytecode.toString('base64'), sourceRoot })
+        .finally(() => invocation?.release());
       const native = reply.nativeExecutionTrace;
       const bindingError = () => Object.assign(new Error('RCLC_HTTP_EXECUTE_BINDING'), { code: 'RCLC_HTTP_EXECUTE_BINDING' });
       try {
@@ -141,7 +144,8 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
           || native.signal !== null || !Number.isSafeInteger(native.pid) || native.pid < 1 || native.command !== vmPath
           || !Array.isArray(native.args) || native.args.length !== 1 || typeof native.args[0] !== 'string'
           || typeof native.stdout !== 'string' || typeof native.stderr !== 'string'
-          || sha(native.stdout) !== native.stdoutHash || sha(native.stderr) !== native.stderrHash) throw bindingError();
+          || sha(native.stdout) !== native.stdoutHash || sha(native.stderr) !== native.stderrHash
+          || (invocation && !isDeepStrictEqual(native, invocation.receipt))) throw bindingError();
         const requestDirectory = path.dirname(native.args[0]);
         if (native.args[0] !== path.join(requestDirectory, artifactHash + '.rbc')
           || path.dirname(requestDirectory) !== workspace || !/^request-[a-z0-9]{6}$/iu.test(path.basename(requestDirectory))) {
@@ -178,13 +182,14 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
             if (!closed) shutdown = await request('/shutdown', {}, token, cancellation.signal);
             return Promise.all([exit, nativeExit]);
           })();
-          [result, observedCompilerExit] = await Promise.race([graceful, deadline]);
+          [result, [observedCompilerExit]] = await Promise.race([graceful, deadline]);
         } catch (error) {
           failure = error;
           stopWorker();
-          const [workerExit, compilerExit] = await Promise.all([exit, nativeExit]);
+          const [workerExit, [compilerExit, vmExit]] = await Promise.all([exit, nativeExit]);
           error.workerExit = workerExit;
           if (compilerExit) error.compilerExit = compilerExit;
+          if (vmExit) error.vmExit = vmExit;
           if (shutdown) error.httpTrace = shutdown.trace;
           throw error;
         } finally {
