@@ -5,6 +5,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
 import {buildLinuxResidentCompiler} from './linux-resident-compiler-build.mjs';
+import {recordCompilerRequestCleanupError} from './compiler-request-files.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
 import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
@@ -81,10 +82,24 @@ export async function createColdCompilerHttpTarget({host='windows'}={}){
             invocation.exit.compilerExit?.pid!==service.binding.compiler.pid||invocation.exit.compilerExit.code!==0||invocation.exit.compilerExit.signal!==null)throw new Error('RCLC_COLD_EXIT_BINDING');
           invocation.exitObservedBeforeResult=true;
         }catch(error){if(failure)error.operationFailure={code:failure.code??null,message:failure.message};failure=error;}
-        if(directory)fs.rmSync(directory,{recursive:true,force:true});
+        if (directory) {
+          try { fs.rmSync(directory, { recursive: true, force: true }); }
+          catch (error) {
+            if (failure) recordCompilerRequestCleanupError(failure, error);
+            else failure = error;
+          }
+        }
         invocation.ms=performance.now()-started;
       }
-      if(failure){failure.coldInvocation=invocation;throw failure;}
+      if (failure) {
+        failure.coldInvocation = invocation;
+        if (result) {
+          for (const key of ['httpTrace', 'nativeCompilerTrace', 'nativeExecutionTrace']) {
+            if (result[key] !== undefined) failure[key] = result[key];
+          }
+        }
+        throw failure;
+      }
       if (destination) {
         try {
           ensureNativeCompilerOutputIsSeparate(destination, protectedInputs, compilerInput);

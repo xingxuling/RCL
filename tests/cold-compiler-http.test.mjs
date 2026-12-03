@@ -88,6 +88,44 @@ test('cold HTTP compiler uses actual supplied generations and closes every worke
           syncBuiltinESMExports();
         }
       });
+
+      await t.test('keeps compilation and shutdown evidence when cold input cleanup fails', async t => {
+        const previousTmp = process.env.TMPDIR;
+        const remove = fs.rmSync;
+        const input = path.join(directory, 'cleanup-source.rcl');
+        const output = path.join(directory, 'cleanup-output.rbc');
+        fs.writeFileSync(output, 'existing output');
+        try {
+          process.env.TMPDIR = directory;
+          t.mock.method(fs, 'rmSync', (file, options) => {
+            if (typeof file === 'string' && path.dirname(file) === directory
+              && path.basename(file).startsWith('rcl-cold-compiler-input-')) {
+              throw Object.assign(new Error('controlled cold input cleanup failure'), { code: 'EIO', path: file });
+            }
+            return remove(file, options);
+          });
+          for (const [sourceText, code, status] of [
+            ['realty Invalid {}', 'RCLC_COMPILER_FAILURE', 'error'],
+            [text, 'EIO', 'ok'],
+          ]) {
+            fs.writeFileSync(input, sourceText);
+            await assert.rejects(target.compile(seed, input, output), error => {
+              assert.equal(error.code, code);
+              ended(error);
+              const receipt = error.nativeCompilerTrace ?? error.httpTrace.reply.nativeCompilerTrace;
+              assert.equal(receipt.metrics.status, status);
+              assert.equal(receipt.metrics.pid, error.coldInvocation.exit.compilerExit.pid);
+              if (status === 'error') assert.equal(error.cleanupError.code, 'EIO');
+              return true;
+            });
+            assert.equal(fs.readFileSync(output, 'utf8'), 'existing output');
+          }
+        } finally {
+          t.mock.restoreAll();
+          if (previousTmp === undefined) delete process.env.TMPDIR;
+          else process.env.TMPDIR = previousTmp;
+        }
+      });
     }
     const artifact=file+'.rbc',pendingCompile=target.compile(seed,file,artifact);
     fs.writeFileSync(file,'realty Invalid {}');

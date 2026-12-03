@@ -1,17 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+export function recordCompilerRequestCleanupError(failure, error) {
+  if (failure instanceof Error && Object.isExtensible(failure)) {
+    const earlier = failure.cleanupError;
+    failure.cleanupError = earlier ? Object.assign(
+      new AggregateError([earlier, error], 'RCL_COMPILER_REQUEST_CLEANUP_FAILED'),
+      { code: 'RCL_COMPILER_REQUEST_CLEANUP_FAILED' },
+    ) : error;
+  }
+}
+
 function disposeAfterFailure(dispose, failure) {
   try { dispose(); }
-  catch (error) {
-    if (failure instanceof Error && Object.isExtensible(failure)) {
-      const earlier = failure.cleanupError;
-      failure.cleanupError = earlier ? Object.assign(
-        new AggregateError([earlier, error], 'RCL_COMPILER_REQUEST_CLEANUP_FAILED'),
-        { code: 'RCL_COMPILER_REQUEST_CLEANUP_FAILED' },
-      ) : error;
-    }
-  }
+  catch (error) { recordCompilerRequestCleanupError(failure, error); }
   throw failure;
 }
 
