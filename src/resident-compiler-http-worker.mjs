@@ -9,8 +9,8 @@ import {nativeLinuxArtifactBinding} from './native-linux-build-contract.mjs';
 import {createResidentSequenceCompiler} from './resident-sequence-compiler.mjs';
 import {runBoundNativeProcessAsync} from './native-vm-process.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=b=>createHash('sha256').update(b).digest('hex');
-const [directory,token,host='windows']=process.argv.slice(2),owned=path.resolve(directory??'');
-if(path.dirname(owned)!==path.resolve(os.tmpdir())||!path.basename(owned).startsWith('rcl-resident-http-')||!/^[0-9a-f]{64}$/u.test(token??''))throw new Error('RCLC_HTTP_OWNED_SCOPE');
+const [directory,token,host='windows',stageRoot=os.tmpdir()]=process.argv.slice(2),owned=path.resolve(directory??'');
+if(path.dirname(owned)!==path.resolve(stageRoot)||!path.basename(owned).startsWith('rcl-resident-http-')||!/^[0-9a-f]{64}$/u.test(token??''))throw new Error('RCLC_HTTP_OWNED_SCOPE');
 const vmPath=host==='linux'?'native/linux/rclvm':'native/rclvm.exe',vm=path.join(ROOT,vmPath);
 const vmBytes=fs.readFileSync(vm),vmBinding={path:vmPath,sha256:sha(vmBytes),bytes:vmBytes.length};
 if(host==='linux'){

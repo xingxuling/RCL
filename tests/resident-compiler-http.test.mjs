@@ -30,7 +30,7 @@ test('resident HTTP binds shutdown cancellation to the timed-out compiler reques
     t.mock.method(childProcess, 'spawn', (program, args, options) => {
       if (path.basename(args?.[0] ?? '') !== 'resident-compiler-http-worker.mjs') return spawn(program, args, options);
       return spawn(program, ['--import', preload, ...args], {
-        ...options, env: { ...process.env, RCL_TEST_PAUSE_RESIDENT_COMPILER: marker },
+        ...options, env: { ...options.env, RCL_TEST_PAUSE_RESIDENT_COMPILER: marker },
       });
     });
     syncBuiltinESMExports();
@@ -92,6 +92,45 @@ test('resident HTTP startup removes its owned directory when process creation th
     if (previous === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = previous;
     fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('resident HTTP shutdown keeps the acknowledgement and bounds worker exit', { skip: !linuxHost }, async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-http-shutdown-timeout-'));
+  const previousTmp = process.env.TMPDIR;
+  const preload = path.join(directory, 'stay-open.mjs');
+  const spawn = childProcess.spawn;
+  const schedule = setTimeout;
+  let target;
+  try {
+    process.env.TMPDIR = directory;
+    fs.writeFileSync(preload, "import http from 'node:http';\nhttp.Server.prototype.close = function () { return this; };\n");
+    t.mock.method(childProcess, 'spawn', (program, args, options) => {
+      if (path.basename(args?.[0] ?? '') !== 'resident-compiler-http-worker.mjs') return spawn(program, args, options);
+      return spawn(program, ['--import', preload, ...args], options);
+    });
+    syncBuiltinESMExports();
+    target = await createResidentCompilerHttpTarget({ host: 'linux' });
+    t.mock.method(globalThis, 'setTimeout', (callback, milliseconds, ...args) =>
+      schedule(callback, milliseconds === 10_000 ? 1000 : milliseconds, ...args));
+    const serverPid = target.binding.serverPid, compilerPid = target.binding.compiler.pid;
+    await assert.rejects(target.dispose(), error => {
+      assert.equal(error.code, 'RCLC_HTTP_SHUTDOWN_TIMEOUT');
+      assert.deepEqual(error.workerExit, { pid: serverPid, code: null, signal: 'SIGKILL' });
+      assert.deepEqual(error.httpTrace.reply.compilerExit, { pid: compilerPid, code: 0, signal: null });
+      return true;
+    });
+    for (const pid of [serverPid, compilerPid]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    assert.deepEqual(fs.readdirSync(directory), ['stay-open.mjs']);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    try { await target?.dispose().catch(() => {}); }
+    finally {
+      if (previousTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previousTmp;
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
   }
 });
 
@@ -241,7 +280,7 @@ test('resident HTTP worker verifies VM binding and preserves rejected execution 
       const worker = Array.isArray(args) && path.basename(args[0] ?? '') === 'resident-compiler-http-worker.mjs';
       if (!worker) return spawn(command, args, options);
       return spawn(command, ['--import', preload, ...args], { ...options, env: {
-        ...process.env,
+        ...options.env,
         RCL_TEST_BOUND_VM_PATH: nativeVm,
         RCL_TEST_BOUND_VM_MODE: mode,
         RCL_TEST_BOUND_VM_DISPATCH: dispatch,

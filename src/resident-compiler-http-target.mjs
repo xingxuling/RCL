@@ -25,14 +25,36 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   if(host==='windows'&&process.platform!=='win32')throw new Error('RCLC_HTTP_WINDOWS_REQUIRED');
   if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw new Error('RCLC_HTTP_LINUX_X64_REQUIRED');
   const relativeVm = host === 'linux' ? 'native/linux/rclvm' : 'native/rclvm.exe';
-  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-resident-http-')),token=randomBytes(32).toString('hex');
-  function cleanup(){if(path.dirname(path.resolve(directory))!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-resident-http-'))throw new Error('RCLC_HTTP_CLEANUP_SCOPE');fs.rmSync(directory,{recursive:true,force:true});}
-  let child;
-  try { child=spawn(process.execPath,[worker,directory,token,host],{stdio:['ignore','pipe','pipe'],windowsHide:true}); }
+  const stageRoot = path.resolve(os.tmpdir());
+  const directory=fs.mkdtempSync(path.join(stageRoot,'rcl-resident-http-')),token=randomBytes(32).toString('hex');
+  let child, nativeRoot;
+  function cleanup() {
+    const errors = [];
+    for (const scope of nativeRoot ? [directory, nativeRoot] : [directory]) {
+      try { fs.rmSync(scope, { recursive: true, force: true }); }
+      catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, 'RCLC_HTTP_CLEANUP_FAILED');
+  }
+  try {
+    nativeRoot = fs.mkdtempSync(path.join(stageRoot, 'rcl-http-native-'));
+    child=spawn(process.execPath,[worker,directory,token,host,stageRoot],{
+      stdio:['ignore','pipe','pipe'], windowsHide:true, detached:host==='linux',
+      env: { ...process.env, TMPDIR: nativeRoot, TEMP: nativeRoot, TMP: nativeRoot },
+    });
+  }
   catch (error) { cleanup(); throw error; }
   const lines=readline.createInterface({input:child.stdout});let stderr='',closed=false,active,disposed,lastCompile;
   child.stderr.on('data',b=>{stderr=(stderr+b.toString()).slice(-16384);});
   const exit=new Promise(resolve=>child.once('close',(code,signal)=>{closed=true;resolve({pid:child.pid,code,signal});}));
+  function stopWorker() {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    if (host === 'linux' && child.pid) {
+      try { process.kill(-child.pid, 'SIGKILL'); return; }
+      catch (error) { if (error.code !== 'ESRCH') throw error; }
+    }
+    child.kill('SIGKILL');
+  }
   let ready;
   try{ready=await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('RCLC_HTTP_READY_TIMEOUT')),host==='linux'?135000:15000);lines.once('line',line=>{clearTimeout(timer);try{resolve(JSON.parse(line));}catch(e){reject(e);}});child.once('error',e=>{clearTimeout(timer);reject(e);});exit.then(e=>{clearTimeout(timer);reject(new Error('RCLC_HTTP_STARTUP_EXIT:'+e.code+':'+stderr));});});
     if(ready?.status!=='ready'||ready.pid!==child.pid||ready.binding?.serverPid!==child.pid||!Number.isInteger(ready.port)||ready.port<1||ready.port>65535
@@ -45,13 +67,13 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
   const runtimeFiles = httpCompilerRuntimeFiles(ready.binding.vm, ready.binding.compiler.binary, ready.binding.compiler.sourceBindings);
   const binding={...ready.binding,worker:{path:'src/resident-compiler-http-worker.mjs',sha256:sha(fs.readFileSync(worker))},endpoint,
     hostRuntime:{path:process.execPath,sha256:sha(fs.readFileSync(process.execPath)),version:process.version}};
-  async function request(route,body,overrideToken=token){
+  async function request(route,body,overrideToken=token,signal=AbortSignal.timeout(300000)){
     if(closed)throw new Error('RCLC_HTTP_CLOSED');
     const requestId = body === undefined ? undefined : randomUUID();
     const data = body === undefined ? undefined : JSON.stringify({ ...body, requestId });
     const requestHash = data === undefined ? null : sha(data);
     if (route === '/compile') lastCompile = { requestId, requestHash };
-    const response=await fetch(endpoint+route,{method:data===undefined?'GET':'POST',headers:{authorization:'Bearer '+overrideToken,...(data===undefined?{}:{'content-type':'application/json'})},body:data,signal:AbortSignal.timeout(300000)});
+    const response=await fetch(endpoint+route,{method:data===undefined?'GET':'POST',headers:{authorization:'Bearer '+overrideToken,...(data===undefined?{}:{'content-type':'application/json'})},body:data,signal});
     const replyBytes = Buffer.from(await response.arrayBuffer());
     const replyText = decodeUtf8(replyBytes, 'RCLC_HTTP_REPLY_UTF8_INVALID');
     const reply = JSON.parse(replyText.startsWith('\uFEFF') ? replyText.slice(1) : replyText);
@@ -123,9 +145,37 @@ export async function createResidentCompilerHttpTarget({host='windows'}={}){
     dispose(){
       disposed??=(async()=>{
         await active?.catch(()=>{});
-        let shutdown,result;
-        try{if(!closed)shutdown=await request('/shutdown',{});const timer=setTimeout(()=>child.kill(),3000);try{result=await exit;}finally{clearTimeout(timer);}}
-        finally{if(!closed){child.kill();await exit;}lines.close();cleanup();}
+        let shutdown, result, timer, failure;
+        const cancellation = new AbortController();
+        try {
+          const deadline = new Promise((_, reject) => {
+            timer = setTimeout(() => {
+              const code = 'RCLC_HTTP_SHUTDOWN_TIMEOUT';
+              const error = Object.assign(new Error(code), { code });
+              cancellation.abort(error);
+              reject(error);
+            }, 10_000);
+          });
+          const graceful = (async () => {
+            if (!closed) shutdown = await request('/shutdown', {}, token, cancellation.signal);
+            return exit;
+          })();
+          result = await Promise.race([graceful, deadline]);
+        } catch (error) {
+          failure = error;
+          stopWorker();
+          error.workerExit = await exit;
+          if (shutdown) error.httpTrace = shutdown.trace;
+          throw error;
+        } finally {
+          clearTimeout(timer);
+          lines.close();
+          try { cleanup(); }
+          catch (error) {
+            if (!failure) throw error;
+            failure.cleanupError = error;
+          }
+        }
         const evidence = { workerExit: result, httpTrace: shutdown?.trace };
         if(result.code!==0||result.signal!==null)throw Object.assign(new Error('RCLC_HTTP_UNCLEAN_EXIT'),evidence);
         const { compilerExit, interruptedCompile } = shutdown?.reply ?? {};
