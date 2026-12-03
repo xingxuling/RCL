@@ -10,7 +10,7 @@ const sha=b=>createHash('sha256').update(b).digest('hex');
 const linuxHost=process.platform==='linux'&&process.arch==='x64';
 test('two actual HTTP/native peers self-compile, agree on execution and fail closed before peer recovery',{
   skip:!linuxHost&&process.platform!=='win32',
-},async()=>{
+},async t=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-replica-test-'));
   const previousTmp=process.env.TMPDIR;
   if(linuxHost)process.env.TMPDIR=directory;
@@ -70,6 +70,46 @@ test('two actual HTTP/native peers self-compile, agree on execution and fail clo
       return true;
     });
     assert.equal(fs.existsSync(unavailableOutput), false);
+    if (linuxHost) await t.test('keeps both replica receipts when request cleanup fails', async t => {
+      const input = path.join(directory, 'cleanup-source.rcl');
+      const output = path.join(directory, 'cleanup-output.rbc');
+      const remove = fs.rmSync;
+      const failedDirectories = [];
+      fs.writeFileSync(output, 'existing output');
+      try {
+        t.mock.method(fs, 'rmSync', (candidate, options) => {
+          if (typeof candidate === 'string' && candidate.startsWith(directory + path.sep)
+            && path.basename(candidate).startsWith('request-')
+            && path.basename(path.dirname(candidate)).startsWith('rcl-replica-compiler-')) {
+            failedDirectories.push(candidate);
+            throw Object.assign(new Error('controlled replica request cleanup failure'), { code: 'EIO', path: candidate });
+          }
+          return remove(candidate, options);
+        });
+        for (const [sourceText, code, status] of [
+          ['realty Invalid {}', 'RCLC_COMPILER_FAILURE', 'error'],
+          [text, 'EIO', 'ok'],
+        ]) {
+          fs.writeFileSync(input, sourceText);
+          await assert.rejects(target.compile(seed, input, output), error => {
+            assert.equal(error.code, code);
+            assert.deepEqual(error.replicaTrace.peers.map(peer => peer.nativeCompilerTrace.metrics.status), [status, status]);
+            if (status === 'error') assert.equal(error.cleanupError.code, 'EIO');
+            return true;
+          });
+          assert.equal(fs.readFileSync(output, 'utf8'), 'existing output');
+        }
+        await assert.rejects(target.execute(artifact, compileReality(text).programRoot), error => {
+          assert.equal(error.code, 'EIO');
+          assert.deepEqual(error.replicaTrace.peers.map(peer => peer.result.state.value), [11, 11]);
+          assert.deepEqual(error.replicaTrace.peers.map(peer => peer.nativeExecutionTrace.status), [0, 0]);
+          return true;
+        });
+      } finally {
+        t.mock.restoreAll();
+        for (const failed of failedDirectories) remove(failed, { recursive: true, force: true });
+      }
+    });
     checkRequestCleanup();
     fs.writeFileSync(file,Buffer.from([0xc0,0x80]));
     await assert.rejects(()=>target.compile(seed,file,artifact),/RCLC_HTTP_SOURCE_UTF8/u);

@@ -4,7 +4,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {isDeepStrictEqual} from 'node:util';
-import {withCompilerRequestFiles} from './compiler-request-files.mjs';
+import {recordCompilerRequestCleanupError,withCompilerRequestFiles} from './compiler-request-files.mjs';
 import {publishBytecode} from './native-bytecode-output.mjs';
 import {bindFilePath} from './atomic-file-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate} from './native-vm.mjs';
@@ -33,20 +33,36 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
     const source=kind==='compile'?fs.readFileSync(sourcePath):null,sourceHash=source===null?null:sha(source);
     const files=[[id+'.rbc',input]];
     if(source!==null)files.push([id+'.rcl',source]);
-    const outcomes=await withCompilerRequestFiles(directory,files,(ownedInput,ownedSource)=>
-      Promise.allSettled(peers.map(p=>kind==='compile'?p.compile(ownedInput,ownedSource):p.execute(ownedInput,sourceRoot))));
+    let outcomes, cleanupError;
+    try {
+      await withCompilerRequestFiles(directory, files, async (ownedInput, ownedSource) => {
+        outcomes = await Promise.allSettled(peers.map(peer => kind === 'compile'
+          ? peer.compile(ownedInput, ownedSource) : peer.execute(ownedInput, sourceRoot)));
+      });
+    } catch (error) {
+      if (!outcomes) throw error;
+      cleanupError = error;
+    }
     const trace={id,session,kind,inputHash,sourceHash,sourceRoot:sourceRoot??null,quorum:2,peers:outcomes.map((o,index)=>{
       const value=o.status==='fulfilled'?o.value:o.reason;return{index,binding:structuredClone(peerBindings[index]),status:o.status==='fulfilled'?'OK':'ERROR',httpTrace:value.httpTrace??null,
         nativeCompilerTrace:kind==='compile'?(value.nativeCompilerTrace??value.httpTrace?.reply.nativeCompilerTrace??null):null,
         nativeExecutionTrace:kind==='execute'?(value.nativeExecutionTrace??value.httpTrace?.reply.nativeExecutionTrace??null):null,
         artifactHash:o.status==='fulfilled'&&kind==='compile'?sha(value.bytecode):null,result:o.status==='fulfilled'&&kind==='execute'?value.result:null,
         error:o.status==='rejected'?{code:value.code??null,message:value.message}:null};})};
-    if(outcomes.some(o=>o.status==='rejected')){
-      const failures=outcomes.filter(o=>o.status==='rejected');const error=failures.length===2&&failures[0].reason.message===failures[1].reason.message?failures[0].reason:new Error('RCLC_REPLICA_INCOMPLETE_QUORUM');error.replicaTrace=trace;throw error;
+    function tracedFailure(error) {
+      if (cleanupError && error !== cleanupError) recordCompilerRequestCleanupError(error, cleanupError);
+      return Object.assign(error, { replicaTrace: trace });
+    }
+    const failures = outcomes.filter(outcome => outcome.status === 'rejected');
+    if (failures.length) {
+      const error = failures.length === 2 && failures[0].reason.message === failures[1].reason.message
+        ? failures[0].reason : new Error('RCLC_REPLICA_INCOMPLETE_QUORUM');
+      throw tracedFailure(error);
     }
     const [left,right]=outcomes.map(o=>o.value);
     if(kind==='compile'){
-      if(!left.bytecode.equals(right.bytecode))throw Object.assign(new Error('RCLC_REPLICA_COMPILER_DISAGREEMENT'),{replicaTrace:trace});
+      if(!left.bytecode.equals(right.bytecode))throw tracedFailure(new Error('RCLC_REPLICA_COMPILER_DISAGREEMENT'));
+      if (cleanupError) throw tracedFailure(cleanupError);
       if (destination) {
         try {
           ensureNativeCompilerOutputIsSeparate(destination, inputs);
@@ -58,7 +74,9 @@ export async function createReplicatedCompilerTarget({host='windows'}={}){
       }
       return{bytecode:left.bytecode,replicaTrace:trace,ms:performance.now()-started};
     }
-    if(!isDeepStrictEqual(left.result,right.result))throw Object.assign(new Error('RCLC_REPLICA_EXECUTION_DISAGREEMENT'),{replicaTrace:trace});return{result:left.result,replicaTrace:trace,ms:performance.now()-started};
+    if(!isDeepStrictEqual(left.result,right.result))throw tracedFailure(new Error('RCLC_REPLICA_EXECUTION_DISAGREEMENT'));
+    if (cleanupError) throw tracedFailure(cleanupError);
+    return{result:left.result,replicaTrace:trace,ms:performance.now()-started};
   }
   return{environment:'distributed-runtime',binding,
     compile:(compilerFile,sourceFile,outputFile)=>flow(()=>broadcast('compile',compilerFile,sourceFile,null,null,outputFile)),
