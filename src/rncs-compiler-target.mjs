@@ -4,6 +4,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {createPhaseCompilerTarget} from './phase-compiler-target.mjs';
+import {bindFilePath} from './atomic-file-output.mjs';
 import {ensureNativeCompilerOutputIsSeparate,publishNativeCompilerBytecode} from './native-vm.mjs';
 import {packRncsValue} from './portable-rncs-target.mjs';
 import * as rncs from './vendor/rncs-reality-branch/src/index.mjs';
@@ -42,10 +43,18 @@ export async function createRncsCompilerTarget(options){
     finally{busy=false;}
   })();return active;}
   return{environment:'rncs-runtime',binding,
-    async compile(compilerFile,sourceFile,outputFile,options={}){ready();
-      const inputs = [compilerFile, sourceFile];
-      if (outputFile) ensureNativeCompilerOutputIsSeparate(outputFile, inputs);
-      const source=fs.readFileSync(sourceFile),compiler=fs.readFileSync(compilerFile);if(!Buffer.from(source.toString('utf8')).equals(source))throw failure('RCLC_RNCS_SOURCE_UTF8');const frozen=snapshotFiles([compiler,source]);try{return await operation('compile',sha(source),sha(compiler),null,()=>phase.compile(...frozen.paths),outputFile,options,inputs);}finally{frozen.close();}},
+    async compile(compilerFile, sourceFile, outputFile, options = {}) {
+      ready();
+      const inputs = [compilerFile, sourceFile].map(bindFilePath);
+      const destination = bindFilePath(outputFile);
+      if (destination) ensureNativeCompilerOutputIsSeparate(destination, inputs);
+      const source = fs.readFileSync(inputs[1]), compiler = fs.readFileSync(inputs[0]);
+      if (!Buffer.from(source.toString('utf8')).equals(source)) throw failure('RCLC_RNCS_SOURCE_UTF8');
+      const frozen = snapshotFiles([compiler, source]);
+      try {
+        return await operation('compile', sha(source), sha(compiler), null, () => phase.compile(...frozen.paths), destination, options, inputs);
+      } finally { frozen.close(); }
+    },
     async execute(file,sourceRoot,options={}){ready();if(!/^[0-9a-f]{64}$/u.test(sourceRoot??''))throw failure('RCLC_RNCS_SOURCE_ROOT_REQUIRED');const bytes=fs.readFileSync(file),frozen=snapshotFiles([bytes]);try{return await operation('execute',sourceRoot,null,sha(bytes),()=>phase.execute(frozen.paths[0],sourceRoot),null,options);}finally{frozen.close();}},
     snapshotCandidate:snapshot,snapshotController:()=>phase.snapshotController(),controllerLedger:()=>phase.controllerLedger(),
     async pause(){ready();return phase.pause();},async resume(){ready();return phase.resume();},

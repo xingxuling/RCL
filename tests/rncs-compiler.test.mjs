@@ -62,7 +62,23 @@ test('RNCS executes the supplied complete compiler provider, binds local candida
     for(const [options,code]of [[{failAtStep:'step:0002'},'RBF_EXECUTION_INJECTED_FAILURE'],[{denyMerge:true},'RBF_AUTHORITY_REQUIRED'],[{currentGenerationRoot:'f'.repeat(64)},'RBF_STALE_BASE']]){await assert.rejects(()=>target.compile(compiler,file,deniedOutput,options),error=>{assert.equal(error.code,code);assert.deepEqual(error.rncsFailure.after,beforeReject);assert.equal(error.rncsFailure.providerCalls,1);if(options.failAtStep){assert.equal(error.rncsFailure.executionReceipt.status,'rolled_back');assert.equal(error.rncsFailure.rollbacks,1);assert.equal(error.rncsFailure.executionReceipt.rollback.complete,true);}return true;});assert.equal(fs.existsSync(deniedOutput),false);assert.deepEqual(target.snapshotCandidate(),beforeReject);}
     await target.pause();const paused=target.snapshotController();const denied=error=>{assert.equal(error.code,'RCL_AUTHORITY_DENIED');assert.equal(error.rncsFailure.nativeCalled,false);assert.equal(error.rncsFailure.providerCalls,0);assert.deepEqual(error.rncsFailure.after,beforeReject);assert.equal(target.snapshotController().stateRoot,paused.stateRoot);return true;};await assert.rejects(()=>target.compile(compiler,source,deniedOutput),denied);await assert.rejects(()=>target.execute(file+'.rbc',compileReality(text).programRoot),denied);await target.resume();
     fs.writeFileSync(file,'realty Invalid {}');await assert.rejects(()=>target.compile(compiler,file),error=>{assert.equal(error.rncsFailure.phaseFailure.nativeCalled,true);assert.equal(error.rncsFailure.phaseFailure.snapshot.state['pipeline.active'],false);assert.deepEqual(error.rncsFailure.after,beforeReject);return /RCL_SEMANTIC_ASSERT/u.test(error.message);});fs.writeFileSync(file,text);
-    const recovered=await target.compile(compiler,source);assert.deepEqual(recovered.bytecode,first.bytecode);assert.equal(recovered.rncsTrace.after.generation,beforeReject.generation+1);const ended=await target.dispose();assert.deepEqual(ended.graph.exits.map(e=>e.code),[0,0]);assert.equal(ended.graph.shutdown[0].compilerExit.code,0);assert.equal(ended.controller.terminationObserved,true);
+    const recovered=await target.compile(compiler,source);assert.deepEqual(recovered.bytecode,first.bytecode);assert.equal(recovered.rncsTrace.after.generation,beforeReject.generation+1);
+    if (linuxHost) {
+      const previousDirectory = process.cwd();
+      const later = fs.mkdtempSync(path.join(directory, 'later-'));
+      const outputName = 'relative-output.rbc';
+      const unrelated = path.join(later, outputName);
+      fs.writeFileSync(unrelated, 'unrelated output');
+      try {
+        process.chdir(directory);
+        const relative = target.compile(path.basename(privateSeed), path.basename(aliasSource), outputName);
+        process.chdir(later);
+        const result = await relative;
+        assert.deepEqual(fs.readFileSync(path.join(directory, outputName)), result.bytecode);
+        assert.equal(fs.readFileSync(unrelated, 'utf8'), 'unrelated output');
+      } finally { process.chdir(previousDirectory); }
+    }
+    const ended=await target.dispose();assert.deepEqual(ended.graph.exits.map(e=>e.code),[0,0]);assert.equal(ended.graph.shutdown[0].compilerExit.code,0);assert.equal(ended.controller.terminationObserved,true);
     if(linuxHost)return;
     fs.mkdirSync('output/rncs-selfhost-probe',{recursive:true});fs.writeFileSync('output/rncs-selfhost-probe/report.json',JSON.stringify({status:'PASS_RNCS_FULL_COMPILER_DIAGNOSTIC_NOT_K400',binding:target.binding,runtime:{environment:'rncs-runtime',compiler:target.binding.phase.graph.stages[0].compiler.binary,vm:target.binding.phase.graph.stages[1].vm},generation:{outputHash:sha(first.bytecode),rncsTrace:first.rncsTrace},ended},null,2)+'\n');
   }finally{await target.dispose();fs.rmSync(directory,{recursive:true,force:true});}
