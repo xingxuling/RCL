@@ -6,10 +6,12 @@ import {spawn,spawnSync} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
+import {createPortableHttpTarget} from './portable-http-target.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=value=>createHash('sha256').update(value).digest('hex');
 
 /** Local HTTP execution organ. RCL compilation and state semantics stay in the native C/RCL path. */
-export function createReadyHttpTarget(){
+export function createReadyHttpTarget(options){
+  if(options?.host==='linux')return createPortableHttpTarget(options);
   if(process.platform!=='win32')throw new Error('RCL_HTTP_WINDOWS_HOST_REQUIRED');
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-http-target-')),token=randomBytes(32).toString('hex');
   const log=fs.openSync(path.join(directory,'worker.log'),'w');

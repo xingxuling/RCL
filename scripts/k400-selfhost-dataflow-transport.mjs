@@ -6,7 +6,29 @@ import {createHash} from 'node:crypto';
 import {ROOT} from './k400-genomes/shared.mjs';
 import {verifyNativeSemanticStateRoot} from '../src/semantic-state-root.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
-export function verifyDataflowTransport(report,contract){
+const recordedPath = path.win32;
+
+function checkRecordedAbsolutePath(value, label) {
+  assert.equal(typeof value, 'string', label);
+  assert.ok(recordedPath.isAbsolute(value) && recordedPath.parse(value).root.length > 1, label);
+  assert.equal(recordedPath.normalize(value), value, label);
+}
+
+export function verifyDataflowExecutionPath(trace, { acquisitionRoot, vmPath, tempRoot, artifactHash }) {
+  checkRecordedAbsolutePath(acquisitionRoot, 'dataflow acquisition root');
+  checkRecordedAbsolutePath(tempRoot, 'dataflow temporary root');
+  assert.equal(trace.command, recordedPath.join(acquisitionRoot, vmPath), 'dataflow VM command');
+  assert.equal(trace.args.length, 1);
+  const [file] = trace.args;
+  checkRecordedAbsolutePath(file, 'dataflow staged bytecode path');
+  assert.equal(recordedPath.basename(file), artifactHash + '.rbc', 'dataflow staged bytecode name');
+  const parent = recordedPath.dirname(file);
+  const workspace = /^request-[a-z0-9]{6}$/iu.test(recordedPath.basename(parent)) ? recordedPath.dirname(parent) : parent;
+  assert.equal(recordedPath.dirname(workspace), tempRoot, 'dataflow staging root');
+  assert.match(recordedPath.basename(workspace), /^rcl-compiler-flow-[a-z0-9]{6}$/iu, 'dataflow staging workspace');
+}
+
+export function verifyDataflowTransport(report,contract,{ tempRoot = path.resolve(os.tmpdir()) } = {}){
   const b=report.binding,s=b.service;assert.equal(report.environment,'dataflow-runtime');assert.equal(b.environment,'dataflow-runtime');assert.deepEqual(b.runtime,contract.runtimeArtifacts[0]);assert.equal(b.compilerLocation,'COMPILER_STAGE_NATIVE_C_ABI');assert.equal(b.executionOwner,'COMPILER_TO_VM_WORKER_GRAPH');
   for(const key of ['referenceCompilationUsed','referenceExecutionUsed','securitySandboxClaimed','externalStreamClaimed','multiHostClaimed'])assert.equal(b[key],false);
   assert.equal(s.owner,'RCL_COMPLETE_COMPILER_DATAFLOW');assert.equal(s.environment,'dataflow-runtime');assert.equal(s.session,b.session);assert.equal(s.maxInFlight,1);assert.ok(s.hostPid>0);assert.deepEqual(s.stages.map(p=>p.role),['compile','execute']);
@@ -26,7 +48,8 @@ export function verifyDataflowTransport(report,contract){
       const frame=n.frame.split('\t');assert.equal(frame.length,4);assert.equal(frame[0],'COMPILE');assert.equal(frame[1],t.inputCompilerHash+'.rbc');assert.equal(frame[2],t.sourceHash+'.rcl');assert.match(frame[3],/^[0-9a-f-]{36}\.rbc$/u);
       if(t.error){assert.equal(t.status,1);assert.equal(m.status,'error');}else{assert.equal(t.status,0);assert.equal(m.status,'ok');assert.equal(m.outputState,'compiler.output');assert.equal(m.instructionBudget,300000000);assert.equal(m.bytes,t.outputBytes);assert.equal(n.artifactHash,t.outputHash);assert.equal(st.outputHash,t.outputHash);assert.equal(st.outputBytes,t.outputBytes);assert.equal(n.nativePid,t.pid);assert.equal(n.contextToken,compiler.compiler.token);}
     }else{
-      const n=t.nativeExecutionTrace;assert.deepEqual(n,st.nativeExecutionTrace);assert.equal(n.pid,t.pid);assert.ok(t.pid>0);assert.equal(n.status,0);assert.equal(n.signal,null);assert.equal(n.stdout,t.stdout);assert.equal(n.stdoutHash,sha(n.stdout));assert.equal(n.stderrHash,sha(n.stderr));assert.equal(path.normalize(n.command),path.join(b.acquisitionRoot,b.runtime.vm.path));assert.equal(n.args.length,1);assert.equal(path.basename(n.args[0]),t.artifactHash+'.rbc');assert.equal(path.dirname(path.dirname(n.args[0])),path.resolve(os.tmpdir()));assert.ok(path.basename(path.dirname(n.args[0])).startsWith('rcl-compiler-flow-'));
+      const n=t.nativeExecutionTrace;assert.deepEqual(n,st.nativeExecutionTrace);assert.equal(n.pid,t.pid);assert.ok(t.pid>0);assert.equal(n.status,0);assert.equal(n.signal,null);assert.equal(n.stdout,t.stdout);assert.equal(n.stdoutHash,sha(n.stdout));assert.equal(n.stderrHash,sha(n.stderr));
+      verifyDataflowExecutionPath(n, { acquisitionRoot: b.acquisitionRoot, vmPath: b.runtime.vm.path, tempRoot, artifactHash: t.artifactHash });
       assert.deepEqual(t.result,verifyNativeSemanticStateRoot(JSON.parse(n.stdout),{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'}));
       if(st.fromCompile){const p=report.ledger.find(v=>v.kind==='compile'&&v.stageTrace.id===st.fromCompile.id);assert.ok(p&&p.index<t.index);assert.equal(p.stageTrace.flowId,st.flowId);assert.deepEqual(st.fromCompile,{flowId:st.flowId,threadId:compiler.threadId,id:p.stageTrace.id,artifactHash:p.outputHash});assert.equal(t.artifactHash,p.outputHash);}
     }

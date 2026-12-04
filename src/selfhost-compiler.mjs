@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compileRealityToBytecode } from './bytecode.mjs';
-import { runNativeCompiler } from './native-vm.mjs';
+import { publishBytecode } from './native-bytecode-output.mjs';
+import { DEFAULT_NATIVE_COMPILER_PATH, ensureNativeCompilerOutputIsSeparate, runNativeCompiler } from './native-vm.mjs';
+import { readUtf8File } from './utf8-file.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -16,15 +18,20 @@ function sha256(value) {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
 
+function compilerSourcePaths(options) {
+  return [options.corePath ?? SELFHOST_COMPILER_CORE_PATH, options.mainPath ?? SELFHOST_COMPILER_MAIN_PATH];
+}
+
 export function readSelfHostedCompilerSource(options = {}) {
-  const corePath = options.corePath ?? SELFHOST_COMPILER_CORE_PATH;
-  const mainPath = options.mainPath ?? SELFHOST_COMPILER_MAIN_PATH;
-  return `${fs.readFileSync(corePath, 'utf8')}\n${fs.readFileSync(mainPath, 'utf8')}`;
+  return compilerSourcePaths(options).map(file => readUtf8File(file)).join('\n');
 }
 
 export function bootstrapSelfHostedCompiler(options = {}) {
-  const source = options.source ?? readSelfHostedCompilerSource(options);
   const outputPath = options.outputPath ?? DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH;
+  const compilerPath = options.compilerPath ?? DEFAULT_NATIVE_COMPILER_PATH;
+  const inputPaths = options.source == null ? [...compilerSourcePaths(options), compilerPath] : [compilerPath];
+  ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths);
+  const source = options.source ?? readSelfHostedCompilerSource(options);
   const temporaryDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-selfhost-bootstrap-'));
   const sourcePath = path.join(temporaryDir, 'compiler.rcl');
   const c0Path = path.join(temporaryDir, 'compiler-c0.rbc');
@@ -39,19 +46,20 @@ export function bootstrapSelfHostedCompiler(options = {}) {
       outputState: 'compiler.output',
       timeout: options.timeout ?? 300_000,
       maxBuffer: options.maxBuffer ?? 64 * 1024 * 1024,
-      compilerPath: options.compilerPath,
+      compilerPath,
     });
     const second = runNativeCompiler(c1Path, sourcePath, c2Path, {
       outputState: 'compiler.output',
       timeout: options.timeout ?? 300_000,
       maxBuffer: options.maxBuffer ?? 64 * 1024 * 1024,
-      compilerPath: options.compilerPath,
+      compilerPath,
     });
     if (!c0.equals(first.bytecode) || !first.bytecode.equals(second.bytecode)) {
       throw new Error('RCL self-hosted compiler did not reach a byte-identical C0/C1/C2 fixed point');
     }
+    ensureNativeCompilerOutputIsSeparate(outputPath, inputPaths);
     fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-    fs.writeFileSync(outputPath, second.bytecode);
+    publishBytecode(outputPath, second.bytecode);
     return Object.freeze({
       ok: true,
       format: 'rcl.selfhost.compiler.fixed-point.v1',

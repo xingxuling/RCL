@@ -46,6 +46,7 @@ const MAX_JOURNAL_BYTES = 64 * 1024 * 1024;
 const MAX_COMMANDS = 10000;
 const MAX_CHECKPOINT_ARCHIVES = 4;
 const MAX_CHECKPOINT_MANIFEST_BYTES = 16 * 1024 * 1024;
+const APPEND_EXISTING = fs.constants.O_WRONLY | fs.constants.O_APPEND;
 const hashBytes = bytes => createHash('sha256').update(bytes).digest('hex');
 const root = semanticStateRootV2Stable;
 const isRoot = value => typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
@@ -61,15 +62,35 @@ function regularFile(file) {
   if (fs.lstatSync(file).isSymbolicLink() || !fs.statSync(file).isFile()) throw sessionError('RCL_SESSION_STORAGE_FILE_INVALID');
 }
 
+function writeSyncedFile(file, flags, write, afterSync) {
+  const fd = fs.openSync(file, flags, 0o600);
+  let created;
+  try {
+    try {
+      if (flags === 'wx') created = fs.fstatSync(fd, { bigint: true });
+      write(fd);
+      fs.fsyncSync(fd);
+      return afterSync?.(fd);
+    } finally { fs.closeSync(fd); }
+  } catch (error) {
+    // Append failures retain the acknowledged prefix for explicit recovery.
+    if (created) {
+      try {
+        const current = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+        if (current?.isFile() && current.dev === created.dev && current.ino === created.ino) fs.rmSync(file, { force: true });
+      } catch (cleanupError) { error.cleanupError = cleanupError; }
+    }
+    throw error;
+  }
+}
+
 function immutableAsset(file, bytes) {
   if (fs.existsSync(file)) {
     regularFile(file);
     if (!fs.readFileSync(file).equals(bytes)) throw sessionError('RCL_SESSION_ASSET_MISMATCH', `Session asset differs: ${path.basename(file)}`);
     return;
   }
-  const fd = fs.openSync(file, 'wx', 0o600);
-  try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); }
-  finally { fs.closeSync(fd); }
+  writeSyncedFile(file, 'wx', fd => fs.writeFileSync(fd, bytes));
 }
 
 function syncDirectory(directory) {
@@ -79,22 +100,53 @@ function syncDirectory(directory) {
   finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
-function appendRecord(file, record, create = false) {
+function journalFileStamp(file) {
+  const stamp = fs.lstatSync(file, { bigint: true });
+  if (!stamp.isFile()) throw sessionError('RCL_SESSION_STORAGE_FILE_INVALID');
+  return stamp;
+}
+
+function sameJournalFile(left, right) {
+  return left.dev === right.dev && left.ino === right.ino && left.size === right.size;
+}
+
+function sameJournalStamp(left, right) {
+  return sameJournalFile(left, right) && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
+}
+
+function settledJournalStamp(file, written, errorCode) {
+  const current = journalFileStamp(file);
+  // Windows can publish the final write timestamp when the handle closes.
+  const unchanged = process.platform === 'win32' ? sameJournalFile(written, current) : sameJournalStamp(written, current);
+  if (!unchanged) throw sessionError(errorCode);
+  return current;
+}
+
+function appendRecord(file, record, previous) {
   const bytes = Buffer.from(`${JSON.stringify(record)}\n`, 'utf8');
-  const currentBytes = create ? 0 : fs.statSync(file).size;
-  if (currentBytes + bytes.length > MAX_JOURNAL_BYTES) throw sessionError('RCL_SESSION_JOURNAL_LIMIT');
-  const fd = fs.openSync(file, create ? 'wx' : 'a', 0o600);
-  try {
+  const currentBytes = previous ? previous.size : 0n;
+  if (currentBytes + BigInt(bytes.length) > BigInt(MAX_JOURNAL_BYTES)) throw sessionError('RCL_SESSION_JOURNAL_LIMIT');
+  const checkAppendedFile = previous && (fd => {
+    const stamped = fs.fstatSync(fd, { bigint: true });
+    if (stamped.size !== currentBytes + BigInt(bytes.length)) {
+      throw sessionError('RCL_SESSION_JOURNAL_SOURCE_CHANGED');
+    }
+    return stamped;
+  });
+  const stamp = writeSyncedFile(file, previous ? APPEND_EXISTING : 'wx', fd => {
+    if (previous && (!sameJournalStamp(previous, fs.fstatSync(fd, { bigint: true })) || !sameJournalStamp(previous, journalFileStamp(file)))) {
+      throw sessionError('RCL_SESSION_JOURNAL_SOURCE_CHANGED');
+    }
     let offset = 0;
     while (offset < bytes.length) {
       const written = fs.writeSync(fd, bytes, offset, bytes.length - offset);
       if (written <= 0) throw sessionError('RCL_SESSION_JOURNAL_WRITE_FAILED');
       offset += written;
     }
-    fs.fsyncSync(fd);
-  } finally { fs.closeSync(fd); }
-  if (create) syncDirectory(path.dirname(file));
-  return bytes;
+  }, checkAppendedFile);
+  if (previous) return { bytes, stamp: settledJournalStamp(file, stamp, 'RCL_SESSION_JOURNAL_SOURCE_CHANGED') };
+  syncDirectory(path.dirname(file));
+  return { bytes };
 }
 
 function readBackupAsset(file, expected, maxBytes = Infinity) {
@@ -225,7 +277,8 @@ function reserveExport(target, operation) {
 }
 
 function requestKey(value) {
-  if (typeof value !== 'string' || !value.length || value.length > 256 || value.includes('\0')) throw sessionError('RCL_SESSION_REQUEST_ID_REQUIRED');
+  if (typeof value !== 'string' || !value.length || value.length > 256 || value.includes('\0')
+      || Buffer.from(value, 'utf8').toString('utf8') !== value) throw sessionError('RCL_SESSION_REQUEST_ID_REQUIRED');
   return value;
 }
 
@@ -477,11 +530,20 @@ async function openDurableSession(directory, options, backupFiles) {
     : createRealitySession(program, { stateRootAlgorithm: algorithm });
   // The daemon owns an OS lock for the entire read/replay/append lifetime.
   const nativeOptions = { ...options.native, bytecode, lockPath: path.join(storage, '.writer.lock') };
+  const records = [];
   const requests = new Map();
   const journalHash = createHash('sha256');
-  let engine, journal, head, genesisRoot, initialStateRoot, revision = 0, sessionId, recovery = null, closing = false, poisoned = false;
+  let engine, journal, journalStamp, head, genesisRoot, initialStateRoot, revision = 0, sessionId, recovery = null, closing = false, poisoned = false;
   let legacyGenesis = false, baseRevision = 0;
+  let stateBeforeCommit;
   let pending = Promise.resolve();
+  function recordCommit(requestId, record) {
+    requests.set(requestId, records.length);
+    records.push(record);
+    head = record;
+    revision = record.sequence;
+  }
+  const committedStateRoot = () => revision === 0 ? initialStateRoot : head.afterStateRoot;
   const admitJournal = nativeInitialStateRoot => {
     initialStateRoot = nativeInitialStateRoot;
     if (backupFiles) {
@@ -507,9 +569,11 @@ async function openDurableSession(directory, options, backupFiles) {
         initialStateRoot, stateRootAlgorithm: algorithm,
         compilation: compilation.evidence,
       });
-      appendRecord(journalPath, head, true);
+      appendRecord(journalPath, head);
     }
+    journalStamp = journalFileStamp(journalPath);
     journal = readJournal(journalPath, backupFiles?.['journal.jsonl']);
+    if (!sameJournalStamp(journalStamp, journalFileStamp(journalPath))) throw sessionError('RCL_SESSION_JOURNAL_SOURCE_CHANGED');
     if (checkpoint) {
       const expected = backupFiles?.[CHECKPOINT_MANIFEST] ?? { bytes: checkpoint.bytes.length, sha256: checkpoint.root };
       if (!readBackupAsset(path.join(storage, CHECKPOINT_MANIFEST), expected, MAX_CHECKPOINT_MANIFEST_BYTES).equals(checkpoint.bytes)) {
@@ -557,10 +621,10 @@ async function openDurableSession(directory, options, backupFiles) {
           || record.resultRoot !== resultIdentity(program.programRoot, record.result, revision, record.format)
           || commandIdentity(program.programRoot, record.result.command, revision) !== commandIdentity(program.programRoot, command, revision)
           || semanticStateRootForAlgorithm(record.result.state, algorithm) !== record.afterStateRoot
-          || record.beforeStateRoot !== (revision === 0 ? genesis.initialStateRoot : head.afterStateRoot)) {
+          || record.beforeStateRoot !== committedStateRoot()) {
         throw sessionError('RCL_SESSION_JOURNAL_COMMAND_BINDING_MISMATCH');
       }
-      revision++; head = record; requests.set(requestId, record);
+      recordCommit(requestId, record);
     };
     for (let index = 1; index < prefix.length; index++) admit(prefix[index]);
     if (checkpoint) {
@@ -568,17 +632,16 @@ async function openDurableSession(directory, options, backupFiles) {
         const segment = readArchive(index);
         const expected = checkpointResume({ root: checkpoint.archives[index].checkpointRoot, manifest: {
           revision, journalRoot: head.root, sessionId, programRoot: program.programRoot,
-          stateRoot: revision === 0 ? initialStateRoot : head.afterStateRoot, stateRootAlgorithm: algorithm,
+          stateRoot: committedStateRoot(), stateRootAlgorithm: algorithm,
         } });
         verifyRecord(segment[0]);
         if (segment[0].root !== expected.root) throw sessionError('RCL_SESSION_CHECKPOINT_ARCHIVE_BOUNDARY_MISMATCH');
         for (let entry = 1; entry < segment.length; entry++) admit(segment[entry]);
       }
-      const admittedState = revision === 0 ? initialStateRoot : head.afterStateRoot;
       if (legacyGenesis || checkpoint.manifest.revision !== revision
           || checkpoint.manifest.genesisRoot !== genesisRoot || checkpoint.manifest.initialStateRoot !== initialStateRoot
           || checkpoint.manifest.journalRoot !== head.root || checkpoint.manifest.sessionId !== sessionId
-          || checkpoint.manifest.stateRoot !== admittedState) throw sessionError('RCL_SESSION_CHECKPOINT_PREFIX_BINDING_MISMATCH');
+          || checkpoint.manifest.stateRoot !== committedStateRoot()) throw sessionError('RCL_SESSION_CHECKPOINT_PREFIX_BINDING_MISMATCH');
       baseRevision = revision;
       for (let index = 1; index < journal.records.length; index++) admit(journal.records[index]);
     }
@@ -601,8 +664,8 @@ async function openDurableSession(directory, options, backupFiles) {
     // The locked journal prefix and caller pins are admitted before executing
     // commands. Each replayed result must still independently reproduce its
     // receipt and after-state root.
-    for (const record of requests.values()) {
-      if (restored && record.sequence <= baseRevision) continue;
+    for (let index = restored ? baseRevision : 0; index < records.length; index++) {
+      const record = records[index];
       const result = await engine.invoke(record.command);
       if (resultIdentity(program.programRoot, result, record.expectedRevision, record.format) !== record.resultRoot
           || record.afterStateRoot !== result.afterRoot) throw sessionError('RCL_SESSION_REPLAY_MISMATCH');
@@ -614,15 +677,20 @@ async function openDurableSession(directory, options, backupFiles) {
       const backupPath = path.join(storage, `recovery-tail-${randomUUID()}.bin`);
       regularFile(journalPath);
       const fd = fs.openSync(journalPath, 'r+');
+      let recovered;
       try {
         // Verify the same file descriptor used for truncation after the
         // asynchronous replay. The saved tail belongs to this exact snapshot.
-        if (!readJournalSnapshot(fd).equals(journal.bytes)) throw sessionError('RCL_SESSION_RECOVERY_SOURCE_CHANGED');
+        if (!sameJournalStamp(journalStamp, fs.fstatSync(fd, { bigint: true })) || !readJournalSnapshot(fd).equals(journal.bytes)) {
+          throw sessionError('RCL_SESSION_RECOVERY_SOURCE_CHANGED');
+        }
         immutableAsset(backupPath, journal.tail);
         syncDirectory(storage);
         fs.ftruncateSync(fd, journal.completeLength);
         fs.fsyncSync(fd);
+        recovered = fs.fstatSync(fd, { bigint: true });
       } finally { fs.closeSync(fd); }
+      journalStamp = settledJournalStamp(journalPath, recovered, 'RCL_SESSION_RECOVERY_SOURCE_CHANGED');
       recovery = { discardedIncompleteBytes: journal.tail.length, backupPath, verifiedPrefixRoot: head.root };
     }
     journalHash.update(journal.bytes.subarray(0, journal.completeLength));
@@ -631,8 +699,15 @@ async function openDurableSession(directory, options, backupFiles) {
 
   const snapshot = () => {
     if (poisoned || closing) throw sessionError('RCL_SESSION_CLOSED_OR_DURABILITY_UNCERTAIN');
+    const nativeSnapshot = engine.snapshot();
+    // The native STEP response can advance state before the journal append completes.
+    if (stateBeforeCommit) {
+      nativeSnapshot.state = structuredClone(stateBeforeCommit.state);
+      nativeSnapshot.stateRoot = stateBeforeCommit.stateRoot;
+    }
     return {
-      ...engine.snapshot(), revision, journalRoot: head.root, sessionId, directory: storage, recovery,
+      ...nativeSnapshot, revision, journalRoot: head.root, sessionId, directory: storage,
+      recovery: recovery ? { ...recovery } : null,
       ...(checkpoint ? {
         checkpointRoot: checkpoint.root, checkpointRevision: baseRevision,
         checkpointArchiveSegments: checkpoint.archives.length, checkpointRestored: restored !== null,
@@ -678,14 +753,13 @@ async function openDurableSession(directory, options, backupFiles) {
         if (poisoned) throw sessionError('RCL_SESSION_DURABILITY_UNCERTAIN');
         if (expectedJournalRoot !== undefined && expectedJournalRoot !== head.root) throw sessionError('RCL_SESSION_EXPECTED_HEAD_MISMATCH');
         if (fromRevision > revision + 1) throw sessionError('RCL_SESSION_HISTORY_RANGE_INVALID');
-        const records = [...requests.values()];
         const entries = structuredClone(records.slice(fromRevision - 1, fromRevision - 1 + limit));
         const next = fromRevision + entries.length;
         const core = {
           format: checkpoint?.chained ? RCL_SESSION_CHECKPOINT_CHAIN_HISTORY_FORMAT
             : checkpoint ? RCL_SESSION_CHECKPOINT_HISTORY_FORMAT : candidate ? RCL_SESSION_HISTORY_V3_CANDIDATE_FORMAT : RCL_SESSION_HISTORY_FORMAT,
           sessionId, programRoot: program.programRoot,
-          revision, journalRoot: head.root, stateRoot: engine.snapshot().stateRoot,
+          revision, journalRoot: head.root, stateRoot: committedStateRoot(),
           stateRootAlgorithm: algorithm, fromRevision, limit,
           previousRoot: fromRevision === 1 ? genesisRoot : records[fromRevision - 2].root,
           nextRevision: next <= revision ? next : null, entries,
@@ -704,13 +778,12 @@ async function openDurableSession(directory, options, backupFiles) {
       catch (error) { return Promise.reject(error); }
       const operation = pending.then(() => {
         if (poisoned) throw sessionError('RCL_SESSION_DURABILITY_UNCERTAIN');
-        const captured = engine.snapshot();
         const { assets, files } = captureExport();
         const core = {
           format: checkpoint?.chained ? RCL_SESSION_CHECKPOINT_CHAIN_BACKUP_FORMAT
             : checkpoint ? RCL_SESSION_CHECKPOINT_BACKUP_FORMAT : candidate ? RCL_SESSION_BACKUP_V3_CANDIDATE_FORMAT : RCL_SESSION_BACKUP_FORMAT,
           sessionId, revision, programRoot: program.programRoot,
-          journalRoot: head.root, stateRoot: captured.stateRoot, stateRootAlgorithm: captured.stateRootAlgorithm,
+          journalRoot: head.root, stateRoot: committedStateRoot(), stateRootAlgorithm: algorithm,
           files,
           ...(checkpoint ? { checkpointRoot: checkpoint.root, checkpointRevision: baseRevision } : {}),
           ...(checkpoint?.chained ? { checkpointArchiveSegments: checkpoint.archives.length } : {}),
@@ -783,7 +856,7 @@ async function openDurableSession(directory, options, backupFiles) {
           if (name !== 'journal.jsonl' && name !== CHECKPOINT_MANIFEST) immutableAsset(path.join(target, name), content);
         }
         immutableAsset(path.join(target, checkpointArchiveName(archives ? archives.length - 1 : 0)), assets['journal.jsonl']);
-        appendRecord(path.join(target, 'journal.jsonl'), resume, true);
+        appendRecord(path.join(target, 'journal.jsonl'), resume);
         immutableAsset(path.join(target, CHECKPOINT_MANIFEST), bytes);
         syncDirectory(target); syncDirectory(path.dirname(target));
         return {
@@ -808,14 +881,16 @@ async function openDurableSession(directory, options, backupFiles) {
       } catch (error) { return Promise.reject(error); }
       const operation = pending.then(async () => {
         if (poisoned) throw sessionError('RCL_SESSION_DURABILITY_UNCERTAIN');
-        const existing = requests.get(requestId);
-        if (existing) {
+        const existingIndex = requests.get(requestId);
+        if (existingIndex !== undefined) {
+          const existing = records[existingIndex];
           if (commandIdentity(program.programRoot, existing.command, existing.expectedRevision, commandFormat) !== commandRoot) throw sessionError('RCL_SESSION_IDEMPOTENCY_CONFLICT');
           return { receipt: structuredClone(existing), result: structuredClone(existing.result), replayed: true };
         }
         if (expectedRevision !== revision) throw sessionError('RCL_SESSION_REVISION_CONFLICT');
         if (revision - baseRevision >= MAX_COMMANDS) throw sessionError('RCL_SESSION_JOURNAL_LIMIT');
-        const beforeStateRoot = engine.snapshot().stateRoot;
+        stateBeforeCommit = engine.snapshot();
+        const beforeStateRoot = stateBeforeCommit.stateRoot;
         let result, record, uncertain = false;
         try {
           try { result = await engine.invoke(command); }
@@ -833,8 +908,10 @@ async function openDurableSession(directory, options, backupFiles) {
             stateRootAlgorithm: algorithm,
           });
           if (reference && resultIdentity(program.programRoot, await reference.invoke(command), revision, commandFormat) !== record.resultRoot) throw sessionError('RCL_SESSION_REFERENCE_REPLAY_MISMATCH');
-          journalHash.update(appendRecord(journalPath, record));
-          head = record; revision++; requests.set(requestId, record);
+          const appended = appendRecord(journalPath, record, journalStamp);
+          journalHash.update(appended.bytes);
+          journalStamp = appended.stamp;
+          recordCommit(requestId, record);
           const acknowledged = { receipt: structuredClone(record), result: structuredClone(result), replayed: false };
           return acknowledged;
         } catch (error) {
@@ -843,7 +920,7 @@ async function openDurableSession(directory, options, backupFiles) {
           // writer; reopening verifies/replays the durable prefix before a retry.
           poisoned = true; await engine.close();
           throw sessionError('RCL_SESSION_DURABILITY_UNCERTAIN', error.message, { cause: error.code });
-        }
+        } finally { stateBeforeCommit = undefined; }
       });
       pending = operation.catch(() => {});
       return operation;

@@ -47,6 +47,14 @@ test('doctor reports runtime and explicit compiler boundaries', () => {
   assert.equal(payload.summary.fail, 0);
   assert.equal(payload.researchReadiness.versionPromotionFrozen, true);
   assert.equal(payload.checks.find(check => check.id === 'research-maturity').status, 'warn');
+  if (process.platform === 'linux' && process.arch === 'x64') {
+    const native = payload.checks.find(check => check.id === 'host-native-tools');
+    assert.equal(native.status, 'pass');
+    for (const name of ['rclvm', 'rclc']) {
+      const expected = fs.existsSync(path.join(ROOT, 'native', name)) ? `native/${name}` : `native/linux/${name}`;
+      assert.ok(native.detail.includes(expected));
+    }
+  }
 });
 
 test('check accepts the canonical hello-reality example without execution', () => {
@@ -78,13 +86,16 @@ test('unhandled advanced commands delegate to the existing CLI', () => {
 
 test('portable-run exposes real WASI native-core execution through the public CLI', () => {
   const result = invoke(['portable-run', 'wasm-vm', 'examples/universal-stress/expansion-wave1/algorithm.rcl']);
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
   const payload = JSON.parse(result.stdout);
   assert.equal(payload.ok, true);
   assert.equal(payload.target, 'wasm-vm');
   assert.equal(payload.result.state['result.gcd'], 21);
   assert.equal(payload.result.stateRootVerified, true);
+  assert.equal(payload.targetBinding.os, 'WASI');
+  assert.equal(payload.targetBinding.arch, 'wasm32');
   assert.equal(payload.targetBinding.binary.path, 'native/wasi/rclvm.wasm');
+  assert.equal(payload.targetBinding.compilerBinary.path, process.platform === 'linux' ? 'native/linux/rclc' : 'native/rclc.exe');
 });
 
 test('portable-run rejects unknown targets, surplus flags and invalid source with structured failures', () => {
@@ -100,5 +111,21 @@ test('portable-run rejects unknown targets, surplus flags and invalid source wit
     const file = path.join(directory, 'invalid.rcl'); fs.writeFileSync(file, 'not a reality');
     const result = invoke(['portable-run', 'wasm-vm', file]);
     assert.equal(result.status, 1); assert.equal(JSON.parse(result.stdout).ok, false);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+test('check and portable-run reject invalid UTF-8 source with structured diagnostics', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-cli-public-utf8-'));
+  const file = path.join(directory, 'source.rcl');
+  try {
+    fs.writeFileSync(file, Buffer.concat([
+      Buffer.from('reality InvalidEncoding { facet text : Text = "'), Buffer.from([0x80]), Buffer.from('" }'),
+    ]));
+    const check = invoke(['check', file]);
+    assert.equal(check.status, 1);
+    assert.equal(JSON.parse(check.stdout).diagnostics[0].code, 'RCL_SOURCE_UTF8_INVALID');
+    const run = invoke(['portable-run', 'wasm-vm', file]);
+    assert.equal(run.status, 1);
+    assert.equal(JSON.parse(run.stdout).code, 'RCL_SOURCE_UTF8_INVALID');
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });

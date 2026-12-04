@@ -8,11 +8,21 @@ import {createHash,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
 import {performance} from 'node:perf_hooks';
+import {publishBytecode} from './native-bytecode-output.mjs';
+import {ensureNativeCompilerOutputIsSeparate, validateNativeCompilerArtifact} from './native-vm.mjs';
 import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
+import {readUtf8File} from './utf8-file.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const relative=file=>path.relative(ROOT,file).replaceAll('\\','/');
 const describe=file=>({path:relative(file),sha256:sha(fs.readFileSync(file))});
 const html='<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><title>RCL 浏览器运行环境</title><body><output id="runtime-status">加载运行环境</output><script type="module" src="./runtime.mjs"></script></body></html>';
+
+function requireValidStdout(observed) {
+  if (observed.invalidStdoutUtf8) {
+    const code = 'RCL_BROWSER_WASI_OUTPUT_UTF8_INVALID';
+    throw Object.assign(new Error(code), { code });
+  }
+}
 
 async function loadDriver(requested){
   const require=createRequire(import.meta.url);let file;
@@ -30,12 +40,15 @@ export async function createArtifactBrowserTarget(options={}){
     'C:/Program Files/Microsoft/Edge/Application/msedge.exe',driver.chromium.executablePath()].filter(Boolean);
   const browserPath=candidates.find(file=>fs.existsSync(file));if(!browserPath)throw new Error('RCL_BROWSER_EXECUTABLE_MISSING');
   const wasm=path.resolve(options.vmPath??path.join(ROOT,'native/wasi/rclvm.wasm')),compilerWasm=path.resolve(options.compilerWasmPath??path.join(ROOT,'native/wasi-compiler/rclc.wasm')),compilerArtifact=path.resolve(options.compilerArtifactPath??path.join(ROOT,'selfhost/compiler.rbc')),shim=path.join(ROOT,'src/vendor/browser-wasi-shim');
+  const vmBytes = fs.readFileSync(wasm), vmHash = sha(vmBytes);
+  const compilerWasmBytes = fs.readFileSync(compilerWasm), compilerWasmHash = sha(compilerWasmBytes);
+  const compilerSeed = fs.readFileSync(compilerArtifact), compilerSeedHash = sha(compilerSeed);
   const provenance=JSON.parse(fs.readFileSync(path.join(shim,'PROVENANCE.json'),'utf8'));
   for(const item of provenance.files)if(sha(fs.readFileSync(path.join(shim,item.path)))!==item.sha256)throw new Error('RCL_BROWSER_SHIM_SOURCE_DRIFT:'+item.path);
   const prefix='/'+randomUUID()+'/',routes=new Map([[prefix,{bytes:Buffer.from(html),type:'text/html; charset=utf-8'}],
     [prefix+'runtime.mjs',{bytes:fs.readFileSync(path.join(ROOT,'src/browser-runtime-page.mjs')),type:'text/javascript'}],
-    [prefix+'vm.wasm',{bytes:fs.readFileSync(wasm),type:'application/wasm'}],
-    [prefix+'compiler.wasm',{bytes:fs.readFileSync(compilerWasm),type:'application/wasm'}]]);
+    [prefix+'vm.wasm',{bytes:vmBytes,type:'application/wasm'}],
+    [prefix+'compiler.wasm',{bytes:compilerWasmBytes,type:'application/wasm'}]]);
   for(const file of provenance.files.filter(item=>item.path.endsWith('.js')))routes.set(prefix+'shim/'+file.path,{bytes:fs.readFileSync(path.join(shim,file.path)),type:'text/javascript'});
   const server=http.createServer((request,response)=>{
     const route=routes.get(request.url);if(request.method!=='GET'||!route){response.writeHead(404);response.end();return;}
@@ -44,57 +57,92 @@ export async function createArtifactBrowserTarget(options={}){
   });
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
   const origin='http://127.0.0.1:'+server.address().port;
-  let browserServer,browser,context,page,busy=false,disposed=false;
-  async function close(){disposed=true;await browser?.close();await browserServer?.close();await new Promise(resolve=>server.close(resolve));}
+  let browserServer, browser, context, page, active, disposed;
+  async function runExclusive(run) {
+    if (disposed) throw new Error('RCL_BROWSER_TARGET_CLOSED');
+    if (active) throw new Error('RCL_BROWSER_BACKPRESSURE');
+    active = (async () => run())();
+    try { return await active; }
+    finally { active = undefined; }
+  }
+  function close() {
+    return disposed ??= (async () => {
+      await active?.catch(() => {});
+      try { await browser?.close(); }
+      finally {
+        try { await browserServer?.close(); }
+        finally { await new Promise(resolve => server.close(resolve)); }
+      }
+    })();
+  }
   try{
     browserServer=await driver.chromium.launchServer({executablePath:browserPath,headless:true,host:'127.0.0.1'});
     browser=await driver.chromium.connect(browserServer.wsEndpoint());context=await browser.newContext();
     await context.route('**/*',route=>new URL(route.request().url()).origin===origin?route.continue():route.abort());
     page=await context.newPage();await page.goto(origin+prefix);await page.waitForFunction(()=>window.rclBrowserRuntime?.ready===true);
     const initial=await page.evaluate(()=>({pageToken:window.rclBrowserRuntime.pageToken,wasmHash:window.rclBrowserRuntime.wasmHash,compilerHash:window.rclBrowserRuntime.compilerHash,userAgent:navigator.userAgent}));
-    if(initial.wasmHash!==sha(fs.readFileSync(wasm))||initial.compilerHash!==sha(fs.readFileSync(compilerWasm)))throw new Error('RCL_BROWSER_VM_ARTIFACT_MISMATCH');
+    if(initial.wasmHash!==vmHash||initial.compilerHash!==compilerWasmHash)throw new Error('RCL_BROWSER_VM_ARTIFACT_MISMATCH');
     const browserPid=browserServer.process().pid;
+    async function execute(bytes, artifactHash, sourceRoot) {
+      const started = performance.now(), nonce = randomUUID();
+      const observed=await page.evaluate(input=>window.rclBrowserRuntime.execute(input),{bytes:Array.from(bytes),artifactHash,nonce});
+      if(observed.nonce!==nonce||observed.artifactHash!==artifactHash||observed.wasmHash!==initial.wasmHash||observed.executionOwner!=='RCL_C_VM_BROWSER_WEBASSEMBLY')throw new Error('RCL_BROWSER_EXECUTION_BINDING');
+      requireValidStdout(observed);
+      if(observed.exitCode!==0){let rejected;try{rejected=JSON.parse(observed.stdout);}catch{}const error=new Error(observed.stdout+'\n'+observed.stderr);
+        error.code=rejected?.code??/\b(RCL_NATIVE_[A-Z_]+)\b/u.exec(observed.stderr)?.[1]??'RCL_BROWSER_NATIVE_REJECTED';throw error;}
+      const payload=JSON.parse(observed.stdout);
+      if(payload.status!=='ok'){const error=new Error(observed.stdout+'\n'+observed.stderr);error.code=payload.code??'RCL_BROWSER_NATIVE_REJECTED';throw error;}
+      const result=verifyNativeSemanticStateRoot(payload,{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});
+      if(result.sourceRoot!==sourceRoot)throw new Error('RCL_BROWSER_SOURCE_ROOT_MISMATCH');
+      return{result,ms:performance.now()-started,browserTrace:{...observed,stdout:undefined,stderr:undefined,browserPid,sourceRoot}};
+    }
+    function withArtifact(file, sourceRoot, run) {
+      return runExclusive(() => {
+        if (!/^[0-9a-f]{64}$/u.test(sourceRoot ?? '')) throw new Error('RCL_BROWSER_SOURCE_ROOT_REQUIRED');
+        const bytes = fs.readFileSync(file);
+        return run(bytes, sha(bytes));
+      });
+    }
     return{environment:'browser',binding:{context:'browser',execution:'Actual headless Chromium browser compiling RCL source and executing the native C VM through WebAssembly and WASI Preview 1',
-        os:'Browser',hostPlatform:process.platform,arch:'wasm32',compilerLocation:'Browser window executing RCL-authored compiler RBC',compilerBinary:describe(compilerWasm),compilerArtifact:describe(compilerArtifact),
-        binary:describe(wasm),executionRealm:'browser-window',vmArchitecture:'wasm32',browser:{binaryPath:browserPath,sha256:sha(fs.readFileSync(browserPath)),version:browser.version(),pid:browserPid,userAgent:initial.userAgent},
+        os:'Browser',hostPlatform:process.platform,arch:'wasm32',compilerLocation:'Browser window executing RCL-authored compiler RBC',
+        compilerBinary:{path:relative(compilerWasm),sha256:compilerWasmHash},compilerArtifact:{path:relative(compilerArtifact),sha256:compilerSeedHash},
+        binary:{path:relative(wasm),sha256:vmHash},executionRealm:'browser-window',vmArchitecture:'wasm32',browser:{binaryPath:browserPath,sha256:sha(fs.readFileSync(browserPath)),version:browser.version(),pid:browserPid,userAgent:initial.userAgent},
         driver:{binaryPath:driver.file,sha256:driver.sha256,version:driver.version},shim:describe(path.join(shim,'PROVENANCE.json')),
         runtimeOwner:'RCL_C_VM_BROWSER_WEBASSEMBLY',nodeWasiExecutionUsed:false,hostedDeploymentClaimed:false,securitySandboxClaimed:false},
-      async compile(source,output){
-        if(disposed)throw new Error('RCL_BROWSER_TARGET_CLOSED');if(busy)throw new Error('RCL_BROWSER_BACKPRESSURE');
-        const started=performance.now(),text=fs.readFileSync(source,'utf8'),sourceHash=sha(text),bytes=fs.readFileSync(compilerArtifact),nonce=randomUUID();
-        busy=true;
-        try{
-          const observed=await page.evaluate(input=>window.rclBrowserRuntime.compile(input),{source:text,sourceHash,compilerBytes:Array.from(bytes),compilerArtifactHash:sha(bytes),nonce});
-          if(observed.nonce!==nonce||observed.sourceHash!==sourceHash||observed.compilerHash!==initial.compilerHash||observed.compilerArtifactHash!==sha(bytes)||observed.executionOwner!=='RCL_COMPILER_RBC_BROWSER_WEBASSEMBLY')throw new Error('RCL_BROWSER_COMPILER_BINDING');
-          if(observed.exitCode!==0||!observed.bytecode){const error=new Error(observed.stdout+'\n'+observed.stderr);error.code='RCL_BROWSER_COMPILE_REJECTED';throw error;}
-          const bytecode=Buffer.from(observed.bytecode);if(sha(bytecode)!==observed.artifactHash)throw new Error('RCL_BROWSER_COMPILER_OUTPUT_BINDING');
-          const compilerMetrics=JSON.parse(observed.stdout);if(compilerMetrics.status!=='ok'||compilerMetrics.bytes!==bytecode.length||!(compilerMetrics.executedInstructions>0))throw new Error('RCL_BROWSER_COMPILER_METRICS');
-          fs.writeFileSync(output,bytecode);return{bytecode,ms:performance.now()-started,browserCompileTrace:{...observed,bytecode:undefined,stdout:undefined,stderr:undefined,browserPid,compilerMetrics}};
-        }finally{busy=false;}
-      },
-      async execute(file,sourceRoot){
-        if(disposed)throw new Error('RCL_BROWSER_TARGET_CLOSED');if(busy)throw new Error('RCL_BROWSER_BACKPRESSURE');
-        if(!/^[0-9a-f]{64}$/u.test(sourceRoot??''))throw new Error('RCL_BROWSER_SOURCE_ROOT_REQUIRED');
-        const started=performance.now(),bytes=fs.readFileSync(file),artifactHash=sha(bytes),nonce=randomUUID();busy=true;
-        try{
-          const observed=await page.evaluate(input=>window.rclBrowserRuntime.execute(input),{bytes:Array.from(bytes),artifactHash,nonce});
-          if(observed.nonce!==nonce||observed.artifactHash!==artifactHash||observed.wasmHash!==initial.wasmHash||observed.executionOwner!=='RCL_C_VM_BROWSER_WEBASSEMBLY')throw new Error('RCL_BROWSER_EXECUTION_BINDING');
-          if(observed.exitCode!==0){let rejected;try{rejected=JSON.parse(observed.stdout);}catch{}const error=new Error(observed.stdout+'\n'+observed.stderr);
-            error.code=rejected?.code??/\b(RCL_NATIVE_[A-Z_]+)\b/u.exec(observed.stderr)?.[1]??'RCL_BROWSER_NATIVE_REJECTED';throw error;}
-          const payload=JSON.parse(observed.stdout);
-          if(payload.status!=='ok'){const error=new Error(observed.stdout+'\n'+observed.stderr);error.code=payload.code??'RCL_BROWSER_NATIVE_REJECTED';throw error;}
-          const result=verifyNativeSemanticStateRoot(payload,{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});
-          if(result.sourceRoot!==sourceRoot)throw new Error('RCL_BROWSER_SOURCE_ROOT_MISMATCH');
-          return{result,ms:performance.now()-started,browserTrace:{...observed,stdout:undefined,stderr:undefined,browserPid,sourceRoot}};
-        }finally{busy=false;}
-      },
-      async verifyReset(file,sourceRoot){
-        const first=await this.execute(file,sourceRoot),next=await this.execute(file,sourceRoot);
+      compile: (source, output) => runExclusive(async () => {
+        const inputs = [source, compilerArtifact, compilerWasm, wasm];
+        ensureNativeCompilerOutputIsSeparate(output, inputs);
+        const started=performance.now(),text=readUtf8File(source),sourceHash=sha(text),nonce=randomUUID();
+        const observed=await page.evaluate(input=>window.rclBrowserRuntime.compile(input),{source:text,sourceHash,compilerBytes:Array.from(compilerSeed),compilerArtifactHash:compilerSeedHash,nonce});
+        if(observed.nonce!==nonce||observed.sourceHash!==sourceHash||observed.compilerHash!==compilerWasmHash||observed.compilerArtifactHash!==compilerSeedHash||observed.executionOwner!=='RCL_COMPILER_RBC_BROWSER_WEBASSEMBLY')throw new Error('RCL_BROWSER_COMPILER_BINDING');
+        requireValidStdout(observed);
+        if(observed.exitCode!==0||!observed.bytecode){const error=new Error(observed.stdout+'\n'+observed.stderr);error.code='RCL_BROWSER_COMPILE_REJECTED';throw error;}
+        const bytecode=Buffer.from(observed.bytecode);if(sha(bytecode)!==observed.artifactHash)throw new Error('RCL_BROWSER_COMPILER_OUTPUT_BINDING');
+        const metricsCode = 'RCL_BROWSER_COMPILER_METRICS';
+        let compilerMetrics;
+        try { compilerMetrics = JSON.parse(observed.stdout); }
+        catch (cause) { throw Object.assign(new Error(metricsCode, { cause }), { code: metricsCode }); }
+        if (compilerMetrics?.status !== 'ok' || compilerMetrics.output !== '/work/output.rbc'
+          || compilerMetrics.bytes !== bytecode.length || !Number.isSafeInteger(compilerMetrics.executedInstructions)
+          || compilerMetrics.executedInstructions <= 0) {
+          throw Object.assign(new Error(metricsCode), { code: metricsCode });
+        }
+        try { validateNativeCompilerArtifact(bytecode); }
+        catch (cause) {
+          const code = 'RCL_BROWSER_COMPILER_OUTPUT_INVALID';
+          throw Object.assign(new Error(code, { cause }), { code });
+        }
+        ensureNativeCompilerOutputIsSeparate(output, inputs);
+        publishBytecode(output,bytecode);return{bytecode,ms:performance.now()-started,browserCompileTrace:{...observed,bytecode:undefined,stdout:undefined,stderr:undefined,browserPid,compilerMetrics}};
+      }),
+      execute: (file, sourceRoot) => withArtifact(file, sourceRoot, (bytes, hash) => execute(bytes, hash, sourceRoot)),
+      verifyReset: (file, sourceRoot) => withArtifact(file, sourceRoot, async (bytes, artifactHash) => {
+        const first=await execute(bytes,artifactHash,sourceRoot),next=await execute(bytes,artifactHash,sourceRoot);
         if(first.browserTrace.pageToken!==next.browserTrace.pageToken||next.browserTrace.instance!==first.browserTrace.instance+1)throw new Error('RCL_BROWSER_INSTANCE_SEQUENCE');
-        await page.reload();await page.waitForFunction(()=>window.rclBrowserRuntime?.ready===true);const reset=await this.execute(file,sourceRoot);
+        await page.reload();await page.waitForFunction(()=>window.rclBrowserRuntime?.ready===true);const reset=await execute(bytes,artifactHash,sourceRoot);
         if(reset.browserTrace.pageToken===first.browserTrace.pageToken||reset.browserTrace.instance!==1||reset.result.stateRoot!==first.result.stateRoot)throw new Error('RCL_BROWSER_PAGE_RESET_FAILED');
         return{status:'PASS',pageResetObserved:true,browserPid,pageTokenBefore:first.browserTrace.pageToken,pageTokenAfter:reset.browserTrace.pageToken,
-          firstInstance:first.browserTrace.instance,nextInstance:next.browserTrace.instance,resetInstance:1,stateRoot:reset.result.stateRoot,sourceRoot,artifactHash:sha(fs.readFileSync(file))};
-      },dispose:close};
+          firstInstance:first.browserTrace.instance,nextInstance:next.browserTrace.instance,resetInstance:1,stateRoot:reset.result.stateRoot,sourceRoot,artifactHash};
+      }),dispose:close};
   }catch(error){await close();throw error;}
 }

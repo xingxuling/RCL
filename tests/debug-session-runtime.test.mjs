@@ -14,6 +14,7 @@ import {
   runExecutionTrace,
   normalizeDebugConfig,
   buildDebugSessionFromTrace,
+  querySourceMapRuntime,
   runDebugSession,
   stepDebugSession,
   writeDebugSessionReports,
@@ -53,6 +54,56 @@ test('P4.1 Debug Session Runtime builds breakpointed frames and variable windows
   assert.ok(session.breakpointHitCount > 0);
   assert.equal(session.cursorVariableWindow.variables['app.session'].valueKind, 'Record');
   assert.equal(session.cursorVariableWindow.watches.find(item => item.id === 'watch-session').available, true);
+});
+
+test('debug source selectors distinguish qualified paths and preserve filename-only matching', () => {
+  const source = 'reality SourceLocations {\n facet value : Number = 1\n}';
+  const sourceFile = path.join(PACKAGE_ROOT, 'first', 'app.rcl');
+  const sameFile = `${path.dirname(sourceFile)}/./app.rcl`;
+  const otherFile = path.join(PACKAGE_ROOT, 'second', 'app.rcl');
+  const selectors = [
+    ['exact', sameFile], ['basename', 'app.rcl'], ['different', otherFile],
+  ].map(([id, file]) => ({ id, kind: 'source-location', location: { file, line: 2 } }));
+  const debugConfig = { breakpoints: selectors, watchExpressions: selectors, stepDefaults: { startFrameIndex: 10000 } };
+  const recorded = runDebugSession({ source, sourceFile, typeModuleSources: {}, debugConfig });
+  const unnamed = runDebugSession({ source, typeModuleSources: {}, debugConfig });
+  for (const result of [recorded, unnamed]) {
+    assert.equal(result.ok, true);
+    const expected = result === recorded ? ['basename', 'exact'] : [];
+    const breakpointIds = new Set(result.session.frames.flatMap(frame => frame.breakHits.map(hit => hit.id)));
+    const traceWatchIds = new Set(result.trace.events
+      .filter(event => event.kind === 'watchpoint.hit').map(event => event.watchpointId));
+    const watchExpressionIds = result.session.cursorVariableWindow.watches.filter(watch => watch.count > 0).map(watch => watch.id);
+    assert.deepEqual([...breakpointIds].sort(), expected);
+    assert.deepEqual([...traceWatchIds].sort(), expected.map(id => `trace-${id}`));
+    assert.deepEqual(watchExpressionIds.sort(), expected);
+  }
+});
+
+test('debug source selectors recognize a file URL and its recorded filesystem path', () => {
+  const cases = [
+    ['file:///C:/recorded/src/example%20file.rcl', String.raw`C:\recorded\src\example file.rcl`, String.raw`C:\other\example file.rcl`],
+    [String.raw`C:\recorded\src\example file.rcl`, 'file:///C:/recorded/src/example%20file.rcl', '/C:/recorded/src/example file.rcl'],
+    ['file:///recorded/src/example%20file.rcl', '/recorded/src/example file.rcl', '/other/example file.rcl'],
+    ['file://server/share/example%20file.rcl', String.raw`\\server\share\example file.rcl`, '/server/share/example file.rcl'],
+  ];
+  const source = 'reality SourceUrl {\n facet value : Number = 1\n}';
+  for (const [sourceFile, equivalent, other] of cases) {
+    const bindings = [
+      ['equivalent', equivalent], ['basename', 'example file.rcl'], ['different', other], ['invalid', 'file:///bad%2Fname.rcl'],
+    ].map(([id, file]) => ({ id, kind: 'source-location', location: { file, line: 2 } }));
+    const debugConfig = { breakpoints: bindings, watchExpressions: bindings, stepDefaults: { startFrameIndex: 10000 } };
+    const result = runDebugSession({ source, sourceFile, typeModuleSources: {}, debugConfig });
+    assert.equal(result.ok, true);
+    const breakpoints = new Set(result.session.frames.flatMap(frame => frame.breakHits.map(hit => hit.id)));
+    const traceWatches = new Set(result.trace.events.filter(event => event.kind === 'watchpoint.hit').map(event => event.watchpointId));
+    const watchExpressions = result.session.cursorVariableWindow.watches.filter(item => item.count > 0).map(item => item.id);
+    assert.deepEqual([...breakpoints].sort(), ['basename', 'equivalent'], sourceFile);
+    assert.deepEqual([...traceWatches].sort(), ['trace-basename', 'trace-equivalent'], sourceFile);
+    assert.deepEqual(watchExpressions.sort(), ['basename', 'equivalent'], sourceFile);
+    assert.equal(querySourceMapRuntime(result.sourceMapRuntime, { location: { file: equivalent, line: 2 } }).ok, true);
+    assert.equal(querySourceMapRuntime(result.sourceMapRuntime, { location: { file: other, line: 2 } }).ok, false);
+  }
 });
 
 test('P4.1 Debug Session Runtime supports semantic-node, event-kind and conditional breakpoints', () => {
@@ -102,6 +153,10 @@ test('P4.1 debug-session-run and debug-step CLI write verifiable JSON reports', 
   assert.equal(fs.existsSync(path.join(out, 'debug-session.json')), true);
   assert.equal(fs.existsSync(path.join(out, 'debug-step-next.json')), true);
   assert.ok(payload.breakpointHitCount > 0);
+  const trace = JSON.parse(fs.readFileSync(path.join(out, 'trace.json'), 'utf8'));
+  const hits = trace.events.filter(event => event.kind === 'watchpoint.hit');
+  assert.ok(hits.length > 0);
+  assert.equal(new Set(hits.map(event => `${event.watchpointId}:${event.triggeredBySeq}`)).size, hits.length);
   const stepOut = tmpdir('debug-step');
   const step = spawnSync(process.execPath, [path.join(PACKAGE_ROOT, 'src', 'cli.mjs'), 'debug-step', path.join(out, 'debug-session.json'), 'continue', stepOut], { encoding: 'utf8' });
   assert.equal(step.status, 0, step.stderr);
@@ -124,13 +179,19 @@ test('P4.1 debug-session-demo returns compact debugger evidence', () => {
 });
 
 test('P4.1 Debug Session Runtime normalizes config and keeps deterministic session roots', () => {
-  const normalized = normalizeDebugConfig({ breakpoints: [{ facet: 'app.session' }], watches: [{ facet: 'app.session' }] });
+  const normalized = normalizeDebugConfig({
+    breakpoints: [{ facet: 'app.session' }],
+    watches: [{ facet: 'app.session' }],
+    traceWatchpoints: [{ id: 'explicit', facet: 'app.session' }],
+  });
   assert.equal(normalized.breakpoints[0].kind, 'facet');
   assert.equal(normalized.watchExpressions[0].kind, 'facet');
+  assert.deepEqual(normalizeDebugConfig(normalized), normalized);
   const traceResult = runExecutionTrace({ source: DEFAULT_DEBUG_REPLAY_SOURCE, typeModuleSources: DEFAULT_DEBUG_REPLAY_TYPE_MODULES, watchpoints: normalized.traceWatchpoints });
   assert.equal(traceResult.ok, true);
   const a = buildDebugSessionFromTrace(traceResult.trace, normalized);
   const b = buildDebugSessionFromTrace(JSON.parse(JSON.stringify(traceResult.trace)), JSON.parse(JSON.stringify(normalized)));
+  assert.deepEqual(a.config.traceWatchpoints.map(watchpoint => watchpoint.id), ['explicit', 'trace-bp:1']);
   assert.equal(a.sessionRoot, b.sessionRoot);
   assert.equal(a.breakpointHitCount, b.breakpointHitCount);
 });

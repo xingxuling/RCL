@@ -2,13 +2,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { readUtf8JsonFile } from './utf8-file.mjs';
 import {
   DEFAULT_DEBUG_REPLAY_SOURCE,
   DEFAULT_DEBUG_REPLAY_TYPE_MODULES,
+  matchesDebugSourceLocation,
   runExecutionTrace,
   replayTrace,
-  RCL_EXECUTION_TRACE_FORMAT,
-  RCL_DEBUG_REPLAY_VERSION,
 } from './debug-replay-runtime.mjs';
 
 export const RCL_STEP_DEBUG_VERSION = '0.39.0-alpha.1';
@@ -41,29 +41,13 @@ function requireDebugEvidence(condition, code) {
 }
 
 function admitDebugTrace(trace) {
-  requireDebugEvidence(trace?.format === RCL_EXECUTION_TRACE_FORMAT && trace.version === RCL_DEBUG_REPLAY_VERSION && Array.isArray(trace.events), 'RCL_DEBUG_TRACE_INVALID');
-  let previous = 0;
-  for (const event of trace.events) {
-    requireDebugEvidence(event && Number.isSafeInteger(event.seq) && event.seq > previous && typeof event.kind === 'string' && event.kind.length > 0, 'RCL_DEBUG_TRACE_SEQUENCE_INVALID');
-    previous = event.seq;
-  }
   const replay = replayTrace(trace);
-  requireDebugEvidence(replay.deterministicReplay, 'RCL_DEBUG_TRACE_ROOT_MISMATCH');
-  requireDebugEvidence(trace.eventCount === trace.events.length && trace.eventKindCounts && typeof trace.eventKindCounts === 'object'
-    && !Array.isArray(trace.eventKindCounts) && sha256(trace.eventKindCounts) === sha256(replay.eventKindCounts), 'RCL_DEBUG_TRACE_COUNTS_MISMATCH');
+  requireDebugEvidence(replay.deterministicReplay, replay.failureCode);
 }
 
 function readJson(pathname, fallback = {}) {
   if (!pathname) return fallback;
-  return JSON.parse(fs.readFileSync(pathname, 'utf8'));
-}
-
-function locationEquals(source, breakpointLocation) {
-  if (!source || !breakpointLocation) return false;
-  if (breakpointLocation.file && source.file && path.basename(breakpointLocation.file) !== path.basename(source.file)) return false;
-  if (breakpointLocation.line != null && Number(breakpointLocation.line) !== Number(source.line)) return false;
-  if (breakpointLocation.column != null && Number(breakpointLocation.column) !== Number(source.column)) return false;
-  return true;
+  return readUtf8JsonFile(pathname);
 }
 
 function inferBreakpointKind(breakpoint = {}) {
@@ -110,6 +94,8 @@ export function normalizeDebugConfig(config = {}) {
       semanticNodeId: item.semanticNodeId,
       location: item.location ?? item,
     }));
+  const existingWatchpoints = new Set(traceWatchpoints.map(stableJson));
+  const newWatchpoints = convertedBreakpoints.filter(item => !existingWatchpoints.has(stableJson(item)));
   return {
     format: config.format ?? RCL_DEBUG_CONFIG_FORMAT,
     version: config.version ?? RCL_STEP_DEBUG_VERSION,
@@ -117,7 +103,7 @@ export function normalizeDebugConfig(config = {}) {
     maxFrames: config.maxFrames ?? null,
     breakpoints,
     watchExpressions,
-    traceWatchpoints: [...traceWatchpoints, ...convertedBreakpoints],
+    traceWatchpoints: [...traceWatchpoints, ...newWatchpoints],
     stepDefaults: {
       startFrameIndex: config.stepDefaults?.startFrameIndex ?? 0,
       continueTarget: config.stepDefaults?.continueTarget ?? 'next-pause',
@@ -125,13 +111,20 @@ export function normalizeDebugConfig(config = {}) {
   };
 }
 
-function matchBreakpointShape(breakpoint, event) {
-  if (!breakpoint.enabled) return false;
+function normalizeInstructionIndex(value) {
+  const index = typeof value === 'string' && value.trim() ? Number(value) : value;
+  return Number.isSafeInteger(index) && index >= 0 ? index : null;
+}
+
+export function matchBreakpointShape(breakpoint, event) {
   if (breakpoint.kind === 'facet') return event.facet === breakpoint.facet;
   if (breakpoint.kind === 'semantic-node' || breakpoint.kind === 'semantic') return event.semanticNodeId === breakpoint.semanticNodeId;
-  if (breakpoint.kind === 'source-location' || breakpoint.kind === 'location') return locationEquals(event.source, breakpoint.location ?? breakpoint);
-  if (breakpoint.kind === 'rbc-instruction') return Number(event.rbc?.instructionIndex) === Number(breakpoint.instructionIndex);
-  if (breakpoint.kind === 'event-kind') return event.kind === breakpoint.eventKind;
+  if (breakpoint.kind === 'source-location' || breakpoint.kind === 'location') return matchesDebugSourceLocation(event.source, breakpoint.location ?? breakpoint);
+  if (breakpoint.kind === 'rbc-instruction') {
+    const index = normalizeInstructionIndex(breakpoint.instructionIndex);
+    return index !== null && index === normalizeInstructionIndex(event.rbc?.instructionIndex);
+  }
+  if (breakpoint.kind === 'event-kind') return (event.kind ?? event.eventKind) === breakpoint.eventKind;
   return false;
 }
 
@@ -146,7 +139,7 @@ function evaluateBreakpointCondition(condition, event, variableIndex) {
 
 function breakpointHitsForEvent(breakpoints, event, variableIndex) {
   return breakpoints
-    .filter(breakpoint => matchBreakpointShape(breakpoint, event))
+    .filter(breakpoint => breakpoint.enabled && matchBreakpointShape(breakpoint, event))
     .filter(breakpoint => evaluateBreakpointCondition(breakpoint.condition, event, variableIndex))
     .map(breakpoint => ({
       id: breakpoint.id,
@@ -192,7 +185,7 @@ function resolveWatchExpression(watch, event, variableIndex, frameEvents) {
     return { id: watch.id, kind: watch.kind, expression: watch.eventKind, count, latest: frameEvents.filter(item => item.kind === watch.eventKind).slice(-1)[0] ?? null };
   }
   if (watch.kind === 'source-location' || watch.kind === 'location') {
-    const events = frameEvents.filter(item => locationEquals(item.source, watch.location ?? watch));
+    const events = frameEvents.filter(item => matchesDebugSourceLocation(item.source, watch.location ?? watch));
     return { id: watch.id, kind: watch.kind, expression: watch.location ?? watch, count: events.length, latest: events.slice(-1)[0] ?? null };
   }
   return { id: watch.id, kind: watch.kind, available: false, unsupported: true };
@@ -374,19 +367,26 @@ function resolveFrameForCommand(session, command = 'next') {
 }
 
 export function stepDebugSession(sessionOrPath, options = {}) {
-  const session = typeof sessionOrPath === 'string' ? JSON.parse(fs.readFileSync(sessionOrPath, 'utf8')) : sessionOrPath;
-  const trace = options.trace ?? (options.tracePath ? JSON.parse(fs.readFileSync(options.tracePath, 'utf8')) : null);
+  const session = typeof sessionOrPath === 'string' ? readUtf8JsonFile(sessionOrPath) : sessionOrPath;
+  const trace = options.trace ?? (options.tracePath != null ? readUtf8JsonFile(options.tracePath) : null);
+  if (options.tracePath != null) requireDebugEvidence(trace !== null, 'RCL_DEBUG_TRACE_INVALID');
   admitDebugSession(session, trace, options);
   return stepAdmittedDebugSession(session, trace, options);
 }
 
-function admitDebugSession(session, trace, options = {}) {
+export function verifyDebugSessionDocument(session) {
   requireDebugEvidence(session?.format === RCL_DEBUG_SESSION_FORMAT && Array.isArray(session.frames), 'RCL_DEBUG_SESSION_INVALID');
   const { sessionRoot, ...core } = session;
   requireDebugEvidence(sessionRoot === sha256(core), 'RCL_DEBUG_SESSION_ROOT_MISMATCH');
+  return session;
+}
+
+function admitDebugSession(session, trace, options = {}) {
+  verifyDebugSessionDocument(session);
+  const { sessionRoot } = session;
   if (options.expectedSessionRoot !== undefined) requireDebugEvidence(options.expectedSessionRoot === sessionRoot, 'RCL_DEBUG_EXPECTED_SESSION_ROOT_MISMATCH');
   if (options.expectedTraceRoot !== undefined) requireDebugEvidence(options.expectedTraceRoot === session.traceRoot, 'RCL_DEBUG_EXPECTED_TRACE_ROOT_MISMATCH');
-  if (trace) {
+  if (trace != null) {
     admitDebugTrace(trace);
     const rebuilt = buildAdmittedDebugSession(trace, session.config);
     requireDebugEvidence(rebuilt.sessionRoot === sessionRoot, 'RCL_DEBUG_SESSION_TRACE_MISMATCH');
@@ -467,11 +467,11 @@ export function createDebugReplayCursor(sessionOrPath, options = {}) {
 }
 
 export function runDebugSession(input = {}, options = {}) {
-  const source = input.source ?? (input.sourcePath ? fs.readFileSync(input.sourcePath, 'utf8') : DEFAULT_DEBUG_REPLAY_SOURCE);
   const debugConfig = normalizeDebugConfig(options.debugConfig ?? input.debugConfig ?? {});
   const traceInput = {
-    source,
+    source: input.source,
     sourcePath: input.sourcePath,
+    sourceFile: input.sourceFile,
     typePath: input.typePath,
     watchpoints: debugConfig.traceWatchpoints,
     nativeRuntime: input.nativeRuntime ?? options.nativeRuntime ?? {},
@@ -496,10 +496,11 @@ export function runDebugSession(input = {}, options = {}) {
   };
 }
 
-export function writeDebugSessionReports(sourcePath, typePath, outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-debug-session-')), options = {}) {
+export function writeDebugSessionReports(sourcePath, typePath, outputDir, options = {}) {
   const debugConfig = normalizeDebugConfig(options.debugConfig ?? readJson(options.debugConfigPath, {}));
   const result = runDebugSession({ sourcePath, typePath, debugConfig }, { debugConfig, nativeRuntime: options.nativeRuntime ?? {} });
   if (!result.ok) return result;
+  if (outputDir === undefined) outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-debug-session-'));
   fs.mkdirSync(outputDir, { recursive: true });
   const paths = {
     tracePath: path.join(outputDir, 'trace.json'),
@@ -541,10 +542,13 @@ export function writeDebugSessionReports(sourcePath, typePath, outputDir = fs.mk
 }
 
 export function stepDebugSessionFromFiles(sessionPath, command = 'next', outputDir = null, options = {}) {
-  const session = JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
-  const inferredTracePath = options.tracePath ?? path.join(path.dirname(sessionPath), 'trace.json');
-  const tracePath = fs.existsSync(inferredTracePath) ? inferredTracePath : null;
-  return stepDebugSession(session, { command, outputDir, tracePath });
+  const defaultTracePath = path.join(path.dirname(sessionPath), 'trace.json');
+  const tracePath = options.tracePath ?? (fs.existsSync(defaultTracePath) ? defaultTracePath : null);
+  return stepDebugSession(sessionPath, {
+    command, outputDir, tracePath,
+    expectedSessionRoot: options.expectedSessionRoot,
+    expectedTraceRoot: options.expectedTraceRoot,
+  });
 }
 
 export function runDebugSessionDemo(options = {}) {

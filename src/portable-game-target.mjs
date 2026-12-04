@@ -1,14 +1,16 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
-import {spawnSync} from 'node:child_process';
 import {compileReality} from './compiler.mjs';
 import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
+import {recordNativeControllerInvocation} from './native-controller-ledger.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
+import {withCompilerRequestFiles} from './compiler-request-files.mjs';
 import {renderRcl2DGameFrame,normalizeRcl2DGameSpec} from './game-2d-compiler.mjs';
-import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
+import {runBoundNativeProcess} from './native-vm-process.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),SOURCE='examples/runtime-hosts/game-frame.rcl';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex'),cache=new Map();
 const failure=code=>Object.assign(new Error(JSON.stringify({code})),{code});
@@ -34,27 +36,33 @@ export function projectGameFrame(state){
 }
 
 /** Native RCL program hooks in an RCL-owned fixed-step game scene. */
-export async function createPortableGameTarget(){
+export async function createPortableGameTarget({host='windows'}={}){
+  if(host!=='windows'&&host!=='linux')throw failure('RCL_GAME_HOST_UNSUPPORTED');
+  if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw failure('RCL_GAME_LINUX_X64_REQUIRED');
+  const native=createPortableNativeTarget(host,{requireSourceBinding:true});
+  const binary=path.join(ROOT,native.binding.binary.path);
+  const compilerPath=host==='linux'?path.join(ROOT,native.binding.compilerBinary.path):undefined;
+  const daemonPath=host==='linux'?path.join(ROOT,'native/linux/rclvmd'):undefined;
+  const compileOwner=host==='linux'?'RCL_COMPILER_RBC_LINUX_NATIVE':'RCL_COMPILER_RBC_WINDOWS_NATIVE';
   const source=fs.readFileSync(path.join(ROOT,SOURCE),'utf8'),sourceHash=sha(source);
-  let compiled=cache.get(sourceHash);if(!compiled){compiled=compileRealitySessionNative(source);cache.set(sourceHash,compiled);}
-  let controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode});
-  const native=createPortableNativeTarget('windows'),initial=controller.snapshot(),ledger=[];
+  const key=sourceHash+':'+native.binding.compilerBinary.sha256+':'+native.binding.compilerArtifact.sha256;
+  let compiled=cache.get(key);if(!compiled){compiled=compileRealitySessionNative(source,{compilerPath});cache.set(key,compiled);}
+  let controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode,daemonPath});
+  const initial=controller.snapshot(),ledger=[];
   let busy=false,closed=false;
-  if(!initial.native.sourceBound){await controller.close();native.dispose();throw failure('RCL_GAME_CONTROLLER_UNBOUND');}
-  async function invoke(command){
-    const index=ledger.length,before=controller.snapshot();
-    try{const result=await controller.invoke(command);ledger.push({index,command,before,result,after:controller.snapshot()});return result;}
-    catch(caught){ledger.push({index,command,before,error:{code:caught.code,message:caught.message},after:controller.snapshot()});throw caught;}
-  }
+  if(!initial.native.sourceBound||(host==='linux'&&!initial.native.stateRootsIndependentlyVerified)){await controller.close();native.dispose();throw failure('RCL_GAME_CONTROLLER_UNBOUND');}
+  const invoke = command => recordNativeControllerInvocation(controller, ledger, command);
   function ready(){if(closed)throw failure('RCL_GAME_CLOSED');if(busy)throw failure('RCL_GAME_BACKPRESSURE');}
+  async function runControl(action) {
+    ready();
+    busy = true;
+    try { return await action(); }
+    finally { busy = false; }
+  }
   function executeHook(file,sourceRoot){
-    const started=performance.now(),processResult=spawnSync(path.join(ROOT,'native/rclvm.exe'),[file],{encoding:'utf8',windowsHide:true,timeout:8000,maxBuffer:16*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}}),ended=performance.now();
-    if(processResult.error)throw processResult.error;
-    let payload;try{payload=JSON.parse(processResult.stdout);}catch{throw new Error(processResult.stderr);}
-    if(processResult.status!==0||payload.status!=='ok')throw new Error(JSON.stringify(payload));
-    const result=verifyNativeSemanticStateRoot(payload,{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});
-    if(result.sourceRoot!==sourceRoot)throw failure('RCL_GAME_SOURCE_ROOT_MISMATCH');
-    return{result,ms:ended-started,trace:{processPid:processResult.pid,status:processResult.status,signal:processResult.signal,started,ended,stdoutHash:sha(processResult.stdout),stderrHash:sha(processResult.stderr)}};
+    return runBoundNativeProcess(binary, file, sourceRoot, {
+      utf8ErrorCode: 'RCL_GAME_NATIVE_UTF8_INVALID', sourceRootErrorCode: 'RCL_GAME_SOURCE_ROOT_MISMATCH',
+    });
   }
   const binding={...native.binding,context:'game-runtime',execution:'Actual native RCL hook per fixed step, native RCL input/physics/collision commits and state-bound scene projection',
     stepMode:'deterministic-fixed-step',frameInputs:GAME_FRAME_INPUTS,physicalTimingClaimed:false,browserExecutionClaimed:false,externalEffectsClaimed:false,
@@ -63,22 +71,24 @@ export async function createPortableGameTarget(){
     controller:{sourcePath:SOURCE,sourceHash,programRoot:compileReality(source).programRoot,bytecodeHash:sha(compiled.bytecode),compilerEvidence:compiled.evidence,
       daemonRoot:initial.native.daemonRoot,daemonSourceRoot:initial.native.sourceRoot,processId:initial.native.processId}};
   const target={environment:'game-runtime',binding,
-    async compile(file,out){ready();const compilation=native.compile(file,out);return{...compilation,gameCompileTrace:{owner:'RCL_COMPILER_RBC_WINDOWS_NATIVE',sourceHash:sha(fs.readFileSync(file)),artifactHash:sha(compilation.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
+    async compile(file,out){ready();const compilation=native.compile(file,out);return{...compilation,gameCompileTrace:{owner:compileOwner,sourceHash:compilation.sourceHash,artifactHash:sha(compilation.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
     async execute(file,sourceRoot){
       ready();if(!/^[0-9a-f]{64}$/u.test(sourceRoot??''))throw failure('RCL_GAME_SOURCE_ROOT_REQUIRED');
-      const started=performance.now(),artifactHash=sha(fs.readFileSync(file)),ledgerStart=ledger.length,nonce=randomUUID(),frames=[];
+      const started=performance.now(),bytes=fs.readFileSync(file),artifactHash=sha(bytes),ledgerStart=ledger.length,nonce=randomUUID(),frames=[];
       busy=true;
       try{
         if(!controller.snapshot().state['game.enabled'])throw failure('RCL_GAME_PAUSED');
+        return await withCompilerRequestFiles(os.tmpdir(), [[artifactHash + '.rbc', bytes]], runFrames);
+      }finally{busy=false;}
+
+      async function runFrames(artifact) {
         let result;
-        // A failed hook cannot load or mutate a scene. Its native root is checked first.
-        const first=executeHook(file,sourceRoot);
-        if(first.result.sourceRoot!==sourceRoot)throw failure('RCL_GAME_SOURCE_ROOT_MISMATCH');
+        // Verify the first hook before loading the scene.
+        const first = executeHook(artifact, sourceRoot);
         const load=await invoke({rule:'loadPlugin',inputs:{'event.source_root':sourceRoot}});if(load.status!=='realized')throw failure('RCL_GAME_PLUGIN_NOT_LOADED');
         for(const[index,input]of GAME_FRAME_INPUTS.entries()){
-          if(sha(fs.readFileSync(file))!==artifactHash)throw failure('RCL_GAME_ARTIFACT_DRIFT');
-          const hook=index===0?first:executeHook(file,sourceRoot);result=hook.result;
-          if(result.sourceRoot!==sourceRoot)throw failure('RCL_GAME_SOURCE_ROOT_MISMATCH');
+          const hook = index === 0 ? first : executeHook(artifact, sourceRoot);
+          result = hook.result;
           const metric=projectGameMetric(result.state),before=controller.snapshot();
           const command={rule:'advanceFrame',inputs:{'event.source_root':sourceRoot,'event.result_root':result.stateRoot,'event.metric':metric,'event.frame':index+1,'event.horizontal':input.horizontal,'event.jump':input.jump}};
           const commit=await invoke(command);if(commit.status!=='realized')throw failure('RCL_GAME_FRAME_NOT_ADMITTED');
@@ -86,11 +96,14 @@ export async function createPortableGameTarget(){
           frames.push({index,hookMs:hook.ms,hookTrace:hook.trace,hookSourceRoot:result.sourceRoot,hookStateRoot:result.stateRoot,metric,before,commit,snapshot,scene,sceneHash:sha(JSON.stringify(scene))});
         }
         return{result,ms:performance.now()-started,gameTrace:{nonce,sourceRoot,artifactHash,load,frames,snapshot:controller.snapshot(),ledgerRange:{start:ledgerStart,end:ledger.length}}};
-      }finally{busy=false;}
+      }
     },
-    async pause(){ready();return invoke({rule:'pause'});},async resume(){ready();return invoke({rule:'resume'});},
+    pause: () => runControl(() => invoke({ rule: 'pause' })),
+    resume: () => runControl(() => invoke({ rule: 'resume' })),
     controllerLedger(){return structuredClone(ledger);},snapshotController(){return controller.snapshot();},
-    async controlCommand(command){ready();return invoke(command);},
+    controlCommand: command => runControl(() => invoke(command)),
+    previewCommand: command => runControl(() => recordNativeControllerInvocation(controller, ledger,
+      { ...command, mode: 'foresee' }, { recordProjections: false })),
     async verifyRuntimeControl(file,sourceRoot){
       const controlStart=ledger.length,first=await this.execute(file,sourceRoot),beforePaused=controller.snapshot();await this.pause();
       let pausedRejected=false;try{await this.execute(file,sourceRoot);}catch(caught){if(caught.code!=='RCL_GAME_PAUSED')throw caught;pausedRejected=true;}
@@ -107,7 +120,19 @@ export async function createPortableGameTarget(){
       return{status:'PASS',pausedRejected,authorityDenied,sourceRejected,foreignDenied,beforePaused,paused,pausedRollback,beforeWrong,sourceRollback,foreignRollback,beforeInvalid,invalid,afterInvalid,beforeDuplicate,duplicate,afterDuplicate,
         firstTrace:first.gameTrace,landing,landed,reset,secondTrace:second.gameTrace,sourceRoot,artifactHash:sha(fs.readFileSync(file)),stateRoot:second.result.stateRoot,ledgerRange:{start:controlStart,end:ledger.length}};
     },
-    async reset(){ready();const before=controller.snapshot();await controller.close();controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode});const after=controller.snapshot();ledger.push({index:ledger.length,reset:true,before,after});return{before,after};},
+    reset: () => runControl(async () => {
+      const before = controller.snapshot();
+      const replacement = await createNativeRealitySession(source, { bytecode: compiled.bytecode, daemonPath });
+      try { await controller.close(); }
+      catch (error) {
+        await replacement.close();
+        throw error;
+      }
+      controller = replacement;
+      const after = controller.snapshot();
+      ledger.push(structuredClone({ index: ledger.length, reset: true, before, after }));
+      return { before, after };
+    }),
     async dispose(){closed=true;while(busy)await new Promise(resolve=>setTimeout(resolve,1));await controller.close();native.dispose();},
   };
   return target;

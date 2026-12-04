@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { compileReality } from '../src/compiler.mjs';
+import { defaultNativeVmPath } from '../src/native-vm-materialization.mjs';
 import { runReality } from '../src/runtime.mjs';
 import { SELFHOST_SOURCE_TRUTH_MODULES } from '../src/selfhost-source-truth-manifest.mjs';
 
@@ -45,7 +46,7 @@ const modules = coreModules.map(([id, relativePath, stateKey]) => {
 });
 
 const nativeExe = path.join(root, 'native', 'rclvm.exe');
-const nativePosix = path.join(root, 'native', 'rclvm');
+const nativePosix = process.platform === 'win32' ? path.join(root, 'native', 'rclvm') : defaultNativeVmPath(root);
 const nativePosixPresent = fs.existsSync(nativePosix);
 const bootstrapStages = Array.from({ length: 9 }, (_, index) => path.join(root, 'bootstrap', index === 0 ? 'compiler-seed.rcl' : `compiler-stage${index + 1}.rcl`));
 const v094Source = readText('src/autonomous-sandbox-file-emission-protocol.mjs');

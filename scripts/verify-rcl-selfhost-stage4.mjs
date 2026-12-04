@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { compileReality } from '../src/compiler.mjs';
 import { parseReality } from '../src/parser.mjs';
 import { runReality } from '../src/runtime.mjs';
+import { verifySequenceConcatClone } from './selfhost-sequence-concat-probe.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const rclPath = path.join(root, 'selfhost', 'rcl-absorption-lowering-stage4.rcl');
@@ -37,7 +38,7 @@ const checks = {
   rclCompilesAndRuns: state['selfhost.stage_status'] === 'RCL_OWNED_ABSORPTION_LOWERING_DEFAULT_STACK_VERIFIED',
   ranWithoutStackSizeOverride,
   runtimeDepthSupportsWholeSurface: runtimeSource.includes('const MAX_RECKON_DEPTH = 4096'),
-  runtimeSequenceConcatCloneFixed: runtimeSource.includes('left.map(item => structuredClone(item))'),
+  runtimeSequenceConcatCloneFixed: await verifySequenceConcatClone(),
   wholeParserSupported: state['compiler.whole_parser_supported'] === true,
   semanticLoweringSupported: state['compiler.semantic_lowering_supported'] === true,
   absorptionLoweringSupported: state['compiler.absorption_lowering_supported'] === true,

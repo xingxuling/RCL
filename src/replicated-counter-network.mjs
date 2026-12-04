@@ -24,7 +24,12 @@ export function bindCounterInputs(source,inputs){
 /** Three real loopback HTTP nodes. Only RCL computes/adopts counter values. */
 export async function runReplicatedCounterNetwork(options={}){
   const source=options.source??fs.readFileSync(path.join(here,'examples/distributed/replicated-counter.rcl'),'utf8');
-  const factory=options.factory??(()=>createPortableNativeTarget('windows'));
+  const host=options.host??'windows';
+  if(options.factory==null){
+    if(host!=='windows'&&host!=='linux')throw new Error('RCL_COUNTER_HOST_UNSUPPORTED');
+    if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw new Error('RCL_COUNTER_LINUX_X64_REQUIRED');
+  }
+  const factory=options.factory??(()=>createPortableNativeTarget(host,{requireSourceBinding:true}));
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-counter-network-')),nodes=[],packets=[];
   let partitioned=true,packetSequence=0;
   async function run(node,inputs){

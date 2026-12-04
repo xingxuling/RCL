@@ -20,7 +20,7 @@ function isSha256(value) {
   return typeof value === 'string' && /^[0-9a-f]{64}$/i.test(value);
 }
 
-export function createNativeVmExecutionAttestation(materialization, payload) {
+export function createNativeVmExecutionAttestation(materialization, payload, { programBytecodeSha256 } = {}) {
   const binarySha256 = materialization?.binarySha256 ?? materialization?.build?.binarySha256 ?? null;
   const binding = {
     algorithm: RCL_NATIVE_VM_EXECUTION_ATTESTATION_ROOT_ALGORITHM,
@@ -28,6 +28,7 @@ export function createNativeVmExecutionAttestation(materialization, payload) {
     bytecodeVersion: typeof payload?.bytecodeVersion === 'string' ? payload.bytecodeVersion : null,
     program: typeof payload?.program === 'string' ? payload.program : null,
     programSourceRoot: typeof payload?.sourceRoot === 'string' ? payload.sourceRoot : null,
+    ...(programBytecodeSha256 === undefined ? {} : { programBytecodeSha256 }),
     materialization: {
       format: materialization?.format ?? null,
       version: materialization?.version ?? null,
@@ -44,7 +45,8 @@ export function createNativeVmExecutionAttestation(materialization, payload) {
   };
 }
 
-export function verifyNativeVmExecutionAttestation(attestation) {
+export function verifyNativeVmExecutionAttestation(attestation, { expectedProgramBytecodeSha256 } = {}) {
+  const hasProgramBytecode = Object.hasOwn(attestation ?? {}, 'programBytecodeSha256');
   const checks = {
     format: attestation?.format === RCL_NATIVE_VM_EXECUTION_ATTESTATION_FORMAT,
     version: attestation?.version === RCL_NATIVE_VM_EXECUTION_ATTESTATION_VERSION,
@@ -56,12 +58,19 @@ export function verifyNativeVmExecutionAttestation(attestation) {
     materializationProvenance: typeof attestation?.materialization?.provenance === 'string' && attestation.materialization.provenance.length > 0,
     binarySha256: isSha256(attestation?.materialization?.binarySha256),
   };
+  if (expectedProgramBytecodeSha256 !== undefined || hasProgramBytecode) {
+    checks.programBytecodeSha256 = hasProgramBytecode && isSha256(attestation.programBytecodeSha256);
+  }
+  if (expectedProgramBytecodeSha256 !== undefined) {
+    checks.expectedProgramBytecodeSha256 = attestation?.programBytecodeSha256 === expectedProgramBytecodeSha256;
+  }
   const binding = {
     algorithm: attestation?.algorithm ?? null,
     vmIdentity: attestation?.vmIdentity ?? null,
     bytecodeVersion: attestation?.bytecodeVersion ?? null,
     program: attestation?.program ?? null,
     programSourceRoot: attestation?.programSourceRoot ?? null,
+    ...(hasProgramBytecode ? { programBytecodeSha256: attestation.programBytecodeSha256 } : {}),
     materialization: canonicalJson(attestation?.materialization ?? {}),
   };
   checks.algorithm = binding.algorithm === RCL_NATIVE_VM_EXECUTION_ATTESTATION_ROOT_ALGORITHM;

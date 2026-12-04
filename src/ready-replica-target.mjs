@@ -3,10 +3,12 @@ import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import {createReadyHttpTarget as createPortableHttpTarget} from './ready-http-target.mjs';
+import {createPortableReplicaTarget} from './portable-replica-target.mjs';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 
 /** Two actual local worker processes and HTTP transports; no multi-host claim. */
-export function createReadyReplicaTarget(){
+export function createReadyReplicaTarget(options){
+  if(options?.host==='linux')return createPortableReplicaTarget(options);
   const peers=[createPortableHttpTarget(),createPortableHttpTarget()];
   if(peers[0].binding.workerPid===peers[1].binding.workerPid)throw new Error('RCL_REPLICA_WORKERS_NOT_DISTINCT');
   const initialPids=peers.map(peer=>peer.binding.workerPid);let executions=0;

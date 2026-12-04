@@ -30,10 +30,6 @@ export function valueType(value) {
 
 const SCALE_TYPES = new Set(['nominal', 'ordinal', 'interval', 'ratio', 'probabilistic']);
 
-function diagnostic(code, message, node) {
-  return { code, message, nodeKind: node?.kind ?? null };
-}
-
 function scopeMatches(granted, required) {
   return granted === required || required.startsWith(`${granted}.`) || granted === '*';
 }
@@ -48,6 +44,10 @@ function arraysFromPhysical(node) {
 
 export function checkReality(program, options = {}) {
   const diagnostics = [];
+  const { locations, typeLocations } = options.sourceLocations ?? {};
+  const diagnostic = (code, message, node, sourceRange = locations?.get(node)) => ({
+    code, message, nodeKind: node?.kind ?? null, ...(sourceRange ? { sourceRange } : {}),
+  });
   const externalTypeResolver = options.externalTypeResolver ?? null;
   const externalTypeCache = new Map();
   const resolveExternalType = (type) => {
@@ -158,9 +158,12 @@ export function checkReality(program, options = {}) {
   const reportUnknownType = (type, message, node) => {
     if (isKnown(type)) return;
     const external = resolveExternalType(type);
+    const sourceRange = typeLocations?.get(node) ?? locations?.get(node);
     if (external.diagnostics?.length) {
-      for (const item of external.diagnostics) diagnostics.push({ ...item, nodeKind: node?.kind ?? null });
-    } else diagnostics.push(diagnostic('RCL_TYPE_UNKNOWN', message, node));
+      for (const item of external.diagnostics) diagnostics.push({
+        ...item, nodeKind: node?.kind ?? null, ...(sourceRange ? { sourceRange } : {}),
+      });
+    } else diagnostics.push(diagnostic('RCL_TYPE_UNKNOWN', message, node, sourceRange));
   };
   const facets = new Map();
   const facetDecls = new Map();

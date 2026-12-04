@@ -88,3 +88,31 @@ test('CLI session compilers retain native/bootstrap parity and refuse artifact o
     assert.ok(fs.readFileSync(native).equals(bytes));
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
+
+test('CLI refuses invalid UTF-8 in session sources and in durable command input', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-cli-session-utf8-'));
+  const input = path.join(directory, 'input.rcl'), output = path.join(directory, 'output.rbc');
+  const rejectedSession = path.join(directory, 'absent'), storage = path.join(directory, 'state');
+  const commandPath = path.join(directory, 'command.json');
+  try {
+    fs.writeFileSync(input, Buffer.concat([
+      Buffer.from('reality CliEncoding { facet text : Text = "'), Buffer.from([0x80]), Buffer.from('" }'),
+    ]));
+    assert.equal(invoke(['compile', input, output, '--bootstrap'], 1).code, 'RCL_SOURCE_UTF8_INVALID');
+    assert.equal(invoke(['init', input, rejectedSession], 1).code, 'RCL_SOURCE_UTF8_INVALID');
+    assert.equal(fs.existsSync(output), false);
+    assert.equal(fs.existsSync(rejectedSession), false);
+
+    const genesis = invoke(['init', fixture, storage]);
+    const journal = path.join(storage, 'journal.jsonl'), journalBytes = fs.readFileSync(journal);
+    const entry = { ...command, inputs: { ...command.inputs, 'event.label': 'label-placeholder' } };
+    const [prefix,suffix] = JSON.stringify(entry).split('label-placeholder');
+    fs.writeFileSync(commandPath, Buffer.concat([Buffer.from(prefix), Buffer.from([0x80]), Buffer.from(suffix)]));
+    assert.equal(invoke(['invoke', storage, commandPath], 1).code, 'RCL_SESSION_COMMAND_UTF8_INVALID');
+    assert.deepEqual(fs.readFileSync(journal), journalBytes);
+    assert.equal(invoke(['inspect', storage]).journalRoot, genesis.journalRoot);
+    entry.inputs['event.label'] = '\uFFFD';
+    fs.writeFileSync(commandPath, JSON.stringify(entry));
+    assert.equal(invoke(['invoke', storage, commandPath]).receipt.command.inputs['event.label'], '\uFFFD');
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+});

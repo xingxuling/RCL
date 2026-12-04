@@ -14,6 +14,7 @@ import {
 import { captureSequenceSessionCheckpoint, encodeSequenceCheckpointState } from './session-checkpoint-state.mjs';
 import { defaultNativeExecutablePath } from './native-vm-materialization.mjs';
 import { nativeLinuxArtifactBinding } from './native-linux-build-contract.mjs';
+import { readNativeUtf8Lines } from './native-utf8-lines.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -74,7 +75,7 @@ function verifySessionReply(program, payload, before, command, options = {}) {
 }
 
 function daemonBinding(daemonPath, custom) {
-  if (!custom && process.platform === 'linux' && daemonPath === path.join(ROOT, 'native', 'linux', 'rclvmd')) {
+  if (process.platform === 'linux' && daemonPath === path.join(ROOT, 'native', 'linux', 'rclvmd')) {
     try {
       const binding = nativeLinuxArtifactBinding(ROOT, 'daemon');
       return { daemonRoot: binding.binarySha256, sourceRoot: binding.sourceRoot, sourceBound: true };
@@ -95,6 +96,16 @@ function daemonBinding(daemonPath, custom) {
   const daemon = manifest.artifacts?.find(artifact => artifact.path === 'native/rclvmd.exe');
   if (manifest.sourceSha256 !== sourceRoot || daemon?.sha256 !== daemonRoot || daemon.bytes !== fs.statSync(daemonPath).size) throw sessionError('RCL_SESSION_NATIVE_SOURCE_BINDING_MISMATCH');
   return { daemonRoot, sourceRoot, sourceBound: true };
+}
+
+function verifyDaemonIdentity(daemonPath, expectedRoot) {
+  const code = 'RCL_SESSION_NATIVE_DAEMON_CHANGED';
+  let observedRoot;
+  try { observedRoot = sha256(fs.readFileSync(daemonPath)); }
+  catch (error) { throw sessionError(code, 'Cannot verify the native session daemon after launch', { cause: error.code }); }
+  if (observedRoot !== expectedRoot) {
+    throw sessionError(code, 'The native session daemon changed during launch', { expectedRoot, observedRoot });
+  }
 }
 
 export function encodeSessionInputs(program, observations) {
@@ -146,6 +157,7 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
   if (options.bytecode !== undefined && !bytecode.equals(compileRealitySessionBytecode(program))) {
     throw sessionError('RCL_SESSION_BYTECODE_SOURCE_MISMATCH');
   }
+  const bytecodeRoot = sha256(bytecode);
   const daemonPath = options.daemonPath ?? defaultNativeExecutablePath(ROOT, 'rclvmd');
   if (!fs.existsSync(daemonPath)) throw sessionError('RCL_SESSION_NATIVE_DAEMON_MISSING');
   const binding = daemonBinding(daemonPath, options.daemonPath !== undefined);
@@ -168,11 +180,12 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
   }
   // A failed spawn emits close without exit. Subscribe before awaiting readiness.
   const processClosed = new Promise(resolve => child.once('close', resolve));
-  let buffer = '', stderr = '', closed = false, state, initialStateRoot;
+  let stderr = '', closed = false, state, stateRoot, initialStateRoot;
   const waiters = [];
   const timeout = options.timeout ?? 30_000;
   const fail = error => {
     closed = true;
+    lines.close();
     for (const waiter of waiters.splice(0)) { clearTimeout(waiter.timer); waiter.reject(error); }
   };
   const next = () => new Promise((resolve, reject) => {
@@ -182,24 +195,27 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
     waiters.push(waiter);
   });
   const ready = next();
-  child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
   child.stdin.on('error', error => fail(sessionError('RCL_SESSION_NATIVE_PROCESS', error.message)));
   child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4096); });
   child.on('error', error => fail(sessionError('RCL_SESSION_NATIVE_PROCESS', error.message)));
   child.on('close', (code, signal) => fail(sessionError(stderr.includes('RCL_SESSION_WRITER_BUSY_OR_LOCK_INVALID')
     ? 'RCL_SESSION_WRITER_BUSY_OR_LOCK_INVALID' : 'RCL_SESSION_NATIVE_CLOSED', `Native daemon exited ${code ?? signal}: ${stderr}`)));
-  child.stdout.on('data', chunk => {
-    buffer += chunk;
-    if (Buffer.byteLength(buffer) > 16 * 1024 * 1024) { fail(sessionError('RCL_SESSION_NATIVE_OUTPUT_LIMIT')); child.kill(); return; }
-    let boundary;
-    while ((boundary = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 1);
+  const lines = readNativeUtf8Lines(child.stdout, {
+    maxLineBytes: 16 * 1024 * 1024,
+    limitCode: 'RCL_SESSION_NATIVE_OUTPUT_LIMIT',
+    invalidCode: 'RCL_SESSION_NATIVE_OUTPUT_INVALID',
+    onLine(line) {
+      if (!waiters.length) throw sessionError('RCL_SESSION_NATIVE_UNEXPECTED_OUTPUT');
+      const payload = JSON.parse(line);
       const waiter = waiters.shift();
-      if (!waiter) { fail(sessionError('RCL_SESSION_NATIVE_UNEXPECTED_OUTPUT')); child.kill(); return; }
       clearTimeout(waiter.timer);
-      try { waiter.resolve(JSON.parse(line)); }
-      catch { waiter.reject(sessionError('RCL_SESSION_NATIVE_OUTPUT_INVALID')); fail(sessionError('RCL_SESSION_NATIVE_OUTPUT_INVALID')); child.kill(); }
-    }
+      waiter.resolve(payload);
+    },
+    onError(error) {
+      fail(sessionError(error.code ?? 'RCL_SESSION_NATIVE_OUTPUT_INVALID'));
+      child.kill();
+    },
   });
   const invalidEvidence = error => {
     const failure = sessionError('RCL_SESSION_NATIVE_EVIDENCE_INVALID', error.message, { cause: error.code ?? 'RCL_SESSION_NATIVE_REPLY_INVALID' });
@@ -232,7 +248,7 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
       if (closed) child.kill();
       else child.stdin.end('QUIT\n');
     }
-    const timer = setTimeout(() => child.kill(), 1000);
+    const timer = setTimeout(() => child.kill('SIGKILL'), 1000);
     try { await processClosed; }
     finally {
       clearTimeout(timer);
@@ -240,7 +256,6 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
     }
   };
   const readScalarEvidence = () => send('SCALAR_EVIDENCE', payload => {
-    const stateRoot = semanticStateRootForAlgorithm(state, stateRootAlgorithm);
     evidence(payload.status === 'ok' && payload.format === 'rcl.session-scalar-evidence.v1'
       && payload.sourceRoot === program.programRoot && payload.stateRootAlgorithm === stateRootAlgorithm
       && payload.stateRoot === stateRoot, 'RCL_SESSION_NATIVE_CHECKPOINT_EVIDENCE_INVALID');
@@ -252,7 +267,6 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
     if (!sequenceEvidenceSupported) throw sessionError('RCL_SESSION_CHECKPOINT_SEQUENCE_PEER_UNSUPPORTED');
     // Check the projection's value profile before asking the peer for its exact bytes.
     encodeSequenceCheckpointState(program, state);
-    const stateRoot = semanticStateRootForAlgorithm(state, stateRootAlgorithm);
     return send('SEQUENCE_EVIDENCE', payload => {
       evidence(payload.status === 'ok' && payload.format === 'rcl.session-sequence-evidence.v1'
         && payload.sourceRoot === program.programRoot && payload.stateRootAlgorithm === stateRootAlgorithm
@@ -263,11 +277,14 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
   try {
     const greeting = await ready;
     if (greeting.status !== 'ready') throw sessionError('RCL_SESSION_NATIVE_NOT_READY');
+    verifyDaemonIdentity(daemonPath, binding.daemonRoot);
     sequenceEvidenceSupported = greeting.sequenceCheckpointEvidence === true;
     const restoreSupported = sequenceRestore ? greeting.sequenceCheckpointRestore : greeting.scalarCheckpointRestore;
     if (restored && restoreSupported !== true) throw sessionError('RCL_SESSION_NATIVE_CHECKPOINT_UNSUPPORTED');
     const initial = await send('INIT', payload => verifySessionReply(program, payload, undefined, undefined, verification));
+    verifyDaemonIdentity(daemonPath, binding.daemonRoot);
     state = initial.state;
+    stateRoot = initial.stateRoot;
     if (restored) {
       initialStateRoot = initial.stateRoot;
       if (admitCheckpoint) admitCheckpoint(initialStateRoot);
@@ -278,6 +295,7 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
         return result;
       });
       state = opened.state;
+      stateRoot = opened.stateRoot;
       const checked = await (sequenceRestore ? readSequenceEvidence() : readScalarEvidence());
       if (sequenceRestore && checked.stateWireHex !== wireCheckpoint) {
         throw sessionError('RCL_SESSION_NATIVE_CHECKPOINT_EXACT_STATE_MISMATCH');
@@ -286,15 +304,19 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
           !== JSON.stringify(scalarCheckpointNegativeZeroFacets(restored.state))) {
         throw sessionError('RCL_SESSION_NATIVE_CHECKPOINT_NUMBER_SIGNS_MISMATCH');
       }
+      verifyDaemonIdentity(daemonPath, binding.daemonRoot);
     }
-  } catch (error) { await close(); throw error; }
+  } catch (error) {
+    if (error.code === 'RCL_SESSION_NATIVE_DAEMON_CHANGED') fail(error);
+    await close();
+    throw error;
+  }
   let pending = Promise.resolve(), closing = false, closePromise;
   const snapshot = () => ({
     format: RCL_SESSION_FORMAT, backend: 'native', program: program.name,
     programRoot: program.programRoot, state: structuredClone(state),
-    stateRoot: semanticStateRootForAlgorithm(state, stateRootAlgorithm),
-    stateRootAlgorithm,
-    native: { processId: child.pid, ...binding, bytecodeRoot: sha256(bytecode), stateRootsIndependentlyVerified: true,
+    stateRoot, stateRootAlgorithm,
+    native: { processId: child.pid, ...binding, bytecodeRoot, stateRootsIndependentlyVerified: true,
       ...(restored ? { initialStateRoot, restoredCheckpointStateRoot: restored.stateRoot } : {}),
       peerStatus: closed ? 'CLOSED' : closing ? 'CLOSING' : 'NO_EXIT_OBSERVED', snapshotOrigin: 'LAST_VERIFIED_REPLY' },
   });
@@ -317,6 +339,7 @@ async function openNativeRealitySession(sourceOrProgram, options, checkpoint, ad
         const result = await send(`STEP ${command.mode === 'realize' ? 1 : 0} ${command.rule} ${wire}`,
           payload => verifySessionReply(program, payload, before, command, verification));
         state = structuredClone(result.state);
+        stateRoot = result.afterRoot;
         return result;
       });
       pending = operation.catch(() => {});

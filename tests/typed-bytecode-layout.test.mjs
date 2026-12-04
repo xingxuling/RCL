@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   OPCODES,
   compileTypedRealityToBytecodeLayout,
   runTypedBytecodeLayoutDemo,
   compileTypedBytecodeFromFiles,
+  compileTypedAccessPatternFromFiles,
+  compileTypedHeapLayoutFromFiles,
+  compileTypedReferenceAbiFromFiles,
+  compileTypedGcSnapshotFromFiles,
   runNativeBytecode,
 } from '../src/index.mjs';
 
@@ -76,6 +80,91 @@ test('P3 typed bytecode file build writes RBC and layout report', () => {
   const layout = JSON.parse(fs.readFileSync(result.layoutPath, 'utf8'));
   assert.equal(layout.typedInstructionCount, 2);
   assert.equal(result.layoutRoot, layout.layoutRoot);
+});
+
+test('typed artifact builders reject invalid source bytes before writing outputs', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-artifact-utf8-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writeTypedFiles(dir);
+  const sourcePath = path.join(dir, 'src/app.rcl');
+  const typePath = path.join(dir, 'types/core.rcltype');
+  const outputDir = path.join(dir, 'out');
+  const builders = [
+    compileTypedBytecodeFromFiles,
+    compileTypedAccessPatternFromFiles,
+    compileTypedHeapLayoutFromFiles,
+    compileTypedReferenceAbiFromFiles,
+    compileTypedGcSnapshotFromFiles,
+  ];
+  for (const invalidPath of [sourcePath, typePath]) {
+    const original = fs.readFileSync(invalidPath);
+    fs.appendFileSync(invalidPath, Buffer.from([0x0a, 0x23, 0x20, 0x80, 0x0a]));
+    for (const build of builders) {
+      assert.throws(() => build(sourcePath, typePath, { outputDir }), { code: 'RCL_SOURCE_UTF8_INVALID' }, build.name);
+      assert.equal(fs.existsSync(outputDir), false);
+    }
+    fs.writeFileSync(invalidPath, original);
+  }
+});
+
+test('native typed artifact builders reject VM error payloads before publishing', { skip: process.platform === 'win32' }, (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-vm-output-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writeTypedFiles(dir);
+  const sourcePath = path.join(dir, 'src/app.rcl');
+  const typePath = path.join(dir, 'types/core.rcltype');
+  const newOutput = path.join(dir, 'new');
+  const oldOutput = path.join(dir, 'old');
+  const oldBytecode = path.join(oldOutput, 'app.rbc');
+  fs.mkdirSync(oldOutput);
+  fs.writeFileSync(oldBytecode, 'previous bytecode');
+  const vmPath = path.join(dir, 'test-vm');
+  const builders = [compileTypedAccessPatternFromFiles, compileTypedHeapLayoutFromFiles, compileTypedReferenceAbiFromFiles, compileTypedGcSnapshotFromFiles];
+  const bytecode = compileTypedRealityToBytecodeLayout(source, { typeModuleSources }).bytecode;
+
+  for (const [stdout, code] of [
+    ['not-json', 'RCL_NATIVE_OUTPUT'],
+    ['{"code":"RCL_NATIVE_OUTPUT"}', 'RCL_NATIVE_OUTPUT'],
+    ['{"status":"error","code":"RCL_TEST_VM_FAILED","message":"test VM failed"}', 'RCL_TEST_VM_FAILED'],
+  ]) {
+    fs.writeFileSync(vmPath, `#!/bin/sh\nprintf '%s' '${stdout}'\n`, { mode: 0o700 });
+    const nativeRuntime = { vmPath };
+    assert.equal(runNativeBytecode(bytecode, nativeRuntime).code, code);
+    const demo = runTypedBytecodeLayoutDemo({ source, typeModuleSources, nativeRuntime });
+    assert.equal(demo.ok, false);
+    assert.equal(demo.diagnostics[0].code, code);
+    assert.equal(demo.nativeState, undefined);
+    for (const build of builders) {
+      for (const outputDir of [newOutput, oldOutput]) {
+        const result = build(sourcePath, typePath, { nativeRuntime, outputDir });
+        assert.equal(result.ok, false, build.name);
+        assert.equal(result.diagnostics[0].code, code);
+      }
+    }
+    assert.equal(fs.existsSync(newOutput), false);
+    assert.deepEqual(fs.readdirSync(oldOutput), ['app.rbc']);
+    assert.equal(fs.readFileSync(oldBytecode, 'utf8'), 'previous bytecode');
+  }
+});
+
+test('native typed build commands return failure for source diagnostics', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-build-status-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writeTypedFiles(dir);
+  const sourcePath = path.join(dir, 'src/app.rcl');
+  const typePath = path.join(dir, 'types/core.rcltype');
+  const output = path.join(dir, 'out');
+  fs.writeFileSync(sourcePath, 'reality Broken { facet value : core.Missing = 1 }');
+  for (const command of ['typed-access-build', 'typed-heap-build', 'typed-reference-build', 'typed-gc-build']) {
+    const failure = spawnSync(process.execPath, ['src/cli.mjs', command, sourcePath, typePath, output], {
+      cwd: new URL('..', import.meta.url), encoding: 'utf8',
+    });
+    assert.equal(failure.status, 1, `${command}: ${failure.stderr}`);
+    const report = JSON.parse(failure.stdout);
+    assert.equal(report.ok, false);
+    assert.equal(report.diagnostics[0].code, 'RCL_TYPE_REFERENCE_MISSING');
+    assert.equal(fs.existsSync(output), false);
+  }
 });
 
 test('P3 typed bytecode demo and CLI expose native typed layout evidence', () => {

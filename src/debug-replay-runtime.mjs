@@ -2,15 +2,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { matchesDebugSourceFile } from './debug-source-path.mjs';
 import { tryCompileReality } from './compiler.mjs';
 import { compileRealityToBytecode, decodeBytecode, OPCODES } from './bytecode.mjs';
-import { runNativeBytecode } from './native-vm.mjs';
+import { nativeExecutionDiagnostic, runNativeBytecode } from './native-vm.mjs';
 import { realityRoot } from './canonical.mjs';
 import { readTypedModuleSourcesFromDir } from './type-module-kernel.mjs';
+import { readUtf8File, readUtf8JsonFile } from './utf8-file.mjs';
 import {
   DEFAULT_TYPED_GC_SOURCE,
   DEFAULT_TYPED_GC_TYPE_MODULES,
-  compileTypedGcSnapshot,
+  buildTypedGcSnapshotReport,
 } from './typed-gc-snapshot.mjs';
 
 export const RCL_DEBUG_REPLAY_VERSION = '0.38.0-alpha.1';
@@ -40,12 +42,6 @@ function sha256(value) {
 
 function cloneJson(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-}
-
-function readTypeSources(typePath) {
-  if (!typePath) return null;
-  if (fs.statSync(typePath).isDirectory()) return readTypedModuleSourcesFromDir(typePath);
-  return { [path.basename(typePath)]: fs.readFileSync(typePath, 'utf8') };
 }
 
 function normalizeSourceInput(sourceOrOptions, options = {}) {
@@ -95,11 +91,12 @@ function expressionNodeId(kind, facetPath, index, payload = {}) {
   return `${kind}:${facetPath}:${index}:${sha256(payload).slice(0, 12)}`;
 }
 
-function locationEquals(source, watchLocation) {
-  if (!source || !watchLocation) return false;
-  if (watchLocation.file && source.file && path.basename(watchLocation.file) !== path.basename(source.file)) return false;
-  if (Number(watchLocation.line) !== Number(source.line)) return false;
-  if (watchLocation.column != null && Number(watchLocation.column) !== Number(source.column)) return false;
+export function matchesDebugSourceLocation(source, requested) {
+  if (!source || !requested) return false;
+  if (!requested.file && requested.line == null && requested.column == null) return false;
+  if (requested.file && !matchesDebugSourceFile(source.file, requested.file)) return false;
+  if (requested.line != null && Number(requested.line) !== Number(source.line)) return false;
+  if (requested.column != null && Number(requested.column) !== Number(source.column)) return false;
   return true;
 }
 
@@ -112,8 +109,8 @@ function normalizeSourceLocation(location, sourceFile = null) {
   };
 }
 
-function compileDebugProgram({ source, typeModuleSources = null, typeModuleDir = null, sourceFile = null } = {}) {
-  const compileOptions = {};
+function compileDebugProgram({ source, typeModuleSources = null, typeModuleDir = null, sourceFile = null, diagnosticSourceRanges } = {}) {
+  const compileOptions = { diagnosticSourceRanges };
   if (typeModuleSources) compileOptions.typeModuleSources = typeModuleSources;
   if (typeModuleDir) compileOptions.typeModuleDir = typeModuleDir;
   const compiled = tryCompileReality(source, compileOptions);
@@ -124,22 +121,26 @@ function compileDebugProgram({ source, typeModuleSources = null, typeModuleDir =
 }
 
 function mapFacetInstructionRanges(program, decoded, sourceMapRuntime) {
+  const decodedInstructions = decoded.instructions ?? [];
   const ranges = [];
-  const facetByPath = new Map(program.facets.map(facet => [facet.path, facet]));
+  const rangesByFacet = new Map();
+  const facetPaths = new Set(program.facets.map(facet => facet.path));
   let rangeStart = 0;
-  for (const instruction of decoded.instructions ?? []) {
+  for (const instruction of decodedInstructions) {
     if (instruction.op !== OPCODES.STORE_STATE) continue;
     const pathKey = stringOperand(decoded, instruction.a);
-    const facet = facetByPath.get(pathKey);
-    if (!facet) continue;
-    ranges.push({ facetPath: pathKey, start: rangeStart, end: instruction.index });
+    if (!facetPaths.has(pathKey)) continue;
+    const range = { facetPath: pathKey, start: rangeStart, end: instruction.index };
+    ranges.push(range);
+    if (!rangesByFacet.has(pathKey)) rangesByFacet.set(pathKey, range);
     rangeStart = instruction.index + 1;
     if (ranges.length >= program.facets.length) break;
   }
-  const rangesByFacet = new Map(ranges.map(item => [item.facetPath, item]));
-  const instructions = (decoded.instructions ?? []).map(instruction => {
-    const range = ranges.find(item => instruction.index >= item.start && instruction.index <= item.end) ?? null;
-    const facet = range ? sourceMapRuntime.facets[range.facetPath] : null;
+  let rangeIndex = 0;
+  const instructions = decodedInstructions.map(instruction => {
+    while (rangeIndex < ranges.length && ranges[rangeIndex].end < instruction.index) rangeIndex += 1;
+    const range = ranges[rangeIndex];
+    const facet = range && instruction.index >= range.start ? sourceMapRuntime.facets[range.facetPath] : null;
     return {
       instructionIndex: instruction.index,
       opcode: instruction.name,
@@ -176,10 +177,13 @@ function buildFacetEntries({ program, semanticMap, sourceMap, sourceFile }) {
 
 export function buildSourceMapRuntime(input, options = {}) {
   const normalized = normalizeSourceInput(input, options);
-  const source = normalized.source ?? (normalized.sourcePath ? fs.readFileSync(normalized.sourcePath, 'utf8') : DEFAULT_DEBUG_REPLAY_SOURCE);
+  const source = normalized.source ?? (normalized.sourcePath ? readUtf8File(normalized.sourcePath) : DEFAULT_DEBUG_REPLAY_SOURCE);
   const sourceFile = normalized.sourceFile ?? normalized.sourcePath ?? null;
-  const typeModuleSources = normalized.typeModuleSources ?? (normalized.typePath ? readTypeSources(normalized.typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
-  const compiled = compileDebugProgram({ source, typeModuleSources, typeModuleDir: normalized.typeModuleDir, sourceFile });
+  const typeModuleSources = normalized.typeModuleSources ?? (normalized.typePath ? readTypedModuleSourcesFromDir(normalized.typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
+  const compiled = compileDebugProgram({
+    source, typeModuleSources, typeModuleDir: normalized.typeModuleDir, sourceFile,
+    diagnosticSourceRanges: normalized.diagnosticSourceRanges,
+  });
   if (!compiled.ok) return { ok: false, diagnostics: compiled.diagnostics };
   const facets = buildFacetEntries({ program: compiled.program, semanticMap: compiled.semanticMap, sourceMap: compiled.sourceMap, sourceFile });
   const partial = {
@@ -203,7 +207,7 @@ export function buildSourceMapRuntime(input, options = {}) {
     semanticNodeId: facet.semanticNodeId,
     source: facet.source,
     canonicalType: facet.canonicalType,
-    instructionRange: instructionMap.ranges.find(item => item.facetPath === facet.path) ?? null,
+    instructionRange: instructionMap.rangesByFacet.get(facet.path) ?? null,
   }]));
   const semanticIndex = Object.fromEntries(Object.values(facets).map(facet => [facet.semanticNodeId, {
     semanticNodeId: facet.semanticNodeId,
@@ -235,32 +239,17 @@ export function buildSourceMapRuntime(input, options = {}) {
 
 export function querySourceMapRuntime(sourceMapRuntime, query = {}) {
   if (!sourceMapRuntime?.format) throw new TypeError('sourceMapRuntime is required');
-  if (query.statePath) return {
-    ok: Boolean(sourceMapRuntime.stateIndex?.[query.statePath]),
-    queryKind: 'statePath',
-    query,
-    result: sourceMapRuntime.stateIndex?.[query.statePath] ?? null,
+  const lookup = (queryKind, index, key) => {
+    const result = index && Object.hasOwn(index, key) ? index[key] ?? null : null;
+    return { ok: Boolean(result), queryKind, query, result };
   };
-  if (query.facet) return {
-    ok: Boolean(sourceMapRuntime.facets?.[query.facet]),
-    queryKind: 'facet',
-    query,
-    result: sourceMapRuntime.facets?.[query.facet] ?? null,
-  };
-  if (query.semanticNodeId) return {
-    ok: Boolean(sourceMapRuntime.semanticIndex?.[query.semanticNodeId]),
-    queryKind: 'semanticNodeId',
-    query,
-    result: sourceMapRuntime.semanticIndex?.[query.semanticNodeId] ?? null,
-  };
-  if (query.instructionIndex != null) return {
-    ok: Boolean(sourceMapRuntime.instructions?.[Number(query.instructionIndex)]),
-    queryKind: 'instructionIndex',
-    query,
-    result: sourceMapRuntime.instructions?.[Number(query.instructionIndex)] ?? null,
-  };
+  if (query.statePath) return lookup('statePath', sourceMapRuntime.stateIndex, query.statePath);
+  if (query.facet) return lookup('facet', sourceMapRuntime.facets, query.facet);
+  if (query.semanticNodeId) return lookup('semanticNodeId', sourceMapRuntime.semanticIndex, query.semanticNodeId);
+  if (query.instructionIndex != null) return lookup('instructionIndex', sourceMapRuntime.instructions, Number(query.instructionIndex));
   if (query.location) {
-    const hits = Object.values(sourceMapRuntime.facets ?? {}).filter(facet => locationEquals(facet.source, query.location));
+    const hits = query.location.line == null ? [] : Object.values(sourceMapRuntime.facets ?? {})
+      .filter(facet => matchesDebugSourceLocation(facet.source, query.location));
     return { ok: hits.length > 0, queryKind: 'location', query, result: hits };
   }
   return { ok: false, queryKind: 'unknown', query, result: null };
@@ -369,9 +358,9 @@ function collectExpressionDebugNodes(expr, facetPath, sourceMapRuntime, state, n
 }
 
 function eventKindCounts(events) {
-  const counts = {};
-  for (const event of events) counts[event.kind] = (counts[event.kind] ?? 0) + 1;
-  return Object.fromEntries(Object.entries(counts).sort(([a], [b]) => a.localeCompare(b)));
+  const counts = new Map();
+  for (const { kind } of events) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  return Object.fromEntries([...counts].sort(([a], [b]) => a.localeCompare(b)));
 }
 
 function computeTraceRoots(traceLike) {
@@ -422,7 +411,10 @@ function computeTraceRoots(traceLike) {
 function watchpointMatches(watchpoint, event) {
   if (!watchpoint || !event) return false;
   if (watchpoint.kind === 'facet') return event.facet === watchpoint.facet;
-  if (watchpoint.kind === 'source-location' || watchpoint.kind === 'location') return locationEquals(event.source, watchpoint.location ?? watchpoint);
+  if (watchpoint.kind === 'source-location' || watchpoint.kind === 'location') {
+    const location = watchpoint.location ?? watchpoint;
+    return location.line != null && matchesDebugSourceLocation(event.source, location);
+  }
   if (watchpoint.kind === 'semantic-node' || watchpoint.kind === 'semantic') return event.semanticNodeId === watchpoint.semanticNodeId;
   return false;
 }
@@ -468,10 +460,11 @@ function createTraceEmitter({ programRoot, lockRoot, watchpoints }) {
 }
 
 export class RCLExecutionTraceRuntime {
-  constructor({ source, sourcePath = null, typeModuleSources = null, typePath = null, watchpoints = [], nativeRuntime = {} } = {}) {
-    this.source = source ?? (sourcePath ? fs.readFileSync(sourcePath, 'utf8') : DEFAULT_DEBUG_REPLAY_SOURCE);
+  constructor({ source, sourcePath = null, sourceFile = sourcePath, typeModuleSources = null, typePath = null, watchpoints = [], nativeRuntime = {} } = {}) {
+    this.source = source ?? (sourcePath ? readUtf8File(sourcePath) : DEFAULT_DEBUG_REPLAY_SOURCE);
     this.sourcePath = sourcePath;
-    this.typeModuleSources = typeModuleSources ?? (typePath ? readTypeSources(typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
+    this.sourceFile = sourceFile ?? sourcePath;
+    this.typeModuleSources = typeModuleSources ?? (typePath ? readTypedModuleSourcesFromDir(typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
     this.watchpoints = watchpoints;
     this.nativeRuntime = nativeRuntime;
   }
@@ -480,15 +473,16 @@ export class RCLExecutionTraceRuntime {
     const mapResult = buildSourceMapRuntime({
       source: this.source,
       sourcePath: this.sourcePath,
-      sourceFile: this.sourcePath,
+      sourceFile: this.sourceFile,
       typeModuleSources: this.typeModuleSources,
     });
     if (!mapResult.ok) return { ok: false, diagnostics: mapResult.diagnostics };
 
     const { sourceMapRuntime, compiled } = mapResult;
     const native = runNativeBytecode(compiled.bytecode, this.nativeRuntime);
-    const typedGc = compileTypedGcSnapshot(this.source, { typeModuleSources: this.typeModuleSources, nativeRuntime: this.nativeRuntime });
-    if (!typedGc.ok) return { ok: false, diagnostics: typedGc.diagnostics };
+    const diagnostic = nativeExecutionDiagnostic(native);
+    if (diagnostic) return { ok: false, diagnostics: [diagnostic] };
+    const typedGc = buildTypedGcSnapshotReport({ program: compiled.program, typeModuleReport: compiled.typeModuleReport, decoded: compiled.decoded, native });
 
     const programRoot = compiled.program.programRoot;
     const lockRoot = sourceMapRuntime.lockRoot;
@@ -584,7 +578,7 @@ export class RCLExecutionTraceRuntime {
       });
     }
 
-    for (const object of typedGc.report.heapSnapshot.objects ?? []) {
+    for (const object of typedGc.heapSnapshot.objects ?? []) {
       emitter.emit({
         kind: 'typed.object.creation',
         facet: object.paths?.[0] ?? null,
@@ -598,7 +592,7 @@ export class RCLExecutionTraceRuntime {
       });
     }
 
-    for (const ref of typedGc.report.heapSnapshot.references ?? []) {
+    for (const ref of typedGc.heapSnapshot.references ?? []) {
       emitter.emit({
         kind: 'typed.ref.creation',
         facet: ref.path,
@@ -614,33 +608,33 @@ export class RCLExecutionTraceRuntime {
 
     emitter.emit({
       kind: 'gc.snapshot.root',
-      snapshotRoot: typedGc.report.heapSnapshot.snapshotRoot,
-      gcSnapshotRoot: typedGc.report.gcSnapshotRoot,
-      rootCount: typedGc.report.heapSnapshot.roots.length,
-      objectCount: typedGc.report.objectCount,
-      referenceCount: typedGc.report.referenceCount,
+      snapshotRoot: typedGc.heapSnapshot.snapshotRoot,
+      gcSnapshotRoot: typedGc.gcSnapshotRoot,
+      rootCount: typedGc.heapSnapshot.roots.length,
+      objectCount: typedGc.objectCount,
+      referenceCount: typedGc.referenceCount,
     });
     emitter.emit({
       kind: 'gc.mark_sweep.root',
-      planRoot: typedGc.report.markSweep.planRoot,
-      retainedCount: typedGc.report.markSweep.retainedCount,
-      reclaimableCount: typedGc.report.markSweep.reclaimableCount,
-      sweepCandidateCount: typedGc.report.markSweep.sweepCandidateCount,
+      planRoot: typedGc.markSweep.planRoot,
+      retainedCount: typedGc.markSweep.retainedCount,
+      reclaimableCount: typedGc.markSweep.reclaimableCount,
+      sweepCandidateCount: typedGc.markSweep.sweepCandidateCount,
     });
     emitter.emit({
       kind: 'resource.operation',
       operation: 'typed-heap-snapshot-persist',
       resourceKind: 'typed-heap',
-      snapshotRoot: typedGc.report.heapSnapshot.snapshotRoot,
-      restoredStateRoot: typedGc.report.persistence.restoredStateRoot,
-      allReferencesResolved: typedGc.report.persistence.allReferencesResolved,
+      snapshotRoot: typedGc.heapSnapshot.snapshotRoot,
+      restoredStateRoot: typedGc.persistence.restoredStateRoot,
+      allReferencesResolved: typedGc.persistence.allReferencesResolved,
     });
     emitter.emit({
       kind: 'resource.operation',
       operation: 'typed-mark-sweep-plan',
       resourceKind: 'typed-gc',
-      planRoot: typedGc.report.markSweep.planRoot,
-      sweepMode: typedGc.report.markSweep.sweepMode,
+      planRoot: typedGc.markSweep.planRoot,
+      sweepMode: typedGc.markSweep.sweepMode,
     });
 
     const trace = {
@@ -653,9 +647,9 @@ export class RCLExecutionTraceRuntime {
       stateRoot: realityRoot(state),
       sourceMapRoot: sourceMapRuntime.unifiedMapRoot,
       bytecodeRoot: sourceMapRuntime.bytecodeRoot,
-      gcSnapshotRoot: typedGc.report.gcSnapshotRoot,
-      heapSnapshotRoot: typedGc.report.heapSnapshot.snapshotRoot,
-      markSweepPlanRoot: typedGc.report.markSweep.planRoot,
+      gcSnapshotRoot: typedGc.gcSnapshotRoot,
+      heapSnapshotRoot: typedGc.heapSnapshot.snapshotRoot,
+      markSweepPlanRoot: typedGc.markSweep.planRoot,
       watchpoints: emitter.watchpoints,
       nativeMetrics: native.metrics ?? {},
       events: emitter.events,
@@ -667,8 +661,8 @@ export class RCLExecutionTraceRuntime {
     trace.traceRoot = roots.traceRoot;
 
     const replay = replayTrace(trace);
-    const debugReport = buildDebugReport({ sourceMapRuntime, trace, replay, typedGc: typedGc.report, native });
-    return { ok: true, sourceMapRuntime, trace, replay, debugReport, compiled, native, typedGc: typedGc.report };
+    const debugReport = buildDebugReport({ sourceMapRuntime, trace, replay, typedGc, native });
+    return { ok: true, sourceMapRuntime, trace, replay, debugReport, compiled, native, typedGc };
   }
 }
 
@@ -678,9 +672,34 @@ export function runExecutionTrace(input = {}, options = {}) {
   return runtime.run();
 }
 
+function validateTraceEvents(trace) {
+  if (trace?.format !== RCL_EXECUTION_TRACE_FORMAT || trace.version !== RCL_DEBUG_REPLAY_VERSION || !Array.isArray(trace.events)) {
+    const code = 'RCL_DEBUG_TRACE_INVALID';
+    throw Object.assign(new Error(code), { code });
+  }
+  let previous = 0;
+  for (const event of trace.events) {
+    if (!event || !Number.isSafeInteger(event.seq) || event.seq <= previous || typeof event.kind !== 'string' || !event.kind) {
+      const code = 'RCL_DEBUG_TRACE_SEQUENCE_INVALID';
+      throw Object.assign(new Error(code), { code });
+    }
+    previous = event.seq;
+  }
+}
+
+function traceRootDiagnostic(trace, roots) {
+  if (roots.summaryRoot !== trace.summaryRoot || roots.traceRoot !== trace.traceRoot) return 'RCL_DEBUG_TRACE_ROOT_MISMATCH';
+  const counts = trace.eventKindCounts;
+  if (trace.eventCount !== trace.events.length || !counts || typeof counts !== 'object' || Array.isArray(counts)
+    || sha256(counts) !== sha256(roots.summarySeed.eventKindCounts)) return 'RCL_DEBUG_TRACE_COUNTS_MISMATCH';
+  return null;
+}
+
 export function replayTrace(traceOrPath, options = {}) {
-  const trace = typeof traceOrPath === 'string' ? JSON.parse(fs.readFileSync(traceOrPath, 'utf8')) : traceOrPath;
+  const trace = typeof traceOrPath === 'string' ? readUtf8JsonFile(traceOrPath) : traceOrPath;
+  validateTraceEvents(trace);
   const roots = computeTraceRoots(trace);
+  const failureCode = traceRootDiagnostic(trace, roots);
   const replay = {
     format: RCL_TRACE_REPLAY_FORMAT,
     version: RCL_DEBUG_REPLAY_VERSION,
@@ -699,7 +718,8 @@ export function replayTrace(traceOrPath, options = {}) {
     recomputedTraceRoot: roots.traceRoot,
     originalSummaryRoot: trace.summaryRoot ?? null,
     originalTraceRoot: trace.traceRoot ?? null,
-    deterministicReplay: roots.summaryRoot === trace.summaryRoot && roots.traceRoot === trace.traceRoot,
+    deterministicReplay: failureCode === null,
+    ...(failureCode ? { failureCode } : {}),
     boundary: 'Single-process deterministic replay seed: replays serialized trace evidence and verifies stable summary roots; it does not re-call external providers or distributed actors.',
   };
   replay.replayRoot = sha256({
@@ -753,10 +773,11 @@ export function buildDebugReport({ sourceMapRuntime, trace, replay, typedGc, nat
   return report;
 }
 
-export function writeTraceRunReports(sourcePath, typePath, outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-trace-run-')), options = {}) {
-  const watchpoints = options.watchpoints ?? (options.watchpointsPath ? JSON.parse(fs.readFileSync(options.watchpointsPath, 'utf8')) : []);
+export function writeTraceRunReports(sourcePath, typePath, outputDir, options = {}) {
+  const watchpoints = options.watchpoints ?? (options.watchpointsPath ? readUtf8JsonFile(options.watchpointsPath) : []);
   const result = runExecutionTrace({ sourcePath, typePath, watchpoints, nativeRuntime: options.nativeRuntime ?? {} });
   if (!result.ok) return result;
+  if (outputDir === undefined) outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-trace-run-'));
   fs.mkdirSync(outputDir, { recursive: true });
   const paths = {
     sourceMapPath: path.join(outputDir, 'source-map-runtime.json'),

@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { defaultNativeExecutablePath } from './native-vm-materialization.mjs';
 import { getResearchReadiness } from './research-readiness.mjs';
+import { readUtf8File } from './utf8-file.mjs';
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PACKAGE_ROOT = path.resolve(MODULE_DIR, '..');
@@ -18,10 +20,8 @@ function packageMetadata() {
 }
 
 function nativeCandidates() {
-  if (process.platform === 'win32') {
-    return ['native/rclvm.exe', 'native/rclc.exe', 'native/rclfoundation.exe'];
-  }
-  return ['native/rclvm', 'native/rclc', 'native/rclfoundation'];
+  return ['rclvm', 'rclc', 'rclfoundation'].map(name =>
+    path.relative(PACKAGE_ROOT, defaultNativeExecutablePath(PACKAGE_ROOT, name)).split(path.sep).join('/'));
 }
 
 function checkRecord(id, status, detail, evidence = null) {
@@ -198,7 +198,17 @@ export function checkSourceFile(file, tryCompileReality) {
     };
   }
 
-  const source = fs.readFileSync(absolute, 'utf8');
+  let source;
+  try { source = readUtf8File(absolute); }
+  catch (error) {
+    if (error.code !== 'RCL_SOURCE_UTF8_INVALID') throw error;
+    return {
+      ok: false,
+      command: 'check',
+      file: absolute,
+      diagnostics: [{ code: error.code, severity: 'error', message: 'RCL source is not valid UTF-8' }],
+    };
+  }
   const startedAt = performance.now();
   const result = tryCompileReality(source);
   const durationMs = Number((performance.now() - startedAt).toFixed(3));

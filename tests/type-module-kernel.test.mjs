@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   compileTypedModuleGraph,
   parseTypeExpression,
@@ -104,6 +104,61 @@ test('P3 Type Module Kernel reads multi-file typed modules and demo emits verifi
   assert.match(demo.root, /^[0-9a-f]{64}$/);
 });
 
+test('type module file and directory loading reject invalid UTF-8 bytes', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-type-utf8-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const nested = path.join(dir, 'nested');
+  fs.mkdirSync(nested);
+  const file = path.join(nested, 'core.rcltype');
+  const source = '\uFEFFmodule core\r\n# Literal \uFFFD\r\nexport alias Name = Text\r\n';
+  fs.writeFileSync(file, source);
+  assert.deepEqual(readTypedModuleSourcesFromDir(dir), { 'nested/core.rcltype': source });
+
+  fs.appendFileSync(file, Buffer.from([0x23, 0x20, 0x80, 0x0a]));
+  assert.throws(() => readTypedModuleSourcesFromDir(file), { code: 'RCL_SOURCE_UTF8_INVALID' });
+  assert.throws(() => readTypedModuleSourcesFromDir(dir), { code: 'RCL_SOURCE_UTF8_INVALID' });
+
+  const reportPath = path.join(dir, 'report.json');
+  const result = spawnSync(process.execPath, ['src/cli.mjs', 'type-module-check', dir, reportPath], {
+    cwd: new URL('..', import.meta.url),
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /RCL_SOURCE_UTF8_INVALID.*core\.rcltype/);
+  assert.equal(fs.existsSync(reportPath), false);
+});
+
+test('type module discovery rejects ancestor cycles and preserves ordinary directory links', (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-type-directory-links-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const root = path.join(base, 'project');
+  const shared = path.join(base, 'shared');
+  fs.mkdirSync(root);
+  fs.mkdirSync(shared);
+  fs.writeFileSync(path.join(shared, 'core.rcltype'), sampleSources['core.rcltype']);
+  fs.symlinkSync(shared, path.join(root, 'one'), 'junction');
+  fs.symlinkSync(shared, path.join(root, 'two'), 'junction');
+  assert.deepEqual(readTypedModuleSourcesFromDir(root), {
+    'one/core.rcltype': sampleSources['core.rcltype'],
+    'two/core.rcltype': sampleSources['core.rcltype'],
+  });
+
+  fs.symlinkSync(root, path.join(shared, 'back'), 'junction');
+  assert.throws(() => readTypedModuleSourcesFromDir(root), error => {
+    assert.equal(error.code, 'RCL_TYPE_MODULE_DIRECTORY_CYCLE');
+    assert.equal(error.diagnostics[0].path, 'one/back');
+    return true;
+  });
+
+  const output = path.join(base, 'report.json');
+  const failure = spawnSync(process.execPath, ['src/cli.mjs', 'type-module-check', root, output], {
+    cwd: new URL('..', import.meta.url), encoding: 'utf8',
+  });
+  assert.equal(failure.status, 1);
+  assert.match(failure.stderr, /directory 'one\/back' forms a cycle/);
+  assert.equal(fs.existsSync(output), false);
+});
+
 test('P3 Type Module CLI exposes demo and directory check reports source-located semantic IR', () => {
   const cwd = new URL('..', import.meta.url);
   const demoOut = execFileSync('node', ['src/cli.mjs', 'type-module-demo'], { cwd, encoding: 'utf8' });
@@ -117,4 +172,13 @@ test('P3 Type Module CLI exposes demo and directory check reports source-located
   assert.equal(report.sourceCount, 2);
   assert.equal(fs.existsSync(reportPath), true);
   assert.equal(JSON.parse(fs.readFileSync(reportPath, 'utf8')).ir.moduleCount, 2);
+
+  const invalidModule = path.join(path.dirname(reportPath), 'broken.rcltype');
+  fs.writeFileSync(invalidModule, 'module broken\nimport absent\n');
+  const failure = spawnSync(process.execPath, ['src/cli.mjs', 'type-module-check', invalidModule, reportPath], { cwd, encoding: 'utf8' });
+  assert.equal(failure.status, 1);
+  const diagnostic = JSON.parse(failure.stdout);
+  assert.equal(diagnostic.ok, false);
+  assert.equal(diagnostic.diagnostics[0].code, 'RCL_MODULE_MISSING');
+  assert.deepEqual(JSON.parse(fs.readFileSync(reportPath, 'utf8')), diagnostic);
 });

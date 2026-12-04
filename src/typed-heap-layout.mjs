@@ -4,8 +4,9 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { tryCompileReality } from './compiler.mjs';
 import { compileRealityToBytecode, decodeBytecode, OPCODES } from './bytecode.mjs';
-import { runNativeBytecode } from './native-vm.mjs';
+import { nativeExecutionDiagnostic, runNativeBytecode } from './native-vm.mjs';
 import { readTypedModuleSourcesFromDir } from './type-module-kernel.mjs';
+import { readUtf8File } from './utf8-file.mjs';
 
 export const RCL_TYPED_HEAP_LAYOUT_VERSION = '0.35.0-alpha.1';
 export const RCL_TYPED_HEAP_LAYOUT_FORMAT = 'rcl.typed-heap-layout.v0.35';
@@ -35,11 +36,6 @@ export const DEFAULT_TYPED_HEAP_SOURCE = `reality TypedHeapLayoutDemo {
 
 function sha256Json(value) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
-}
-
-function readTypeSources(typePath) {
-  if (fs.statSync(typePath).isDirectory()) return readTypedModuleSourcesFromDir(typePath);
-  return { [path.basename(typePath)]: fs.readFileSync(typePath, 'utf8') };
 }
 
 function isTypedObject(value) {
@@ -216,6 +212,8 @@ export function compileTypedHeapLayout(source = DEFAULT_TYPED_HEAP_SOURCE, optio
   const bytecode = compileRealityToBytecode(compiled.program);
   const decoded = decodeBytecode(bytecode);
   const native = runNativeBytecode(bytecode, options.nativeRuntime ?? {});
+  const diagnostic = nativeExecutionDiagnostic(native);
+  if (diagnostic) return { ok: false, diagnostics: [diagnostic], program: null, report: null };
   const report = buildTypedHeapLayoutReport({
     program: compiled.program,
     typeModuleReport: compiled.typeModuleReport,
@@ -250,9 +248,9 @@ export function runTypedHeapLayoutDemo(options = {}) {
 }
 
 export function compileTypedHeapLayoutFromFiles(sourcePath, typePath, options = {}) {
-  const source = fs.readFileSync(sourcePath, 'utf8');
-  const typeModuleSources = readTypeSources(typePath);
-  const result = compileTypedHeapLayout(source, { typeModuleSources });
+  const source = readUtf8File(sourcePath);
+  const typeModuleSources = readTypedModuleSourcesFromDir(typePath);
+  const result = compileTypedHeapLayout(source, { typeModuleSources, nativeRuntime: options.nativeRuntime });
   if (!result.ok) return { ok: false, diagnostics: result.diagnostics };
   const outputDir = options.outputDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-heap-layout-'));
   fs.mkdirSync(outputDir, { recursive: true });

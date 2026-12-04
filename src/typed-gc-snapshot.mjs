@@ -4,8 +4,9 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { tryCompileReality } from './compiler.mjs';
 import { compileRealityToBytecode, decodeBytecode, OPCODES } from './bytecode.mjs';
-import { runNativeBytecode } from './native-vm.mjs';
+import { nativeExecutionDiagnostic, runNativeBytecode } from './native-vm.mjs';
 import { readTypedModuleSourcesFromDir } from './type-module-kernel.mjs';
+import { readUtf8File } from './utf8-file.mjs';
 
 export const RCL_TYPED_GC_SNAPSHOT_VERSION = '0.37.0-alpha.1';
 export const RCL_TYPED_GC_SNAPSHOT_FORMAT = 'rcl.typed-gc-snapshot.v0.37';
@@ -50,11 +51,6 @@ function sortJson(value) {
   if (Array.isArray(value)) return value.map(sortJson);
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => [key, sortJson(item)]));
-}
-
-function readTypeSources(typePath) {
-  if (fs.statSync(typePath).isDirectory()) return readTypedModuleSourcesFromDir(typePath);
-  return { [path.basename(typePath)]: fs.readFileSync(typePath, 'utf8') };
 }
 
 function isTypedObject(value) {
@@ -375,6 +371,8 @@ export function compileTypedGcSnapshot(source = DEFAULT_TYPED_GC_SOURCE, options
   const bytecode = compileRealityToBytecode(compiled.program);
   const decoded = decodeBytecode(bytecode);
   const native = runNativeBytecode(bytecode, options.nativeRuntime ?? {});
+  const diagnostic = nativeExecutionDiagnostic(native);
+  if (diagnostic) return { ok: false, diagnostics: [diagnostic], program: null, report: null };
   const report = buildTypedGcSnapshotReport({
     program: compiled.program,
     typeModuleReport: compiled.typeModuleReport,
@@ -409,9 +407,9 @@ export function runTypedGcSnapshotDemo(options = {}) {
 }
 
 export function compileTypedGcSnapshotFromFiles(sourcePath, typePath, options = {}) {
-  const source = fs.readFileSync(sourcePath, 'utf8');
-  const typeModuleSources = readTypeSources(typePath);
-  const result = compileTypedGcSnapshot(source, { typeModuleSources });
+  const source = readUtf8File(sourcePath);
+  const typeModuleSources = readTypedModuleSourcesFromDir(typePath);
+  const result = compileTypedGcSnapshot(source, { typeModuleSources, nativeRuntime: options.nativeRuntime });
   if (!result.ok) return { ok: false, diagnostics: result.diagnostics };
   const outputDir = options.outputDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-gc-snapshot-'));
   fs.mkdirSync(outputDir, { recursive: true });

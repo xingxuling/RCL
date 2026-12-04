@@ -2,14 +2,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
-import {spawnSync} from 'node:child_process';
 import {performance} from 'node:perf_hooks';
 import {compileReality} from './compiler.mjs';
 import {compileRealityToBytecode} from './bytecode.mjs';
 import {compileRealitySessionNative} from './session-compiler.mjs';
 import {createNativeRealitySession} from './native-session.mjs';
+import {recordNativeControllerInvocation} from './native-controller-ledger.mjs';
 import {createPortableNativeTarget} from './portable-native-vm.mjs';
-import {verifyNativeSemanticStateRoot,semanticStateRootForAlgorithm} from './semantic-state-root.mjs';
+import {semanticStateRootForAlgorithm} from './semantic-state-root.mjs';
+import {runBoundNativeProcess} from './native-vm-process.mjs';
+import {withCompilerRequestFilesSync} from './compiler-request-files.mjs';
 import {nativeDataLiteral} from './native-data-literals.mjs';
 const ROOT=path.resolve(import.meta.dirname,'..'),DONOR='examples/native-ai/general-mlp.rcl',GATE='examples/runtime-hosts/ai-gate.rcl';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex'),modelCache=new Map(),gateCache=new Map();
@@ -35,31 +37,55 @@ export function buildNativeInferenceSource(donor,model,samples){
     '  facet inference.advisory_only : Truth = true\n'+
     '  facet inference.authority_granted : Truth = false\n}\n';
 }
-function runNative(file,sourceRoot,timeout=8000){
-  const started=performance.now(),p=spawnSync(path.join(ROOT,'native/rclvm.exe'),[file],{encoding:'utf8',windowsHide:true,timeout,maxBuffer:16*1024*1024,env:{...process.env,RCL_SEMANTIC_STATE_ROOT_ALGORITHM:'rcl.semantic-state-root.v2'}}),ended=performance.now();
-  if(p.error)throw p.error;let payload;try{payload=JSON.parse(p.stdout);}catch{throw new Error(p.stderr);}if(p.status!==0||payload.status!=='ok')throw new Error(JSON.stringify(payload));
-  const result=verifyNativeSemanticStateRoot(payload,{requireNativeRoot:true,expectedAlgorithm:'rcl.semantic-state-root.v2'});if(result.sourceRoot!==sourceRoot)throw fail('RCL_AI_SOURCE_ROOT_MISMATCH');
-  return{result,trace:{processPid:p.pid,status:p.status,signal:p.signal,started,ended,stdoutHash:sha(p.stdout),stderrHash:sha(p.stderr)}};
+function runNative(binary,file,sourceRoot,timeout=8000){
+  return runBoundNativeProcess(binary, file, sourceRoot, {
+    timeout, utf8ErrorCode: 'RCL_AI_NATIVE_UTF8_INVALID', sourceRootErrorCode: 'RCL_AI_SOURCE_ROOT_MISMATCH',
+  });
 }
-export async function createPortableAiTarget(){
-  const donor=fs.readFileSync(path.join(ROOT,DONOR),'utf8'),source=fs.readFileSync(path.join(ROOT,GATE),'utf8'),native=createPortableNativeTarget('windows'),directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-ai-runtime-'));
-  const key=sha(donor)+':'+native.binding.compilerArtifact.sha256+':'+native.binding.binary.sha256;let training=modelCache.get(key);
+export async function createPortableAiTarget({host='windows'}={}){
+  if(host!=='windows'&&host!=='linux')throw fail('RCL_AI_HOST_UNSUPPORTED');
+  if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw fail('RCL_AI_LINUX_X64_REQUIRED');
+  const donor=fs.readFileSync(path.join(ROOT,DONOR),'utf8'),source=fs.readFileSync(path.join(ROOT,GATE),'utf8');
+  const native=createPortableNativeTarget(host,{requireSourceBinding:true}),directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-ai-runtime-'));
+  const binary=path.join(ROOT,native.binding.binary.path);
+  const compilerPath=host==='linux'?path.join(ROOT,native.binding.compilerBinary.path):undefined;
+  const daemonPath=host==='linux'?path.join(ROOT,'native/linux/rclvmd'):undefined;
+  const compileOwner=host==='linux'?'RCL_COMPILER_RBC_LINUX_NATIVE':'RCL_COMPILER_RBC_WINDOWS_NATIVE';
+  const key=[sha(donor),native.binding.compilerArtifact.sha256,native.binding.compilerBinary.sha256,native.binding.binary.sha256].join(':');let training=modelCache.get(key);
+  let controller;
   try{
     if(!training){const artifact=path.join(directory,'training.rbc'),compiled=native.compile(path.join(ROOT,DONOR),artifact);if(!compiled.bytecode.equals(compileRealityToBytecode(donor)))throw fail('RCL_AI_TRAINING_PARITY');
-      const observed=runNative(artifact,compileReality(donor).programRoot,120000);if(observed.result.state['evaluation.xor_accuracy']!==1||observed.result.state['evaluation.majority_accuracy']!==1)throw fail('RCL_AI_TRAINING_NOT_CLOSED');
+      const observed=runNative(binary,artifact,compileReality(donor).programRoot,120000);if(observed.result.state['evaluation.xor_accuracy']!==1||observed.result.state['evaluation.majority_accuracy']!==1)throw fail('RCL_AI_TRAINING_NOT_CLOSED');
       training={sourcePath:DONOR,sourceHash:sha(donor),sourceRoot:observed.result.sourceRoot,artifactHash:sha(compiled.bytecode),compileMs:compiled.ms,processTrace:observed.trace,result:observed.result,
         model:observed.result.state['training.xor_final_model']};training.modelRoot=modelRoot(training.model);modelCache.set(key,training);
     }
-    let compiled=gateCache.get(sha(source));if(!compiled){compiled=compileRealitySessionNative(source);gateCache.set(sha(source),compiled);}
-    let controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode});const initial=controller.snapshot(),ledger=[];let busy=false,closed=false,disposePromise;
-    async function invoke(command){const index=ledger.length,before=controller.snapshot();try{const result=await controller.invoke(command);ledger.push({index,command,before,result,after:controller.snapshot()});return result;}catch(error){ledger.push({index,command,before,error:{code:error.code,message:error.message},after:controller.snapshot()});throw error;}}
-    await invoke({rule:'installModel',inputs:{'event.model_root':training.modelRoot}});
+    const gateKey=sha(source)+':'+native.binding.compilerBinary.sha256+':'+native.binding.compilerArtifact.sha256;
+    let compiled=gateCache.get(gateKey);if(!compiled){compiled=compileRealitySessionNative(source,{compilerPath});gateCache.set(gateKey,compiled);}
+    controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode,daemonPath});const initial=controller.snapshot(),ledger=[];let busy=false,closed=false,disposePromise;
+    if(host==='linux'&&(!initial.native.sourceBound||!initial.native.stateRootsIndependentlyVerified))throw fail('RCL_AI_CONTROLLER_UNBOUND');
+    const invoke = command => recordNativeControllerInvocation(controller, ledger, command);
+    const installModel = { rule: 'installModel', inputs: { 'event.model_root': training.modelRoot } };
+    await invoke(installModel);
     function ready(){if(closed)throw fail('RCL_AI_CLOSED');if(busy)throw fail('RCL_AI_BACKPRESSURE');}
-    async function infer(samples){
-      validateSamples(samples);const text=buildNativeInferenceSource(donor,training.model,samples),file=path.join(directory,randomUUID()+'.rcl'),artifact=file+'.rbc';fs.writeFileSync(file,text);
-      const compiled=native.compile(file,artifact);if(!compiled.bytecode.equals(compileRealityToBytecode(text)))throw fail('RCL_AI_INFERENCE_PARITY');const observed=runNative(artifact,compileReality(text).programRoot);
-      if(!observed.result.state['inference.model_valid'])throw fail('RCL_AI_MODEL_SHAPE');
-      return{samples,modelRoot:training.modelRoot,sourceHash:sha(text),sourceRoot:observed.result.sourceRoot,artifactHash:sha(compiled.bytecode),compileMs:compiled.ms,processTrace:observed.trace,result:observed.result,advisoryOnly:true,authorityGranted:false};
+    async function runControl(action) {
+      ready();
+      busy = true;
+      try { return await action(); }
+      finally { busy = false; }
+    }
+    async function infer(input){
+      validateSamples(input);
+      const samples = input.slice();
+      const text = buildNativeInferenceSource(donor, training.model, samples);
+      return withCompilerRequestFilesSync(directory, [['inference.rcl', text]], file => {
+        const artifact = file + '.rbc';
+        const compiled = native.compile(file, artifact);
+        if (!compiled.bytecode.equals(compileRealityToBytecode(text))) throw fail('RCL_AI_INFERENCE_PARITY');
+        const observed = runNative(binary, artifact, compileReality(text).programRoot);
+        if (!observed.result.state['inference.model_valid']) throw fail('RCL_AI_MODEL_SHAPE');
+        return { samples, modelRoot: training.modelRoot, sourceHash: sha(text), sourceRoot: observed.result.sourceRoot, artifactHash: sha(compiled.bytecode), compileMs: compiled.ms,
+          processTrace: observed.trace, result: observed.result, advisoryOnly: true, authorityGranted: false };
+      });
     }
     const binding={...native.binding,context:'ai-runtime',execution:'Actual RCL-owned MLP training and native inference workflow with source-owned advisory-only result publication',
       modelOwner:'RCL_GENERAL_MLP',predictionAuthority:'ADVISORY_ONLY',externalEffectsClaimed:false,generalAiCompetenceClaimed:false,
@@ -67,15 +93,39 @@ export async function createPortableAiTarget(){
       controller:{sourcePath:GATE,sourceHash:sha(source),programRoot:compileReality(source).programRoot,bytecodeHash:sha(compiled.bytecode),compilerEvidence:compiled.evidence,
         daemonRoot:initial.native.daemonRoot,daemonSourceRoot:initial.native.sourceRoot,processId:initial.native.processId}};
     const target={environment:'ai-runtime',binding,
-      async compile(file,out){ready();const c=native.compile(file,out);return{...c,aiCompileTrace:{owner:'RCL_COMPILER_RBC_WINDOWS_NATIVE',sourceHash:sha(fs.readFileSync(file)),artifactHash:sha(c.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
-      async execute(file,sourceRoot,options={}){ready();busy=true;const started=performance.now(),nonce=randomUUID(),ledgerStart=ledger.length,artifactHash=sha(fs.readFileSync(file));let program,entry,inference,admitted=false;
-        try{program=runNative(file,sourceRoot);const samples=aiMeasurements(program.result.state),expectedModel=options.expectedModelRoot??training.modelRoot;entry=await invoke({rule:'prepare',inputs:{'event.source_root':sourceRoot,'event.model_root':expectedModel}});if(entry.status!=='realized')throw fail('RCL_AI_NOT_PREPARED');admitted=true;
+      async compile(file,out){ready();const c=native.compile(file,out);return{...c,aiCompileTrace:{owner:compileOwner,sourceHash:c.sourceHash,artifactHash:sha(c.bytecode),compilerHash:native.binding.compilerBinary.sha256,compilerArtifactHash:native.binding.compilerArtifact.sha256}};},
+      async execute(file,sourceRoot,options={}){ready();const started=performance.now(),nonce=randomUUID(),ledgerStart=ledger.length,bytes=fs.readFileSync(file),artifactHash=sha(bytes);let program,entry,inference,admitted=false;
+        busy = true;
+        try{
+          program = withCompilerRequestFilesSync(directory, [[artifactHash + '.rbc', bytes]], artifact => runNative(binary, artifact, sourceRoot));
+          const samples=aiMeasurements(program.result.state),expectedModel=options.expectedModelRoot??training.modelRoot;entry=await invoke({rule:'prepare',inputs:{'event.source_root':sourceRoot,'event.model_root':expectedModel}});if(entry.status!=='realized')throw fail('RCL_AI_NOT_PREPARED');admitted=true;
           inference=await infer(samples);const completion=await invoke({rule:'publish',inputs:{'event.source_root':sourceRoot,'event.model_root':expectedModel,'event.inference_root':inference.result.stateRoot,'event.advisory':true,'event.requests_authority':options.requestsAuthority??false}});
           if(completion.status!=='realized')throw fail('RCL_AI_NOT_PUBLISHED');return{result:program.result,ms:performance.now()-started,aiTrace:{nonce,sourceRoot,artifactHash,programTrace:program.trace,entry,inference,completion,snapshot:controller.snapshot(),ledgerRange:{start:ledgerStart,end:ledger.length}}};
         }catch(error){const settlement=admitted&&controller.snapshot().state['request.active']?await invoke({rule:'fail'}):undefined;error.aiFailure={nonce,sourceRoot,artifactHash,program:program?.result,programTrace:program?.trace,entry,inference,settlement,snapshot:controller.snapshot(),ledgerRange:{start:ledgerStart,end:ledger.length}};throw error;}finally{busy=false;}},
       async infer(samples){ready();return infer(samples);},controllerLedger:()=>structuredClone(ledger),snapshotController:()=>controller.snapshot(),
-      async controlCommand(command){ready();return invoke(command);},async pause(){ready();return invoke({rule:'pause'});},async resume(){ready();return invoke({rule:'resume'});},
-      async reset(){ready();const before=controller.snapshot();await controller.close();controller=await createNativeRealitySession(source,{bytecode:compiled.bytecode});const after=controller.snapshot();ledger.push({index:ledger.length,reset:true,before,after});await invoke({rule:'installModel',inputs:{'event.model_root':training.modelRoot}});return{before,after};},
+      controlCommand: command => runControl(() => invoke(command)),
+      previewCommand: command => runControl(() => recordNativeControllerInvocation(controller, ledger,
+        { ...command, mode: 'foresee' }, { recordProjections: false })),
+      pause: () => runControl(() => invoke({ rule: 'pause' })),
+      resume: () => runControl(() => invoke({ rule: 'resume' })),
+      reset: () => runControl(async () => {
+        const before = controller.snapshot();
+        const replacement = await createNativeRealitySession(source, { bytecode: compiled.bytecode, daemonPath });
+        const after = replacement.snapshot();
+        let installed;
+        try {
+          installed = await replacement.invoke(installModel);
+          if (installed.status !== 'realized') throw fail('RCL_AI_MODEL_NOT_INSTALLED');
+          await controller.close();
+        } catch (error) {
+          await replacement.close();
+          throw error;
+        }
+        controller = replacement;
+        ledger.push(structuredClone({ index: ledger.length, reset: true, before, after }));
+        ledger.push({ index: ledger.length, command: installModel, before: structuredClone(after), result: installed, after: controller.snapshot() });
+        return { before, after };
+      }),
       async verifyRuntimeControl(file,sourceRoot){
         const controlStart=ledger.length,first=await this.execute(file,sourceRoot);await this.pause();const paused=controller.snapshot();let pausedDenied;
         try{await this.execute(file,sourceRoot);}catch(error){if(error.code!=='RCL_AUTHORITY_DENIED')throw error;pausedDenied={code:error.code,...error.aiFailure};}const pausedRollback=controller.snapshot();await this.resume();
@@ -91,5 +141,5 @@ export async function createPortableAiTarget(){
       },
       async dispose(){disposePromise??=(async()=>{closed=true;while(busy)await new Promise(resolve=>setTimeout(resolve,1));await controller.close();native.dispose();if(path.dirname(directory)!==path.resolve(os.tmpdir())||!path.basename(directory).startsWith('rcl-ai-runtime-'))throw fail('RCL_AI_TEMP_SCOPE');fs.rmSync(directory,{recursive:true,force:true});})();return disposePromise;},
     };return target;
-  }catch(error){native.dispose();if(path.dirname(directory)===path.resolve(os.tmpdir())&&path.basename(directory).startsWith('rcl-ai-runtime-'))fs.rmSync(directory,{recursive:true,force:true});throw error;}
+  }catch(error){try{await controller?.close();}finally{native.dispose();fs.rmSync(directory,{recursive:true,force:true});}throw error;}
 }

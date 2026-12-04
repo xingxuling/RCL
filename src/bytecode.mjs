@@ -1,6 +1,7 @@
 import { compileReality } from './compiler.mjs';
 import { RCLCompileError } from './errors.mjs';
 import { validateSessionProgram, RCL_SESSION_INPUT_TYPES } from './session-contract.mjs';
+import { decodeUtf8 } from './utf8-file.mjs';
 
 export const RCL_BYTECODE_VERSION = Object.freeze({ major: 1, minor: 1 });
 export const RCL_BYTECODE_FEATURE_VERSION = Object.freeze({ major: 1, minor: 2 });
@@ -773,13 +774,22 @@ export function decodeBytecode(bufferLike) {
   const stringCount = buffer.readUInt32LE(offset); offset += 4;
   const numberCount = buffer.readUInt32LE(offset); offset += 4;
   const instructionCount = buffer.readUInt32LE(offset); offset += 4;
+  const reserved = buffer.readUInt32LE(offset);
   offset += 4;
+  if (reserved !== 0) throw new Error('RCL bytecode reserved header field must be zero');
+  if (programNameIndex >= stringCount || sourceRootIndex >= stringCount) throw new Error('RCL bytecode program or source-root string index is out of range');
+  const stringsEnd = buffer.length - numberCount * 8 - instructionCount * 16;
+  if (stringsEnd - offset < stringCount * 4) throw new Error('RCL bytecode declared sections exceed the file length');
+
   const strings = [];
   for (let i = 0; i < stringCount; i += 1) {
+    if (stringsEnd - offset < 4) throw new Error('RCL bytecode string length is truncated');
     const length = buffer.readUInt32LE(offset); offset += 4;
-    strings.push(buffer.toString('utf8', offset, offset + length));
+    if (length > stringsEnd - offset) throw new Error('RCL bytecode string data is truncated');
+    strings.push(decodeUtf8(buffer.subarray(offset, offset + length), 'RCL_BYTECODE_STRING_UTF8_INVALID'));
     offset += length;
   }
+  if (offset !== stringsEnd) throw new Error('RCL bytecode declared sections do not consume the complete file');
   const numbers = [];
   for (let i = 0; i < numberCount; i += 1) {
     numbers.push(buffer.readDoubleLE(offset)); offset += 8;

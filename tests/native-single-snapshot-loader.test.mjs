@@ -39,6 +39,7 @@ test('native file loader validates and parses one immutable RBC snapshot', t => 
     fs.writeFileSync(validPath, compileRealityToBytecode('reality SingleSnapshot { facet world.ready : Truth = true }'));
     fs.writeFileSync(replacementPath, Buffer.from('RCLB'));
     fs.writeFileSync(sourcePath, `
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 static const char *snapshot_path;
 static const char *replacement_path;

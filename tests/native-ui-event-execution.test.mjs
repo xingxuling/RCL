@@ -7,6 +7,7 @@ import {UI_PROFILE,uiVariant,UI_EVENTS} from '../scripts/k400-ui-definitions.mjs
 import {lowerNativeUiEvent,projectNativeUiResult} from '../src/ui/native-event-lowering.mjs';
 import {createNativeUiEventRuntime} from '../src/ui/native-event-runtime.mjs';
 import {createNativeUiWebBridge} from '../src/ui/native-web-bridge.mjs';
+import {createPortableNativeTarget} from '../src/portable-native-vm.mjs';
 import {runReality} from '../src/runtime.mjs';
 const source=UI_PROFILE.source();
 const example = (name) => readFileSync(new URL('../examples/native-ui/' + name + '.rcl', import.meta.url), 'utf8');
@@ -57,12 +58,74 @@ test('negative inputs and Text labels are computed by ordinary RCL; invalid auth
 });
 test('native event runtime preserves committed state after denied authority and stale revisions',async()=>{
   const runtime=await createNativeUiEventRuntime(source);
-  try{for(const e of UI_EVENTS)await runtime.dispatch(e);const before=runtime.snapshot();assert.equal(before.state.count,1);assert.equal(before.revision,4);
+  try{assert.equal(runtime.target.environment, { win32: 'windows', linux: 'linux' }[process.platform]);
+    for(const e of UI_EVENTS)await runtime.dispatch(e);const before=runtime.snapshot();assert.equal(before.state.count,1);assert.equal(before.revision,4);
     await assert.rejects(()=>runtime.dispatch(UI_EVENTS[0],{authorized:false}),/RCL_AUTHORITY_DENIED/u);assert.deepEqual(runtime.snapshot(),before);assert.equal(runtime.failures()[0].code,'RCL_AUTHORITY_DENIED');
     await assert.rejects(()=>runtime.dispatch(UI_EVENTS[0],{expectedStateRoot:'0'.repeat(64)}),/RCL_UI_NATIVE_STALE_STATE/u);assert.deepEqual(runtime.snapshot(),before);
     assert.deepEqual(runtime.ledger().map(r=>r.nativeResult.history.map(h=>h.rule)),[['paint'],...Array.from({length:4},()=>['dispatch','paint'])]);
   }finally{await runtime.dispose();}
 });
+
+test('native event receipts capture the submitted event before asynchronous execution', async () => {
+  const runtime = await createNativeUiEventRuntime(source);
+  try {
+    const input = structuredClone(UI_EVENTS[0]);
+    const pending = runtime.dispatch(input);
+    input.nodeId = 'changed by caller';
+    const receipt = await pending;
+    assert.deepEqual(receipt.event, UI_EVENTS[0]);
+    assert.deepEqual(runtime.ledger().at(-1).event, UI_EVENTS[0]);
+
+    const denied = structuredClone(UI_EVENTS[0]);
+    const failure = runtime.dispatch(denied, { authorized: false });
+    denied.nodeId = 'changed by caller';
+    await assert.rejects(failure, /RCL_AUTHORITY_DENIED/u);
+    assert.deepEqual(runtime.failures().at(-1).event, UI_EVENTS[0]);
+  } finally { await runtime.dispose(); }
+});
+
+test('an in-flight snapshot observes the new native projection and revision together', async () => {
+  const portable = createPortableNativeTarget(process.platform === 'linux' ? 'linux' : 'windows');
+  let concurrentSnapshot;
+  const runtime = await createNativeUiEventRuntime(source, { factory: () => ({
+    ...portable,
+    execute(...args) {
+      const result = portable.execute(...args);
+      if (concurrentSnapshot) {
+        // Observe between publishing the projection and settling the public dispatch promise.
+        queueMicrotask(() => queueMicrotask(() => { concurrentSnapshot = runtime.snapshot(); }));
+      }
+      return result;
+    },
+  }) });
+  try {
+    concurrentSnapshot = runtime.snapshot();
+    await runtime.dispatch(UI_EVENTS[0]);
+    assert.equal(concurrentSnapshot.revision, 1);
+    assert.deepEqual(concurrentSnapshot, runtime.snapshot());
+  } finally { await runtime.dispose(); }
+});
+
+test('mutating a returned native UI receipt leaves the committed route, state and ledger intact', async () => {
+  const routed = readFileSync(new URL('./fixtures/native-ui-routed-modal.rcl', import.meta.url), 'utf8');
+  const runtime = await createNativeUiEventRuntime(routed);
+  try {
+    const receipt = await runtime.dispatch(event('OpenDialog'));
+    const committed = runtime.snapshot();
+    const ledger = runtime.ledger();
+
+    receipt.projection.navigation.currentRoute = 'home';
+    receipt.projection.state.homeVisible = false;
+    receipt.nativeResult.history.length = 0;
+
+    assert.deepEqual(runtime.snapshot(), committed);
+    assert.deepEqual(runtime.ledger(), ledger);
+    const closed = await runtime.dispatch(event('ReturnHome'), { expectedStateRoot: committed.stateRoot });
+    assert.equal(closed.beforeRoute, 'dialog');
+    assert.equal(closed.afterRoute, 'home');
+  } finally { await runtime.dispose(); }
+});
+
 test('authenticated loopback bridge transports native projections and does not grant authority from a string',async()=>{
   const bridge=await createNativeUiWebBridge(source),headers={'content-type':'application/json','x-rcl-ui-token':bridge.token};
   try{const before=await(await fetch(bridge.url+'/api/state',{headers})).json();assert.equal(before.state.count,0);

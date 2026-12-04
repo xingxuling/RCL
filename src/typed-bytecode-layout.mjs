@@ -4,8 +4,9 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { compileReality } from './compiler.mjs';
 import { compileRealityToBytecode, decodeBytecode, OPCODES } from './bytecode.mjs';
-import { runNativeBytecode } from './native-vm.mjs';
+import { nativeExecutionDiagnostic, runNativeBytecode } from './native-vm.mjs';
 import { readTypedModuleSourcesFromDir } from './type-module-kernel.mjs';
+import { readUtf8File } from './utf8-file.mjs';
 
 export const RCL_TYPED_BYTECODE_LAYOUT_VERSION = '0.33.0-alpha.1';
 export const RCL_TYPED_BYTECODE_LAYOUT_FORMAT = 'rcl.typed-bytecode-layout.v0.33';
@@ -118,6 +119,8 @@ export function runTypedBytecodeLayoutDemo(options = {}) {
   const source = options.source ?? `reality TypedBytecodeDemo {\n  facet app.user : core.User<Text> = { id: "u-1", payload: "seed" }\n  facet app.login : core.LoginResult<Text, Text> = Ok("accepted")\n}\n`;
   const result = compileTypedRealityToBytecodeLayout(source, { typeModuleSources });
   const native = runNativeBytecode(result.bytecode, options.nativeRuntime ?? {});
+  const diagnostic = nativeExecutionDiagnostic(native);
+  if (diagnostic) return { ok: false, version: RCL_TYPED_BYTECODE_LAYOUT_VERSION, diagnostics: [diagnostic] };
   return {
     ok: true,
     version: RCL_TYPED_BYTECODE_LAYOUT_VERSION,
@@ -134,10 +137,8 @@ export function runTypedBytecodeLayoutDemo(options = {}) {
 }
 
 export function compileTypedBytecodeFromFiles(sourcePath, typePath, options = {}) {
-  const source = fs.readFileSync(sourcePath, 'utf8');
-  let typeModuleSources;
-  if (fs.statSync(typePath).isDirectory()) typeModuleSources = readTypedModuleSourcesFromDir(typePath);
-  else typeModuleSources = { [path.basename(typePath)]: fs.readFileSync(typePath, 'utf8') };
+  const source = readUtf8File(sourcePath);
+  const typeModuleSources = readTypedModuleSourcesFromDir(typePath);
   const result = compileTypedRealityToBytecodeLayout(source, { typeModuleSources });
   const outputDir = options.outputDir ?? fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-typed-bytecode-'));
   fs.mkdirSync(outputDir, { recursive: true });

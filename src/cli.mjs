@@ -14,6 +14,7 @@ import { runAutonomousSandboxFileEmissionDemo, writeAutonomousSandboxFileEmissio
 import { decodeBytecode } from './bytecode.mjs';
 import { verifyContentAddressedCache, materializeContentAddressedCache } from './package-ecosystem-runtime.mjs';
 import { runNativeBytecode } from './native-vm.mjs';
+import { readUtf8File } from './utf8-file.mjs';
 import {
   DEFAULT_GENERAL_SELFHOST_COMPILER_ARTIFACT_PATH,
   compileSourceFileSelfHosted,
@@ -613,33 +614,53 @@ try {
   } else if (command === 'type-package-demo') {
     console.log(JSON.stringify(runTypedPackageDemo(), null, 2));
   } else if (command === 'typed-bytecode-demo') {
-    console.log(JSON.stringify(runTypedBytecodeLayoutDemo(), null, 2));
+    const report = runTypedBytecodeLayoutDemo();
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-access-demo') {
-    console.log(JSON.stringify(runTypedAccessPatternDemo(), null, 2));
+    const report = runTypedAccessPatternDemo();
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-heap-demo') {
-    console.log(JSON.stringify(runTypedHeapLayoutDemo(), null, 2));
+    const report = runTypedHeapLayoutDemo();
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-reference-demo') {
-    console.log(JSON.stringify(runTypedReferenceAbiDemo(), null, 2));
+    const report = runTypedReferenceAbiDemo();
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-gc-demo') {
-    console.log(JSON.stringify(runTypedGcSnapshotDemo(), null, 2));
+    const report = runTypedGcSnapshotDemo();
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'debug-map-demo') {
     console.log(JSON.stringify(runDebugMapDemo(), null, 2));
   } else if (command === 'trace-run') {
-    console.log(JSON.stringify(writeTraceRunReports(file, output, third, { watchpointsPath: fourth }), null, 2));
+    const report = writeTraceRunReports(file, output, third, { watchpointsPath: fourth });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'replay-trace') {
-    console.log(JSON.stringify(replayTrace(file, { outputDir: output }), null, 2));
+    const report = replayTrace(file, { outputDir: output });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.deterministicReplay ? 0 : 1;
   } else if (command === 'debug-session-demo') {
     console.log(JSON.stringify(runDebugSessionDemo(), null, 2));
   } else if (command === 'debug-session-run') {
-    console.log(JSON.stringify(writeDebugSessionReports(file, output, third, { debugConfigPath: fourth }), null, 2));
+    const report = writeDebugSessionReports(file, output, third, { debugConfigPath: fourth });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'debug-step') {
     console.log(JSON.stringify(stepDebugSessionFromFiles(file, output ?? 'next', third), null, 2));
   } else if (command === 'profiler-demo') {
     console.log(JSON.stringify(runProfilerDemo(), null, 2));
   } else if (command === 'profile-run') {
-    console.log(JSON.stringify(writeProfilerDebugUiReports(file, output, third, { debugConfigPath: fourth }), null, 2));
+    const report = writeProfilerDebugUiReports(file, output, third, { debugConfigPath: fourth });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'replay-bundle') {
-    console.log(JSON.stringify(writeReplayInputBundle(file, output), null, 2));
+    const report = writeReplayInputBundle(file, output);
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'debug-ui-demo') {
     console.log(JSON.stringify(runDebugUiDemo(), null, 2));
   } else if (command === 'debug-ui-protocol') {
@@ -647,7 +668,9 @@ try {
   } else if (command === 'lsp-demo') {
     console.log(JSON.stringify(runLspDemo(), null, 2));
   } else if (command === 'lsp-index') {
-    console.log(JSON.stringify(writeLspIndexReports(file, output, third), null, 2));
+    const report = writeLspIndexReports(file, output, third);
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'lsp-query') {
     console.log(JSON.stringify(writeLspQueryReport(file, output ?? 'hover', third), null, 2));
   } else if (command === 'dap-demo') {
@@ -655,7 +678,9 @@ try {
   } else if (command === 'dap-bridge') {
     console.log(JSON.stringify(writeDapBridgeReports(file, output, { debugUiProtocolPath: third }), null, 2));
   } else if (command === 'ide-bridge') {
-    console.log(JSON.stringify(writeIdeBridgeReports(file, output, third, { debugConfigPath: fourth }), null, 2));
+    const report = writeIdeBridgeReports(file, output, third, { debugConfigPath: fourth });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'package-ecosystem-demo') {
     console.log(JSON.stringify(await runPackageEcosystemDemo(), null, 2));
   } else if (command === 'package-ecosystem-init') {
@@ -675,21 +700,33 @@ try {
   } else if (command === 'package-release-verify') {
     console.log(JSON.stringify(verifyReleaseBundle(file), null, 2));
   } else if (command === 'type-package-build') {
-    console.log(JSON.stringify(compileTypedPackage(file, { lockPath: output }), null, 2));
+    const report = compileTypedPackage(file, { lockPath: output });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-bytecode-build') {
     console.log(JSON.stringify(compileTypedBytecodeFromFiles(file, output, { outputDir: third }), null, 2));
   } else if (command === 'typed-access-build') {
-    console.log(JSON.stringify(compileTypedAccessPatternFromFiles(file, output, { outputDir: third }), null, 2));
+    const report = compileTypedAccessPatternFromFiles(file, output, { outputDir: third });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-heap-build') {
-    console.log(JSON.stringify(compileTypedHeapLayoutFromFiles(file, output, { outputDir: third }), null, 2));
+    const report = compileTypedHeapLayoutFromFiles(file, output, { outputDir: third });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-reference-build') {
-    console.log(JSON.stringify(compileTypedReferenceAbiFromFiles(file, output, { outputDir: third }), null, 2));
+    const report = compileTypedReferenceAbiFromFiles(file, output, { outputDir: third });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'typed-gc-build') {
-    console.log(JSON.stringify(compileTypedGcSnapshotFromFiles(file, output, { outputDir: third }), null, 2));
+    const report = compileTypedGcSnapshotFromFiles(file, output, { outputDir: third });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'type-package-verify') {
-    console.log(JSON.stringify(verifyTypedPackageLock(file, { lockPath: output }), null, 2));
+    const report = verifyTypedPackageLock(file, { lockPath: output });
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'compile-typed') {
-    const source = fs.readFileSync(file, 'utf8');
+    const source = readUtf8File(file);
     const result = tryCompileReality(source, { typeModuleDir: output });
     const payload = result.ok ? {
       ok: true,
@@ -702,8 +739,11 @@ try {
     } : { ok: false, diagnostics: result.diagnostics };
     if (third) fs.writeFileSync(third, `${JSON.stringify(payload, null, 2)}\n`);
     console.log(JSON.stringify(payload, null, 2));
+    process.exitCode = payload.ok ? 0 : 1;
   } else if (command === 'type-module-check') {
-    console.log(JSON.stringify(writeTypeModuleReport(file, output), null, 2));
+    const report = writeTypeModuleReport(file, output);
+    console.log(JSON.stringify(report, null, 2));
+    process.exitCode = report.ok ? 0 : 1;
   } else if (command === 'resource-isolation-demo') {
     console.log(JSON.stringify(await runResourceIsolationDemo(), null, 2));
   } else if (command === 'resource-lifecycle-demo') {
@@ -2015,7 +2055,7 @@ try {
       boundary: result.boundary,
     }, null, 2));
   } else {
-    const source = fs.readFileSync(file, 'utf8');
+    const source = readUtf8File(file);
     if (command === 'compile') console.log(JSON.stringify(compileReality(source), null, 2));
     else if (command === 'run') console.log(JSON.stringify(await runReality(source, { stateRootAlgorithm: process.env.RCL_SEMANTIC_STATE_ROOT_ALGORITHM ?? RCL_DEFAULT_NATIVE_STATE_ROOT_ALGORITHM }), null, 2));
     else if (command === 'absorb') console.log(JSON.stringify(materializeRclAbsorptionKernel(source), null, 2));

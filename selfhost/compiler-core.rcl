@@ -188,11 +188,17 @@ reality RCLGeneralSelfHostCompiler {
 
   reckon tokenize(source : Text) -> Sequence = tokenize_from(source, 0, 1, 1, 0, empty_sequence(), empty_sequence())
 
+  reckon reject_decimal_path_segment(value : Text, span : Span) -> Sequence =
+    choose(semantic_check_at(false, "RCL_PATH_SEGMENT", slice_text(value, 1, span_length(span) - 1),
+      make_span(span_offset(span) + 1, span_line(span), span_column(span) + 1, span_length(span) - 1)),
+      empty_sequence(), empty_sequence())
+
   reckon parse_path_tail(tokens : Sequence, index : Number, value : Text) -> Sequence =
     choose(token_kind_at(tokens, index) == "SYMBOL" and token_text_at(tokens, index) == ".",
       choose(semantic_check_at(token_kind_at(tokens, index + 1) == "IDENT", "RCL_PATH_SEGMENT", token_text_at(tokens, index + 1), token_span_at(tokens, index + 1)),
         parse_path_tail(tokens, index + 2, value + "." + token_text_at(tokens, index + 1)), empty_sequence()),
-      make_text_state(index, value))
+      choose(token_kind_at(tokens, index) == "NUMBER" and starts_with(token_text_at(tokens, index), "."),
+        reject_decimal_path_segment(token_text_at(tokens, index), token_span_at(tokens, index)), make_text_state(index, value)))
 
   reckon parse_path(tokens : Sequence, index : Number) -> Sequence =
     choose(semantic_check_at(token_kind_at(tokens, index) == "IDENT", "RCL_PATH_NAME", token_text_at(tokens, index), token_span_at(tokens, index)),
@@ -2683,9 +2689,10 @@ reality RCLGeneralSelfHostCompiler {
   reckon predicate_checked_type(actual : Text, expected : Text, code : Text, detail : Text, span : Span) -> Text =
     choose(semantic_check_at(predicate_accepts(expected, actual), code, detail + ":" + expected + ":" + actual, span), actual, actual)
 
-  reckon predicate_local_index(items : Sequence, index : Number, name : Text) -> Number =
-    choose(index >= length(items), -1,
-      choose(sequence_get(sequence_get(items, index), 0) == name, index, predicate_local_index(items, index + 1, name)))
+  # Later declarations of a parameter name shadow earlier names; call slots stay positional.
+  reckon local_parameter_index(items : Sequence, index : Number, name : Text) -> Number =
+    choose(index < 0, -1,
+      choose(sequence_get(sequence_get(items, index), 0) == name, index, local_parameter_index(items, index - 1, name)))
 
   reckon predicate_path_type(name : Text, locals : Sequence, facets : Sequence, local_index : Number) -> Text =
     choose(local_index >= 0, sequence_get(sequence_get(locals, local_index), 1),
@@ -2806,7 +2813,7 @@ reality RCLGeneralSelfHostCompiler {
 
   reckon predicate_expression_type(node : Sequence, locals : Sequence, facets : Sequence, reckons : Sequence, visited : Sequence) -> Text =
     choose(expr_kind(node) == "LiteralExpr", expr_text(node),
-      choose(expr_kind(node) == "PathExpr", predicate_path_type(expr_text(node), locals, facets, predicate_local_index(locals, 0, expr_text(node))),
+      choose(expr_kind(node) == "PathExpr", predicate_path_type(expr_text(node), locals, facets, local_parameter_index(locals, length(locals) - 1, expr_text(node))),
         choose(expr_kind(node) == "UnaryExpr", predicate_unary_type(expr_text(node), predicate_expression_type(expr_left(node), locals, facets, reckons, visited), expr_span(node)),
           choose(expr_kind(node) == "BinaryExpr",
             predicate_binary_type(expr_text(node), predicate_expression_type(expr_left(node), locals, facets, reckons, visited), predicate_expression_type(expr_right(node), locals, facets, reckons, visited), expr_span(node)),
@@ -3667,15 +3674,17 @@ reality RCLGeneralSelfHostCompiler {
             length(expr_args(node)), 0),
           emit_expression_array(expr_args(node), 0, locals, reckons, strings, numbers, main_count, start, empty_sequence()))))
 
+  reckon emit_path(name : Text, local_index : Number, strings : Sequence) -> Sequence =
+    choose(local_index >= 0, one_instruction(32, local_index, 0, 0),
+      one_instruction(4, emission_string(strings, name), 0, 0))
+
   reckon emit_expression(node : Sequence, locals : Sequence, reckons : Sequence, strings : Sequence, numbers : Sequence, main_count : Number, start : Number) -> Sequence =
     choose(expr_kind(node) == "LiteralExpr",
       choose(expr_text(node) == "Number", one_instruction(1, find_number(numbers, 0, number_from_text(expr_literal_text(node))), 0, 0),
         choose(expr_text(node) == "Truth", one_instruction(2, choose(expr_literal_text(node) == "true", 1, 0), 0, 0),
           one_instruction(3, emission_string(strings, expr_literal_text(node)), 0, 0))),
       choose(expr_kind(node) == "PathExpr",
-        choose(find_text(locals, 0, expr_text(node)) >= 0,
-          one_instruction(32, find_text(locals, 0, expr_text(node)), 0, 0),
-          one_instruction(4, emission_string(strings, expr_text(node)), 0, 0)),
+        emit_path(expr_text(node), local_parameter_index(locals, length(locals) - 1, expr_text(node)), strings),
         choose(expr_kind(node) == "UnaryExpr",
           append_all(one_instruction(choose(expr_text(node) == not_operator(), 18, 19), 0, 0, 0),
             emit_expression(expr_left(node), locals, reckons, strings, numbers, main_count, start)),
@@ -3788,7 +3797,7 @@ reality RCLGeneralSelfHostCompiler {
       emit_reckons(items, index + 1, reckons, strings, numbers, main_count, start,
         append_all(one_instruction(34, 0, 0, 0),
           append_all(emit_expression(reckon_expression(sequence_get(items, index)),
-              param_names(reckon_params(sequence_get(items, index)), 0, empty_sequence()), reckons, strings, numbers,
+              reckon_params(sequence_get(items, index)), reckons, strings, numbers,
               main_count, start + length(output)), output))))
 
   reckon build_instructions_indexed(program : Sequence, strings : Sequence, numbers : Sequence) -> Sequence =

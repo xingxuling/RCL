@@ -3,7 +3,15 @@ const sha=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA
 const load=async file=>{const bytes=new Uint8Array(await(await fetch(file)).arrayBuffer());return{hash:await sha(bytes),module:await WebAssembly.compile(bytes)};};
 const vm=await load('./vm.wasm'),compiler=await load('./compiler.wasm');
 const pageToken=crypto.randomUUID();let executions=0;
-const decode=chunks=>{const joined=new Uint8Array(chunks.reduce((sum,chunk)=>sum+chunk.length,0));let offset=0;for(const chunk of chunks){joined.set(chunk,offset);offset+=chunk.length;}return new TextDecoder().decode(joined);};
+function decode(chunks, fatal = false) {
+  const joined = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return new TextDecoder('utf-8', { fatal }).decode(joined);
+}
 async function runWasi(module,args,contents){
   const stdout=[],stderr=[],calls={},work=new Map(contents);
   const wasi=new WASI(args,['RCL_SEMANTIC_STATE_ROOT_ALGORITHM=rcl.semantic-state-root.v2','TMPDIR=/work'],[
@@ -25,7 +33,9 @@ async function runWasi(module,args,contents){
   const imports={};for(const[name,operation]of Object.entries(wasi.wasiImport))imports[name]=(...args)=>{calls[name]=(calls[name]??0)+1;return operation(...args);};
   const instance=await WebAssembly.instantiate(module,{wasi_snapshot_preview1:imports});
   const started=performance.now(),exitCode=wasi.start(instance),executionMs=performance.now()-started;executions++;
-  return{stdout:decode(stdout),stderr:decode(stderr),exitCode,executionMs,pageToken,instance:executions,userAgent:navigator.userAgent,wasiCalls:calls,work};
+  const result = { stderr: decode(stderr), exitCode, executionMs, pageToken, instance: executions, userAgent: navigator.userAgent, wasiCalls: calls, work };
+  try { return { ...result, stdout: decode(stdout, exitCode === 0) }; }
+  catch { return { ...result, stdout: '', invalidStdoutUtf8: true }; }
 }
 window.rclBrowserRuntime={
   ready:true,pageToken,wasmHash:vm.hash,compilerHash:compiler.hash,userAgent:navigator.userAgent,
@@ -40,7 +50,7 @@ window.rclBrowserRuntime={
     const observed=await runWasi(compiler.module,['rclc','/work/compiler.rbc','/work/source.rcl','/work/output.rbc'],[
       ['source.rcl',new File(sourceBytes)],['compiler.rbc',new File(artifact)]
     ]);
-    const output=observed.work.get('output.rbc')?.data;
+    const output=observed.invalidStdoutUtf8 ? undefined : observed.work.get('output.rbc')?.data;
     return{...observed,work:undefined,bytecode:output?Array.from(output):null,artifactHash:output?await sha(output):null,
       sourceHash,compilerHash:compiler.hash,compilerArtifactHash,nonce,executionOwner:'RCL_COMPILER_RBC_BROWSER_WEBASSEMBLY'};
   }

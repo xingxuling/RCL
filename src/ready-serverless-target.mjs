@@ -3,6 +3,11 @@ import {createHash} from 'node:crypto';
 // ADAPT of src/portable-serverless-target.mjs at SHA256 b6aceaf143fe233357995ae992acd72c7e9881e57679495a79947ed45a9d3071; atomic readiness publication.
 import {performance} from 'node:perf_hooks';
 import {createReadyHttpTarget} from './ready-http-target.mjs';
+import {createPortableServerlessTarget} from './portable-serverless-target.mjs';
+
+function hostRuntimeEvidence(){
+  return {nodeVersion:process.version,binaryPath:process.execPath,sha256:createHash('sha256').update(fs.readFileSync(process.execPath)).digest('hex')};
+}
 
 function confirmProcessExit(pid){
   const deadline=Date.now()+1000;
@@ -14,10 +19,15 @@ function confirmProcessExit(pid){
 }
 
 /** A fresh local handler process for each request. No cloud FaaS or sandbox claim. */
-export function createReadyServerlessTarget(){
+export function createReadyServerlessTarget(options){
+  if(options?.host==='linux'){
+    const target=createPortableServerlessTarget(options);
+    target.binding.hostRuntime=hostRuntimeEvidence();
+    return target;
+  }
   const probe=createReadyHttpTarget(),binding={...probe.binding,context:'serverless',
     execution:'Fresh local HTTP handler and native RCL compiler/VM for each request',warmProcessReused:false,cloudFaasClaimed:false};
-  binding.hostRuntime={nodeVersion:process.version,binaryPath:process.execPath,sha256:createHash('sha256').update(fs.readFileSync(process.execPath)).digest('hex')};
+  binding.hostRuntime=hostRuntimeEvidence();
   probe.dispose();confirmProcessExit(probe.binding.workerPid);delete binding.workerPid;let requests=0;
   function invoke(operation){
     const started=performance.now(),handler=createReadyHttpTarget();

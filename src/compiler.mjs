@@ -1,4 +1,4 @@
-import { parseReality } from './parser.mjs';
+import { parseReality, parseRealityWithLocations } from './parser.mjs';
 import { checkReality } from './type-system.mjs';
 import { RCLCompileError } from './errors.mjs';
 import { realityRoot } from './canonical.mjs';
@@ -591,7 +591,8 @@ function lower(program, symbols, extras = {}) {
 
 export function tryCompileReality(source, options = {}) {
   try {
-    const ast = parseReality(source);
+    const parsed = options.diagnosticSourceRanges ? parseRealityWithLocations(source) : null;
+    const ast = parsed?.ast ?? parseReality(source);
     const nativeUis = compileNativeUiDeclarations(ast);
     // Preserve the governed v0.10 IR byte shape for every pre-UI program.
     // An empty feature collection is not semantically neutral once it enters
@@ -601,7 +602,7 @@ export function tryCompileReality(source, options = {}) {
     const externalTypeResolver = createExternalTypeResolver(typeModuleReport);
     const typeDiagnostics = typeModuleReport?.ok === false ? typeModuleReport.diagnostics : [];
     if (typeDiagnostics.length > 0) return { ok: false, diagnostics: typeDiagnostics, ast, program: null, typeModuleReport };
-    const checked = checkReality(ast, { externalTypeResolver });
+    const checked = checkReality(ast, { externalTypeResolver, sourceLocations: parsed });
     if (checked.diagnostics.length > 0) return { ok: false, diagnostics: checked.diagnostics, ast, program: null, typeModuleReport };
     const sourceMap = buildSourceMap(ast);
     const draft = lower(ast, checked.symbols, {

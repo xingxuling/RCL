@@ -1,22 +1,28 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL, fileURLToPath } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { parseDebugSourcePath } from './debug-source-path.mjs';
 import { buildFacetOccurrences } from './lsp-facet-occurrences.mjs';
 import { compileReality } from './compiler.mjs';
-import { lexReality } from './lexer.mjs';
+import { RCLError } from './errors.mjs';
+import { getTokenSourceRange, lexReality } from './lexer.mjs';
+import { decodeUtf8, readUtf8File, readUtf8JsonFile } from './utf8-file.mjs';
 import {
   DEFAULT_DEBUG_REPLAY_SOURCE,
   DEFAULT_DEBUG_REPLAY_TYPE_MODULES,
   buildSourceMapRuntime,
 } from './debug-replay-runtime.mjs';
 import {
+  matchBreakpointShape,
   runDebugSession,
+  verifyDebugSessionDocument,
 } from './debug-session-runtime.mjs';
 import {
   buildDebugUiProtocol,
   runProfilerDebugUi,
+  verifyDebugUiProtocolDocument,
 } from './profiler-debug-ui-runtime.mjs';
 
 export const RCL_IDE_BRIDGE_VERSION = '0.41.0-alpha.1';
@@ -55,11 +61,11 @@ function sha256(value) {
 
 function readJson(pathname, fallback = null) {
   if (!pathname) return fallback;
-  return JSON.parse(fs.readFileSync(pathname, 'utf8'));
+  return readUtf8JsonFile(pathname);
 }
 
 function readText(pathname, fallback = '') {
-  return pathname ? fs.readFileSync(pathname, 'utf8') : fallback;
+  return pathname ? readUtf8File(pathname) : fallback;
 }
 
 function isExistingPath(value) {
@@ -70,7 +76,9 @@ function sourceUri(sourcePath, sourceFile = null) {
   const p = sourcePath ?? sourceFile;
   if (!p) return 'rcl://memory/debug-replay.rcl';
   try {
-    return pathToFileURL(path.resolve(p)).href;
+    const recorded = parseDebugSourcePath(p);
+    const pathStyle = recorded.pathStyle ?? path;
+    return pathToFileURL(pathStyle.resolve(recorded.file), { windows: pathStyle === path.win32 }).href;
   } catch {
     return `rcl://source/${encodeURIComponent(String(p))}`;
   }
@@ -79,7 +87,10 @@ function sourceUri(sourcePath, sourceFile = null) {
 function sourceNameFromUri(uri) {
   if (!uri) return 'debug-replay.rcl';
   if (uri.startsWith('file://')) {
-    try { return path.basename(fileURLToPath(uri)); } catch { return path.basename(uri); }
+    try {
+      const { file, pathStyle } = parseDebugSourcePath(uri);
+      return pathStyle.basename(file);
+    } catch { return path.basename(uri); }
   }
   return path.basename(uri) || 'debug-replay.rcl';
 }
@@ -130,23 +141,42 @@ function readTypeSources(typePath) {
     return Object.fromEntries(fs.readdirSync(typePath)
       .filter(name => name.endsWith('.rcltype'))
       .sort((a, b) => a.localeCompare(b))
-      .map(name => [name, fs.readFileSync(path.join(typePath, name), 'utf8')]));
+      .map(name => [name, readUtf8File(path.join(typePath, name))]));
   }
-  return { [path.basename(typePath)]: fs.readFileSync(typePath, 'utf8') };
+  return { [path.basename(typePath)]: readUtf8File(typePath) };
 }
 
-function diagnosticToLsp(diagnostic, index = 0, uri = 'rcl://memory/debug-replay.rcl') {
-  const line = Math.max(0, Number(diagnostic?.line ?? 1) - 1);
-  const character = Math.max(0, Number(diagnostic?.column ?? 1) - 1);
+function syntaxDiagnosticRange(source, location) {
+  try {
+    const token = lexReality(source, { sourceRanges: true }).find(({ line, column }) =>
+      line === location.line && column === location.column);
+    return getTokenSourceRange(token);
+  } catch (error) {
+    if (error.code !== 'RCL_SYNTAX_ERROR') throw error;
+    return error.sourceRange;
+  }
+}
+
+function diagnosticToLsp(diagnostic, index, { uri, source, typeDirectory }) {
+  const moduleLocation = diagnostic?.location?.modulePath ? diagnostic.location : null;
+  const syntaxError = !moduleLocation && diagnostic?.code === 'RCL_SYNTAX_ERROR';
+  const location = moduleLocation ?? (syntaxError ? diagnostic.details : diagnostic);
+  const sourceRange = moduleLocation ? null : diagnostic?.sourceRange
+    ?? (syntaxError && location ? syntaxDiagnosticRange(source, location) : null);
+  if (diagnostic?.filePath) {
+    uri = sourceUri(diagnostic.filePath);
+  } else if (moduleLocation) {
+    const { modulePath } = moduleLocation;
+    if (modulePath.startsWith('file://') || parseDebugSourcePath(modulePath).pathStyle) uri = sourceUri(modulePath);
+    else if (typeDirectory) uri = sourceUri(path.resolve(typeDirectory, modulePath));
+    else uri = `rcl://memory/${encodeURIComponent(modulePath)}`;
+  }
   return {
     source: 'rcl',
     code: diagnostic?.code ?? `RCL_DIAGNOSTIC_${index}`,
     message: diagnostic?.message ?? String(diagnostic ?? 'RCL diagnostic'),
     severity: 1,
-    range: {
-      start: { line, character },
-      end: { line, character: character + 1 },
-    },
+    range: sourceRange ? { start: sourceRange.start, end: sourceRange.end } : lspRange(location, moduleLocation?.length),
     data: {
       uri,
       nodeKind: diagnostic?.nodeKind ?? null,
@@ -239,8 +269,7 @@ function keywordCompletionItems() {
     .map((label, index) => ({ label, kind: 14, sortText: `0-${String(index).padStart(2, '0')}` }));
 }
 
-function buildLspPayloadFromRuntime(sourceMapRuntime, { sourceText = '', sourcePath = null, sourceFile = null } = {}) {
-  const uri = sourceUri(sourcePath, sourceFile ?? sourceMapRuntime.sourceFile);
+function buildLspPayloadFromRuntime(sourceMapRuntime, sourceText, uri) {
   const facets = Object.values(sourceMapRuntime.facets ?? {}).sort((a, b) => a.path.localeCompare(b.path));
   const sourceOccurrences = sourceText ? buildFacetOccurrences(sourceText, facets, uri) : { declarations: {}, occurrences: [] };
   const documentSymbols = facets.map(facet => {
@@ -349,20 +378,30 @@ function buildLspPayloadFromRuntime(sourceMapRuntime, { sourceText = '', sourceP
 }
 
 export function buildLspIndex(sourceOrOptions = {}, options = {}) {
-  const normalized = normalizeSourceInput(sourceOrOptions, options);
+  return indexLspSource(normalizeSourceInput(sourceOrOptions, options)).result;
+}
+
+function indexLspSource(normalized) {
   const sourcePath = normalized.sourcePath ?? null;
-  const source = normalized.source ?? readText(sourcePath, DEFAULT_DEBUG_REPLAY_SOURCE);
-  const typeModuleSources = normalized.typeModuleSources ?? (normalized.typePath ? readTypeSources(normalized.typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
-  const runtimeResult = buildSourceMapRuntime({
-    source,
-    sourcePath,
-    sourceFile: normalized.sourceFile ?? sourcePath ?? 'examples/debug-replay/src/app.rcl',
-    typeModuleSources,
-    typePath: normalized.typePath,
-    lockRoot: normalized.lockRoot,
-  });
-  const uri = sourceUri(sourcePath, normalized.sourceFile ?? sourcePath);
+  const sourceFile = normalized.sourceFile ?? sourcePath ?? (normalized.source == null ? 'examples/debug-replay/src/app.rcl' : null);
+  const uri = sourceUri(sourcePath, sourceFile);
+  const typePath = normalized.typeModuleSources == null ? normalized.typePath : null;
+  let source;
+  let sourceInput;
+  let runtimeResult;
+  try {
+    source = normalized.source ?? readText(sourcePath, DEFAULT_DEBUG_REPLAY_SOURCE);
+    const typeModuleSources = normalized.typeModuleSources ?? (typePath ? readTypeSources(typePath) : DEFAULT_DEBUG_REPLAY_TYPE_MODULES);
+    sourceInput = { source, sourcePath, sourceFile, typeModuleSources, typePath: normalized.typePath };
+    runtimeResult = buildSourceMapRuntime({ ...sourceInput, lockRoot: normalized.lockRoot, diagnosticSourceRanges: true });
+  } catch (error) {
+    if (error.code !== 'RCL_SOURCE_UTF8_INVALID') throw error;
+    runtimeResult = { ok: false, diagnostics: [{ code: error.code, message: error.message, filePath: error.filePath }] };
+  }
   if (!runtimeResult.ok) {
+    const diagnostics = runtimeResult.diagnostics ?? [];
+    const hasModuleLocation = diagnostics.some(diagnostic => diagnostic.location?.modulePath);
+    const typeDirectory = typePath && hasModuleLocation && (fs.statSync(typePath).isDirectory() ? typePath : path.dirname(typePath));
     const index = {
       format: RCL_LSP_INDEX_FORMAT,
       version: RCL_IDE_BRIDGE_VERSION,
@@ -372,8 +411,8 @@ export function buildLspIndex(sourceOrOptions = {}, options = {}) {
         languageId: 'rcl',
         version: 1,
         name: sourceNameFromUri(uri),
-        lineCount: source ? source.split(/\r?\n/).length : null,
-        textRoot: source ? sha256(source) : null,
+        lineCount: source == null ? null : source.split(/\r?\n/).length,
+        textRoot: source == null ? null : sha256(source),
       },
       program: null,
       programRoot: null,
@@ -402,13 +441,15 @@ export function buildLspIndex(sourceOrOptions = {}, options = {}) {
       definitionIndex: {},
       semanticNodeDefinitions: {},
       facetOccurrences: [],
-      diagnostics: (runtimeResult.diagnostics ?? []).map((diag, index) => diagnosticToLsp(diag, index, uri)),
+      diagnostics: diagnostics.map((diag, index) => diagnosticToLsp(diag, index, { uri, source, typeDirectory })),
       boundary: 'LSP Index v0.41 diagnostic-only mode is emitted when compilation/source-map construction fails.',
     };
     index.indexRoot = sha256(index);
-    return { ok: false, diagnostics: runtimeResult.diagnostics ?? [], lspIndex: index };
+    return { result: { ok: false, diagnostics, lspIndex: index } };
   }
-  return { ok: true, diagnostics: [], sourceMapRuntime: runtimeResult.sourceMapRuntime, lspIndex: buildLspPayloadFromRuntime(runtimeResult.sourceMapRuntime, { sourceText: source, sourcePath, sourceFile: normalized.sourceFile }) };
+  const { sourceMapRuntime } = runtimeResult;
+  const lspIndex = buildLspPayloadFromRuntime(sourceMapRuntime, source, uri);
+  return { sourceInput, result: { ok: true, diagnostics: [], sourceMapRuntime, lspIndex } };
 }
 
 function findSymbol(index, query = {}) {
@@ -561,7 +602,8 @@ export function buildFacetRenamePreview(input = {}) {
 
 export function writeFacetRenamePreview(sourcePath, facet, newName, outputDir, options = {}) {
   if (typeof sourcePath !== 'string' || typeof outputDir !== 'string' || !outputDir) return { ok: false, code: 'RCL_LSP_RENAME_OUTPUT_REQUIRED' };
-  const bytes = fs.readFileSync(sourcePath), source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  const bytes = fs.readFileSync(sourcePath);
+  const source = decodeUtf8(bytes, 'RCL_SOURCE_UTF8_INVALID', sourcePath);
   const result = buildFacetRenamePreview({ source, facet, newName, sourceFile: path.resolve(sourcePath),
     typeModuleSources: options.typePath ? readTypeSources(options.typePath) : options.typeModuleSources ?? {},
     ...(options.expectedTextRoot === undefined ? {} : { expectedTextRoot: options.expectedTextRoot }) });
@@ -578,9 +620,10 @@ export function writeFacetRenamePreview(sourcePath, facet, newName, outputDir, o
 }
 
 export function parseLspQueryArg(arg = 'hover') {
-  const [kindRaw, restRaw] = String(arg).split(':', 2);
-  const kind = kindRaw || 'hover';
-  const rest = restRaw ?? null;
+  const text = String(arg);
+  const separator = text.indexOf(':');
+  const kind = (separator < 0 ? text : text.slice(0, separator)) || 'hover';
+  const rest = separator < 0 ? '' : text.slice(separator + 1);
   if (!rest) return { kind };
   if (rest.startsWith('semantic=')) return { kind, semanticNodeId: rest.slice('semantic='.length) };
   if (rest.startsWith('line=')) {
@@ -593,12 +636,16 @@ export function parseLspQueryArg(arg = 'hover') {
 }
 
 function dapSourceFromFrame(frame, fallbackUri = null) {
-  const source = frame?.source ?? null;
-  const rawPath = source?.file ?? fallbackUri ?? null;
-  const uri = rawPath?.startsWith?.('file://') ? rawPath : sourceUri(rawPath);
+  let file = frame?.source?.file ?? fallbackUri ?? null;
+  let pathStyle = path;
+  if (typeof file === 'string' && file) {
+    const recorded = parseDebugSourcePath(file);
+    file = recorded.pathStyle ? recorded.file : path.resolve(recorded.file);
+    pathStyle = recorded.pathStyle ?? path;
+  }
   return {
-    name: sourceNameFromUri(uri),
-    path: uri.startsWith('file://') ? fileURLToPath(uri) : rawPath,
+    name: (typeof file === 'string' && pathStyle.basename(file)) || 'debug-replay.rcl',
+    path: file,
     sourceReference: 0,
     presentationHint: 'normal',
   };
@@ -646,20 +693,35 @@ function variableRowsFromSession(session) {
 function breakpointRowsFromSession(session) {
   const configured = session?.config?.breakpoints ?? [];
   const hits = new Map();
-  for (const frame of session?.frames ?? []) {
-    for (const hit of frame.breakHits ?? []) hits.set(hit.id ?? hit.breakpointId ?? JSON.stringify(hit), hit);
+  for (const frame of session.frames) {
+    for (const hit of frame.breakHits ?? []) {
+      const id = hit.id ?? hit.breakpointId;
+      if (id == null) continue;
+      const entries = hits.get(id) ?? [];
+      entries.push({ frame, source: hit.source, condition: stableJson(hit.condition ?? null) });
+      hits.set(id, entries);
+    }
   }
   return configured.map((bp, index) => {
-    const hit = hits.get(bp.id) ?? null;
-    const line = Number(bp.location?.line ?? hit?.source?.line ?? 1);
-    const column = Number(bp.location?.column ?? hit?.source?.column ?? 1);
+    const enabled = bp.enabled === undefined || Boolean(bp.enabled);
+    const condition = stableJson(bp.condition ?? null);
+    const hit = enabled ? hits.get(bp.id)?.findLast(entry => entry.condition === condition && matchBreakpointShape(bp, entry.frame)) : undefined;
+    const binding = enabled ? hit?.frame ?? session.frames.find(frame => matchBreakpointShape(bp, frame)) : undefined;
+    let message = 'breakpoint disabled in serialized debug session';
+    if (hit) message = 'breakpoint hit in serialized debug session';
+    else if (binding) message = 'breakpoint resolved in serialized debug session';
+    else if (enabled) message = 'breakpoint location unavailable in serialized debug session';
+    const requested = bp.location ?? bp;
+    const source = hit?.source ?? binding?.source;
+    const line = source?.line ?? requested.line;
+    const column = source?.column ?? requested.column;
     return {
       id: index + 1,
-      verified: Boolean(hit) || ['event-kind', 'facet', 'semantic-node', 'rbc-instruction', 'source-location'].includes(bp.kind),
-      message: hit ? 'breakpoint hit in serialized debug session' : 'breakpoint accepted by trace-backed bridge',
-      source: hit?.source ? dapSourceFromFrame({ source: hit.source }) : null,
-      line,
-      column,
+      verified: Boolean(binding),
+      message,
+      source: source ? dapSourceFromFrame({ source }) : null,
+      ...(line == null ? {} : { line: Number(line) }),
+      ...(column == null ? {} : { column: Number(column) }),
       data: {
         rclBreakpointId: bp.id ?? null,
         kind: bp.kind,
@@ -672,15 +734,16 @@ function breakpointRowsFromSession(session) {
   });
 }
 
-function asDebugSession(sessionOrPath) {
-  const session = typeof sessionOrPath === 'string' ? readJson(sessionOrPath) : sessionOrPath;
-  if (!session?.frames || !Array.isArray(session.frames)) throw new TypeError('debug session with frames is required');
-  return session;
-}
-
 export function buildDapBridge(sessionOrPath, options = {}) {
-  const session = asDebugSession(sessionOrPath);
-  const debugUiProtocol = options.debugUiProtocol ?? buildDebugUiProtocol({ debugSession: session });
+  const session = verifyDebugSessionDocument(typeof sessionOrPath === 'string' ? readJson(sessionOrPath) : sessionOrPath);
+  const debugUiProtocol = options.debugUiProtocol === undefined ? buildDebugUiProtocol({ debugSession: session }) : options.debugUiProtocol;
+  if (options.debugUiProtocol !== undefined) {
+    verifyDebugUiProtocolDocument(debugUiProtocol);
+    if (debugUiProtocol.programRoot !== session.programRoot || debugUiProtocol.traceRoot !== session.traceRoot
+      || debugUiProtocol.sessionRoot !== session.sessionRoot) {
+      throw new RCLError('RCL_DAP_DEBUG_UI_PROTOCOL_BINDING', 'Debug UI protocol does not match the program, trace and debug session');
+    }
+  }
   const frames = (session.frames ?? []).map(frame => dapStackFrame(frame));
   const variables = variableRowsFromSession(session);
   const breakpoints = breakpointRowsFromSession(session);
@@ -718,7 +781,7 @@ export function buildDapBridge(sessionOrPath, options = {}) {
     sourceMapRoot: session.sourceMapRoot ?? null,
     traceRoot: session.traceRoot,
     sessionRoot: session.sessionRoot,
-    debugUiProtocolRoot: debugUiProtocol?.protocolRoot ?? null,
+    debugUiProtocolRoot: debugUiProtocol.protocolRoot,
     capabilities: messages[0].body,
     thread: { id: 1, name: 'RCL deterministic trace thread' },
     breakpoints,
@@ -735,20 +798,9 @@ export function buildDapBridge(sessionOrPath, options = {}) {
 
 export function buildIdeBridge(input = {}, options = {}) {
   const debugConfig = options.debugConfig ?? input.debugConfig ?? {};
-  const lspResult = buildLspIndex({
-    source: input.source,
-    sourcePath: input.sourcePath,
-    sourceFile: input.sourceFile,
-    typePath: input.typePath,
-    typeModuleSources: input.typeModuleSources,
-  });
-  const profilerRun = runProfilerDebugUi({
-    source: input.source ?? DEFAULT_DEBUG_REPLAY_SOURCE,
-    sourcePath: input.sourcePath,
-    typePath: input.typePath,
-    typeModuleSources: input.typeModuleSources ?? DEFAULT_DEBUG_REPLAY_TYPE_MODULES,
-    debugConfig,
-  }, { debugConfig });
+  const { sourceInput, result: lspResult } = indexLspSource(input);
+  if (!lspResult.ok) return lspResult;
+  const profilerRun = runProfilerDebugUi(sourceInput, { debugConfig });
   if (!profilerRun.ok) return profilerRun;
   const dapBridge = buildDapBridge(profilerRun.session, { debugUiProtocol: profilerRun.debugUiProtocol });
   const report = {
@@ -830,10 +882,10 @@ export function writeLspQueryReport(indexPath, queryArg = 'hover', outputDir = n
   return report;
 }
 
-export function writeDapBridgeReports(sessionPath, outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-dap-bridge-')), options = {}) {
-  const session = asDebugSession(sessionPath);
-  const protocol = options.debugUiProtocolPath && isExistingPath(options.debugUiProtocolPath) ? readJson(options.debugUiProtocolPath) : buildDebugUiProtocol({ debugSession: session });
-  const bridge = buildDapBridge(session, { debugUiProtocol: protocol });
+export function writeDapBridgeReports(sessionPath, outputDir, options = {}) {
+  const protocol = options.debugUiProtocolPath ? readJson(options.debugUiProtocolPath) : undefined;
+  const bridge = buildDapBridge(sessionPath, { debugUiProtocol: protocol });
+  if (outputDir === undefined) outputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-dap-bridge-'));
   fs.mkdirSync(outputDir, { recursive: true });
   const dapBridgePath = path.join(outputDir, 'dap-bridge.json');
   const dapMessagesPath = path.join(outputDir, 'dap-messages.json');

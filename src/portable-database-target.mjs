@@ -8,8 +8,10 @@ import {verifyNativeSemanticStateRoot} from './semantic-state-root.mjs';
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 
 /** SQLite invokes the native RCL VM as a scalar SQL function, within a checked commit/rollback boundary. */
-export async function createPortableDatabaseTarget(){
-  const {DatabaseSync}=await import('node:sqlite'),target=createPortableNativeTarget('windows');
+export async function createPortableDatabaseTarget({host='windows'}={}){
+  if(host!=='windows'&&host!=='linux')throw new Error('RCL_DATABASE_HOST_UNSUPPORTED');
+  if(host==='linux'&&(process.platform!=='linux'||process.arch!=='x64'))throw new Error('RCL_DATABASE_LINUX_X64_REQUIRED');
+  const {DatabaseSync}=await import('node:sqlite'),target=createPortableNativeTarget(host,{requireSourceBinding:true});
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'rcl-database-target-')),database=path.join(directory,'runtime.sqlite');let db,lastNativeError,sqlInvocations=0;
   function open(){
     db=new DatabaseSync(database);
@@ -21,7 +23,9 @@ export async function createPortableDatabaseTarget(){
       catch(error){lastNativeError=error;throw error;}
     });
   }
-  open();const sqliteVersion=db.prepare('SELECT sqlite_version() AS version').get().version;
+  let sqliteVersion;
+  try{open();sqliteVersion=db.prepare('SELECT sqlite_version() AS version').get().version;}
+  catch(error){try{db?.close();}finally{target.dispose();fs.rmSync(directory,{recursive:true,force:true});}throw error;}
   function execute(file,sourceRoot){
     const started=performance.now(),bytes=fs.readFileSync(file),artifactHash=sha(bytes),runId=randomUUID(),beforeInvocations=sqlInvocations;lastNativeError=undefined;
     db.exec('BEGIN IMMEDIATE');

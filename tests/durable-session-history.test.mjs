@@ -24,6 +24,7 @@ test('history captures the queued committed prefix and a checkable receipt chain
     validPage(page);
     assert.equal(page.format, RCL_SESSION_HISTORY_FORMAT); assert.equal(page.revision, 1);
     assert.equal(page.journalRoot, saved.receipt.root); assert.equal(page.previousRoot, genesis.journalRoot);
+    assert.equal(page.stateRoot, saved.receipt.afterStateRoot);
     assert.equal(page.entries[0].previousRoot, page.previousRoot); assert.equal(page.nextRevision, null);
     assert.equal(page.entries[0].root, page.journalRoot); assert.equal(session.snapshot().revision, 2);
   } finally { await session?.close(); fs.rmSync(directory, { recursive: true, force: true }); }
@@ -90,6 +91,7 @@ test('empty genesis history is explicit and does not manufacture command receipt
     session = await openDurableRealitySession(directory, { source });
     const page = validPage(await session.history());
     assert.equal(page.revision, 0); assert.deepEqual(page.entries, []);
+    assert.equal(page.stateRoot, session.snapshot().stateRoot);
     assert.equal(page.previousRoot, page.journalRoot); assert.equal(page.nextRevision, null);
   } finally { await session?.close(); fs.rmSync(directory, { recursive: true, force: true }); }
 });

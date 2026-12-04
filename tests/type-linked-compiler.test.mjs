@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   compileReality,
   tryCompileReality,
@@ -73,4 +73,12 @@ test('P3 typed compiler CLI exposes demo and compile-typed report', () => {
   assert.equal(report.semanticMap.typedFacetCount, 2);
   assert.equal(fs.existsSync(reportPath), true);
   assert.equal(JSON.parse(fs.readFileSync(reportPath, 'utf8')).typeBindings.facets['app.maybeUser'].canonicalType, 'core::MaybeUser');
+
+  fs.appendFileSync(path.join(dir, 'core.rcltype'), Buffer.from([0x0a, 0x23, 0x20, 0x80, 0x0a]));
+  const failure = spawnSync(process.execPath, ['src/cli.mjs', 'compile-typed', rclPath, dir, reportPath], { cwd, encoding: 'utf8' });
+  assert.equal(failure.status, 1);
+  const diagnostic = JSON.parse(failure.stdout);
+  assert.equal(diagnostic.ok, false);
+  assert.equal(diagnostic.diagnostics[0].code, 'RCL_SOURCE_UTF8_INVALID');
+  assert.deepEqual(JSON.parse(fs.readFileSync(reportPath, 'utf8')), diagnostic);
 });

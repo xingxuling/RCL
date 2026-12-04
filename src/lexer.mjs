@@ -18,15 +18,24 @@ export function lexReality(source, { sourceRanges = false } = {}) {
   let line = 1;
   let column = 1;
 
+  const rawRange = (startLine, startColumn, startOffset, width = 0) => Object.freeze({
+    start: Object.freeze({ line: startLine - 1, character: startColumn - 1 }),
+    end: Object.freeze({ line: line - 1, character: column - 1 + width }),
+    offset: startOffset,
+    length: i - startOffset + width,
+  });
   const push = (type, value, startLine, startColumn, startOffset) => {
     const token = { type, value, line: startLine, column: startColumn };
-    if (sourceRanges) tokenSourceRanges.set(token, Object.freeze({
-      start: Object.freeze({ line: startLine - 1, character: startColumn - 1 }),
-      end: Object.freeze({ line: line - 1, character: column - 1 }),
-      offset: startOffset,
-      length: i - startOffset,
-    }));
+    if (sourceRanges) tokenSourceRanges.set(token, rawRange(startLine, startColumn, startOffset));
     tokens.push(token);
+  };
+  const fail = (message, value, startLine, startColumn, startOffset) => {
+    const error = new RCLSyntaxError(message, { line: startLine, column: startColumn, value });
+    if (sourceRanges) {
+      const width = i === startOffset ? (source.codePointAt(i) > 0xffff ? 2 : 1) : 0;
+      error.sourceRange = rawRange(startLine, startColumn, startOffset, width);
+    }
+    throw error;
   };
 
   const advance = () => {
@@ -64,7 +73,7 @@ export function lexReality(source, { sourceRanges = false } = {}) {
           raw += map[escaped] ?? escaped;
         } else raw += current;
       }
-      if (!closed) throw new RCLSyntaxError('Unterminated text literal', { line: startLine, column: startColumn, value: raw });
+      if (!closed) fail('Unterminated text literal', raw, startLine, startColumn, startOffset);
       push('STRING', raw, startLine, startColumn, startOffset);
       continue;
     }
@@ -86,7 +95,7 @@ export function lexReality(source, { sourceRanges = false } = {}) {
         }
       }
       if (!Number.isFinite(Number(raw))) {
-        throw new RCLSyntaxError('Number literal must be finite', { line: startLine, column: startColumn, value: raw });
+        fail('Number literal must be finite', raw, startLine, startColumn, startOffset);
       }
       push('NUMBER', raw, startLine, startColumn, startOffset);
       continue;
@@ -112,7 +121,7 @@ export function lexReality(source, { sourceRanges = false } = {}) {
       continue;
     }
 
-    throw new RCLSyntaxError(`Unexpected character ${JSON.stringify(ch)}`, { line: startLine, column: startColumn, value: ch });
+    fail(`Unexpected character ${JSON.stringify(ch)}`, ch, startLine, startColumn, startOffset);
   }
 
   push('EOF', '<eof>', line, column, i);

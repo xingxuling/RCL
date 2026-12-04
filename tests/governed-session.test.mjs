@@ -21,7 +21,17 @@ test('native and reference sessions keep state, commit typed inputs and project 
       { rule: 'increment', inputs: { 'event.delta': 0, 'event.label': 'false guard' } },
       { rule: 'increment', inputs: { 'event.delta': 1e-8, 'event.label': '精确浮点数' } },
     ];
-    for (const command of commands) assert.deepEqual(await native.invoke(command), await reference.invoke(command));
+    const bytecodeRoot = native.snapshot().native.bytecodeRoot;
+    for (const command of commands) {
+      const actual = await native.invoke(command), expected = await reference.invoke(command);
+      assert.deepEqual(actual, expected);
+      const snapshot = native.snapshot();
+      assert.equal(snapshot.stateRoot, expected.afterRoot);
+      assert.equal(snapshot.native.bytecodeRoot, bytecodeRoot);
+      actual.state['counter.value'] = -1;
+      snapshot.state['counter.value'] = -2;
+      assert.deepEqual(native.snapshot().state, expected.state);
+    }
     assert.equal(native.snapshot().state['counter.value'], 5.00000001);
     assert.equal(native.snapshot().state['counter.lastLabel'], '精确浮点数');
   } finally { await native.close(); }

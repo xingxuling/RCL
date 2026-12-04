@@ -21,6 +21,7 @@ export function compileNativeUiForExecution(source){
 /** Lower existing UI IR expressions/events to ordinary native RCL constructs. */
 export function lowerNativeUiEvent(source,{state=null,event=null,authorized=true,route=null}={}){
   if(typeof authorized!=='boolean')throw failure('RCL_UI_NATIVE_AUTHORIZATION_TYPE');
+  event = structuredClone(event);
   const ui=compileNativeUiForExecution(source),before=state??Object.fromEntries(ui.state.map(s=>[s.id,s.initial]));
   if(ui.extensionPoints.deviceAdaptation)throw failure('RCL_UI_NATIVE_EXTENSION_UNSUPPORTED');
   const navigation = ui.extensionPoints.navigation;
@@ -86,7 +87,7 @@ export function lowerNativeUiEvent(source,{state=null,event=null,authorized=true
     '    alter event.phase <- 2','    witness "ui:source-owned-projection"','  }');
   if(handler)code.push('  foresee dispatch','  realize dispatch');
   code.push('  foresee paint','  realize paint','}');
-  return{format:'rcl.native-ui.event-lowering.v1',ui,source:code.join('\n')+'\n',uiSourceHash:sha(source),beforeState:structuredClone(before),beforeStateRoot,event:structuredClone(event),authorized:Boolean(authorized),renderBindings:rendered.map(({expression,...r})=>r),
+  return{format:'rcl.native-ui.event-lowering.v1',ui,source:code.join('\n')+'\n',uiSourceHash:sha(source),beforeState:structuredClone(before),beforeStateRoot,event,authorized:Boolean(authorized),renderBindings:rendered.map(({expression,...r})=>r),
     ...(navigation ? {beforeRoute: currentRoute} : {})};
 }
 export function projectNativeUiResult(lowered,result){

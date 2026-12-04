@@ -4,8 +4,9 @@ import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {compileRealityToBytecode} from '../src/bytecode.mjs';
-import {runNativeCompiler} from '../src/native-vm.mjs';
-const compiler='native/sequence-runtime/portable/windows/rclc.exe',artifact='selfhost/variants/utf16-columns/compiler.rbc';
+import {DEFAULT_NATIVE_COMPILER_PATH,runNativeCompiler} from '../src/native-vm.mjs';
+const compiler=process.platform==='win32'?'native/sequence-runtime/portable/windows/rclc.exe':DEFAULT_NATIVE_COMPILER_PATH;
+const artifact='selfhost/variants/utf16-columns/compiler.rbc';
 for(const[name,source]of [
   ['one supplementary scalar','reality OneEmoji { facet text : Text = "😀" facet later : Number = 1 }'],
   ['two supplementary scalars','reality TwoEmoji { facet text : Text = "😀𐐀中" facet later : Number = 2 }'],
