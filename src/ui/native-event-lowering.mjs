@@ -19,17 +19,28 @@ export function compileNativeUiForExecution(source){
 }
 
 /** Lower existing UI IR expressions/events to ordinary native RCL constructs. */
-export function lowerNativeUiEvent(source,{state=null,event=null,authorized=true,route=null}={}){
+export function lowerNativeUiEvent(source, options) {
+  return prepareNativeUiEventLowering(source).lower(options);
+}
+
+export function prepareNativeUiEventLowering(source) {
+  const ui = compileNativeUiForExecution(source);
+  const sourceHash = sha(source);
+  const nodes = collectUiNodes(ui.viewTree);
+  const stateShape = ui.state.map(({ id }) => id).sort().join('|');
+  return { ui, lower: (options) => lowerPreparedEvent(source, ui, sourceHash, nodes, stateShape, options) };
+}
+
+function lowerPreparedEvent(source,ui,sourceHash,nodes,stateShape,{state=null,event=null,authorized=true,route=null}={}){
   if(typeof authorized!=='boolean')throw failure('RCL_UI_NATIVE_AUTHORIZATION_TYPE');
   event = structuredClone(event);
-  const ui=compileNativeUiForExecution(source),before=state??Object.fromEntries(ui.state.map(s=>[s.id,s.initial]));
-  if(ui.extensionPoints.deviceAdaptation)throw failure('RCL_UI_NATIVE_EXTENSION_UNSUPPORTED');
+  const before=state??Object.fromEntries(ui.state.map(s=>[s.id,s.initial]));
   const navigation = ui.extensionPoints.navigation;
   const currentRoute = route ?? navigation?.initialRoute ?? null;
   if (currentRoute !== null && !navigation?.routes.some(({ id }) => id === currentRoute)) {
     throw failure('RCL_UI_NATIVE_ROUTE_UNKNOWN');
   }
-  if(Object.keys(before).sort().join('|')!==ui.state.map(s=>s.id).sort().join('|'))throw failure('RCL_UI_NATIVE_STATE_SHAPE');
+  if(Object.keys(before).sort().join('|')!==stateShape)throw failure('RCL_UI_NATIVE_STATE_SHAPE');
   const beforeStateRoot = uiStateRoot(before, currentRoute);
   let handler;if(event){handler=ui.eventGraph.events.find(h=>h.nodeId===event.nodeId&&h.type===event.type);if(!handler)throw failure('RCL_UI_NATIVE_EVENT_UNKNOWN');
     if(handler.authority!=='ui-local'||handler.statements.some(s=>!['set-state', 'navigate'].includes(s.kind)))throw failure('RCL_UI_NATIVE_AUTHORITY_UNSUPPORTED');
@@ -57,7 +68,7 @@ export function lowerNativeUiEvent(source,{state=null,event=null,authorized=true
     throw failure('RCL_UI_NATIVE_EXPRESSION_UNSUPPORTED');
   }
   const guards = handler ? lowerNativeUiEventGuards(ui, source, handler, expression) : null;
-  const nodes=collectUiNodes(ui.viewTree),rendered=nodes.flatMap(n=>n.bindings.map(b=>({nodeId:n.id,property:b.property,type:b.expression.valueType,path:'ui.rendered.'+identifier(n.id)+'.'+identifier(b.property),expression:b.expression})));
+  const rendered=nodes.flatMap(n=>n.bindings.map(b=>({nodeId:n.id,property:b.property,type:b.expression.valueType,path:'ui.rendered.'+identifier(n.id)+'.'+identifier(b.property),expression:b.expression})));
   const declarations=[...ui.state.map(s=>'  facet ui.state.'+identifier(s.id)+' : '+s.valueType+' = '+typed(before[s.id],s.valueType)),
     ...inputDeclarations,
     ...ui.derivedState.map(d=>'  facet ui.derived.'+identifier(d.id)+' : '+d.valueType+' = '+zero(d.valueType)),
@@ -87,7 +98,7 @@ export function lowerNativeUiEvent(source,{state=null,event=null,authorized=true
     '    alter event.phase <- 2','    witness "ui:source-owned-projection"','  }');
   if(handler)code.push('  foresee dispatch','  realize dispatch');
   code.push('  foresee paint','  realize paint','}');
-  return{format:'rcl.native-ui.event-lowering.v1',ui,source:code.join('\n')+'\n',uiSourceHash:sha(source),beforeState:structuredClone(before),beforeStateRoot,event,authorized:Boolean(authorized),renderBindings:rendered.map(({expression,...r})=>r),
+  return{format:'rcl.native-ui.event-lowering.v1',ui,source:code.join('\n')+'\n',uiSourceHash:sourceHash,beforeState:structuredClone(before),beforeStateRoot,event,authorized:Boolean(authorized),renderBindings:rendered.map(({expression,...r})=>r),
     ...(navigation ? {beforeRoute: currentRoute} : {})};
 }
 export function projectNativeUiResult(lowered,result){

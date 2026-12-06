@@ -4,7 +4,7 @@ import {lowerNativeUiToWeb,emitNativeUiWebHtml} from './web-ui-backend.mjs';
 import {createNativeUiEventRuntime,nativeUiExecutionErrorCode} from './native-event-runtime.mjs';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 
-function startRoutedBridge({ root, navigation, eventMappings }, token) {
+function startRoutedBridge({ root, navigation, eventMappings, cancelAction, statusLanguage }, token) {
   const nodes = new Map();
   function collect(node) {
     nodes.set(node.id, node);
@@ -24,7 +24,37 @@ function startRoutedBridge({ root, navigation, eventMappings }, token) {
       : element;
   }
   const observer = window.rclNativeBridge = { ready: false, error: null, pending: false };
-  let snapshot, activeModal = null, queue = Promise.resolve(), queued = 0;
+  const messages = statusLanguage === 'zh-Hans'
+    ? { loading: '正在连接原生运行时…', pending: '原生运行时处理中…', invalid: '请检查必填字段或长度限制。', stale: '状态已刷新，请重试操作。', failed: '原生运行时未完成操作。' }
+    : { loading: 'Connecting to the native runtime…', pending: 'Processing in the native runtime…', invalid: 'Check the required fields and length limits.', stale: 'State refreshed. Try the action again.', failed: 'The native runtime could not complete the action.' };
+  const status = document.createElement('div');
+  status.id = 'rcl-native-status';
+  status.dataset.rclBridgeStatus = '';
+  status.setAttribute('role', 'status');
+  document.body.append(status);
+  let snapshot, activeModal = null, opener = null, priorRoute, queue = Promise.resolve(), queued = 0;
+  let invalidField = null;
+
+  function updateStatus() {
+    const error = observer.error;
+    const message = error
+      ? (error === 'RCL_UI_FORM_INVALID' ? messages.invalid : error === 'RCL_UI_NATIVE_STALE_STATE' ? messages.stale : messages.failed)
+      : observer.pending ? messages.pending : observer.ready ? '' : messages.loading;
+    if (status.textContent !== message) status.textContent = message;
+    status.hidden = !message;
+    status.dataset.error = String(Boolean(error));
+    document.dispatchEvent(new Event('rcl:bridge-status'));
+  }
+
+  function focusableIn(dialog) {
+    return [...dialog.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex="0"]')]
+      .filter((element) => !element.closest('[hidden],[inert]'));
+  }
+
+  function focusPanel(element) {
+    element.tabIndex = -1;
+    element.focus({ preventScroll: true });
+  }
 
   function render() {
     const { rendered, navigation, state, stateRoot } = snapshot;
@@ -46,13 +76,15 @@ function startRoutedBridge({ root, navigation, eventMappings }, token) {
       }
       if (Object.hasOwn(properties, 'value')) {
         const value = properties.value;
-        if (!input) element.textContent = String(value);
+        if (!input) {
+          if (element.textContent !== String(value)) element.textContent = String(value);
+        }
         else if (checkControls.has(inputKind)) element.checked = value;
         else if (inputKind === 'radio') {
           for (const option of element.querySelectorAll('input[type="radio"]')) option.checked = option.value === value;
         } else if (element.value !== String(value)) element.value = String(value);
       }
-      if (Object.hasOwn(properties, 'label')) element.textContent = String(properties.label);
+      if (Object.hasOwn(properties, 'label') && element.textContent !== String(properties.label)) element.textContent = String(properties.label);
     }
     const modal = visible(root) && root.children.find((child) => prop(child, 'modal') === true && visible(child));
     for (const child of root.children) {
@@ -63,15 +95,24 @@ function startRoutedBridge({ root, navigation, eventMappings }, token) {
     }
     const priorModal = activeModal;
     activeModal = modal || null;
-    if (activeModal && activeModal !== priorModal) {
-      const dialog = elements.get(activeModal.id);
-      const candidates = dialog.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)');
-      const focusable = [...candidates].find((element) => !element.closest('[hidden]'));
-      (focusable ?? dialog).focus();
-    }
     document.documentElement.dataset.rclState = JSON.stringify(state);
     document.documentElement.dataset.rclStateRoot = stateRoot;
     document.documentElement.dataset.rclRoute = navigation.currentRoute;
+    if (activeModal && activeModal !== priorModal) {
+      const dialog = elements.get(activeModal.id);
+      (focusableIn(dialog)[0] ?? dialog).focus();
+    } else if (!activeModal && (priorModal || (priorRoute && priorRoute !== navigation.currentRoute))) {
+      if (priorModal && opener?.isConnected && !opener.disabled && !opener.closest('[hidden],[inert]')) opener.focus();
+      else focusPanel(elements.get(navigation.target));
+      opener = null;
+    }
+    priorRoute = navigation.currentRoute;
+    if (invalidField) {
+      const field = elements.get(invalidField);
+      field?.setAttribute('aria-invalid', 'true');
+      field?.setAttribute('aria-describedby', status.id);
+      field?.focus();
+    }
   }
 
   async function request(url, body) {
@@ -81,7 +122,7 @@ function startRoutedBridge({ root, navigation, eventMappings }, token) {
       body: body ? JSON.stringify(body) : undefined,
     });
     const result = await response.json();
-    if (!response.ok) throw Object.assign(new Error(result.code ?? 'request failed'), { status: response.status });
+    if (!response.ok) throw Object.assign(new Error(result.code ?? 'request failed'), { status: response.status, field: result.field });
     return result;
   }
   function accept(result) {
@@ -96,6 +137,22 @@ function startRoutedBridge({ root, navigation, eventMappings }, token) {
     byNode.set(mapping.nodeId, events);
     handlers.set(mapping.targetEvent, byNode);
   }
+  document.addEventListener('keydown', (dom) => {
+    if (!activeModal) return;
+    const dialog = elements.get(activeModal.id);
+    const cancel = elements.get(cancelAction);
+    if (dom.key === 'Escape' && cancel && dialog.contains(cancel) && !cancel.disabled && !observer.pending) {
+      dom.preventDefault();
+      cancel.click();
+    }
+    if (dom.key !== 'Tab') return;
+    const candidates = focusableIn(dialog);
+    const focused = candidates.indexOf(document.activeElement);
+    if (focused < 0 || (dom.shiftKey ? focused === 0 : focused === candidates.length - 1)) {
+      dom.preventDefault();
+      (candidates[dom.shiftKey ? candidates.length - 1 : 0] ?? dialog).focus();
+    }
+  });
   for (const [domEvent, byNode] of handlers) {
     document.addEventListener(domEvent, (dom) => {
       if (!snapshot) return;
@@ -112,25 +169,35 @@ function startRoutedBridge({ root, navigation, eventMappings }, token) {
           else if (inputKind === 'slider') payload.value = dom.target.valueAsNumber;
           else payload.value = dom.target.value;
         }
+        if (!activeModal && type === 'activate') opener = host;
+        if (invalidField === nodeId && ['change', 'input'].includes(type)) {
+          elements.get(invalidField)?.removeAttribute('aria-invalid');
+          elements.get(invalidField)?.removeAttribute('aria-describedby');
+          invalidField = null;
+        }
         queued++;
         observer.pending = true;
+        observer.error = null;
+        updateStatus();
         queue = queue.then(async () => {
           try {
             const result = await request('/api/event', {
               event: { nodeId, type, payload }, expectedStateRoot: snapshot.stateRoot, expectedRevision: snapshot.revision,
+              receiptMode: 'summary',
             });
             accept(result.snapshot);
             observer.lastReceipt = result.receipt;
             observer.error = null;
           } catch (error) {
             observer.error = error.message;
+            invalidField = error.field ?? null;
             if (error.status === 409) {
               try { accept(await request('/api/state')); }
               catch (refreshError) { observer.error = refreshError.message; }
             }
           } finally {
             queued--;
-            if (!queued) { observer.pending = false; render(); }
+            if (!queued) { observer.pending = false; render(); updateStatus(); }
           }
         });
       }
@@ -140,7 +207,9 @@ function startRoutedBridge({ root, navigation, eventMappings }, token) {
     accept(initial);
     render();
     observer.ready = true;
-  }).catch((error) => { observer.error = error.message; });
+    updateStatus();
+  }).catch((error) => { observer.error = error.message; updateStatus(); });
+  updateStatus();
 }
 
 function routedBrowserProjection(node) {
@@ -149,8 +218,8 @@ function routedBrowserProjection(node) {
 }
 
 /** Reuse current UI DOM/layout emission; browser only renders native projections. */
-export function emitNativeUiBridgeHtml(ui,token){
-  const manifest=lowerNativeUiToWeb(ui),html=emitNativeUiWebHtml(manifest);
+export function emitNativeUiBridgeHtml(ui,token,{target,client: clientOptions} = {}){
+  const manifest=lowerNativeUiToWeb(ui,target),html=emitNativeUiWebHtml(manifest);
   const script=`const token=${JSON.stringify(token)};const events=${JSON.stringify(manifest.eventMappings)};
 let snapshot=null,pending=false;window.rclNativeBridge={ready:false,error:null};
 function render(s){snapshot=s;for(const[id,properties]of Object.entries(s.rendered)){const el=document.querySelector('[data-rcl-node="'+CSS.escape(id)+'"]');if(!el)throw Error('render node missing');for(const[name,value]of Object.entries(properties)){if(name==='value'&&el instanceof HTMLInputElement)el.value=String(value);else if(name==='value'||name==='label')el.textContent=String(value);}}
@@ -160,23 +229,29 @@ for(const e of events){const el=document.querySelector('[data-rcl-node="'+CSS.es
 request('/api/state').then(s=>{render(s);window.rclNativeBridge.ready=true;}).catch(error=>{window.rclNativeBridge.error=error.message;console.error(error);});`;
   const scripts=[...html.matchAll(/<script>[\s\S]*?<\/script>/gu)];if(scripts.length!==1)throw new Error('RCL_UI_NATIVE_RENDERER_SCRIPT_COUNT');
   const navigation = ui.extensionPoints.navigation;
-  const client = navigation ? { root: routedBrowserProjection(ui.viewTree), navigation, eventMappings: manifest.eventMappings } : null;
+  const client = navigation ? {
+    root: routedBrowserProjection(ui.viewTree), navigation, eventMappings: manifest.eventMappings,
+    cancelAction: clientOptions?.cancelAction, statusLanguage: clientOptions?.statusLanguage,
+  } : null;
   const bridgeScript = client
     ? '(' + startRoutedBridge.toString() + ')(JSON.parse('
       + JSON.stringify(JSON.stringify(client)).replaceAll('<', '\\u003c') + '), ' + JSON.stringify(token) + ');'
     : script.replaceAll('</script','<\\/script');
-  const layout = client ? html.replace('</style>', '\n.rcl-control-label[hidden]{display:none}</style>') : html;
+  const layout = client ? html.replace('</style>', '\n.rcl-control-label[hidden],html:not([data-rcl-route]) [data-rcl-route],html:not([data-rcl-state-root]) [data-rcl-modal]{display:none!important}</style>') : html;
   return layout.replace(scripts[0][0], () => '<script>' + bridgeScript + '</script>');
 }
 export async function createNativeUiWebBridge(source,options={}){
   const runtime=await createNativeUiEventRuntime(source,options),token=randomUUID(),requests=[];
-  const html=emitNativeUiBridgeHtml(runtime.ui,token),server=http.createServer(async(req,res)=>{
+  const project = options.project ?? ((snapshot) => snapshot);
+  const dispatch = options.dispatch ?? ((runtime, event, options) => runtime.dispatch(event, options));
+  let html;
+  const handleRequest = async (req,res) => {
     function reply(status,payload){res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(payload));requests.push({method:req.method,path:req.url,status,code:payload.code??null});}
     if(req.method==='GET'&&req.url==='/favicon.ico'){res.writeHead(204);res.end();return;}
     if(req.method==='GET'&&req.url==='/'){res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});res.end(html);return;}
     if(req.url!=='/api/state'&&req.url!=='/api/event'){reply(404,{code:'NOT_FOUND'});return;}
     if(req.headers['x-rcl-ui-token']!==token){reply(403,{code:'UI_TRANSPORT_UNAUTHORIZED'});return;}
-    if(req.method==='GET'&&req.url==='/api/state'){reply(200,runtime.snapshot());return;}
+    if(req.method==='GET'&&req.url==='/api/state'){reply(200,project(runtime.snapshot()));return;}
     if(req.method!=='POST'||req.url!=='/api/event'){reply(405,{code:'METHOD_NOT_ALLOWED'});return;}
     const chunks = [];
     let bytes = 0;
@@ -193,12 +268,31 @@ export async function createNativeUiWebBridge(source,options={}){
       return;
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) { reply(400, { code: 'UI_REQUEST_JSON' }); return; }
-    try{const receipt=await runtime.dispatch(body.event,{expectedStateRoot:body.expectedStateRoot,expectedRevision:body.expectedRevision,authorized:body.authorized});reply(200,{snapshot:runtime.snapshot(),receipt});}
-    catch(error){const code=nativeUiExecutionErrorCode(error)??'UI_EXECUTION_FAILED';reply(code==='RCL_UI_NATIVE_STALE_STATE'||code==='RCL_UI_NATIVE_BACKPRESSURE'?409:400,{code});}
-  });
-  try{await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});}
+    const summary = body.receiptMode === 'summary';
+    try {
+      const full = await dispatch(runtime,body.event,{expectedStateRoot:body.expectedStateRoot,expectedRevision:body.expectedRevision,authorized:body.authorized});
+      const receipt = summary ? {
+        index: full.index, event: { nodeId: full.event.nodeId, type: full.event.type },
+        sourceRoot: full.sourceRoot, artifactHash: full.artifactHash, stateRoot: full.projection.stateRoot,
+        compileMs: full.compileMs, compileCacheHit: full.compilation.cacheHit, executeMs: full.executeMs, totalMs: full.totalMs,
+      } : full;
+      reply(200,{snapshot:project(runtime.snapshot()),receipt});
+    } catch (error) {
+      const code = nativeUiExecutionErrorCode(error) ?? 'UI_EXECUTION_FAILED';
+      const field = summary && code === 'RCL_UI_FORM_INVALID'
+        ? /^[A-Za-z_][\w.]*:([A-Za-z_][\w.]*) at \d+:\d+$/u.exec(error.nativeError?.message ?? '')?.[1]
+        : undefined;
+      reply(code === 'RCL_UI_NATIVE_STALE_STATE' || code === 'RCL_UI_NATIVE_BACKPRESSURE' ? 409 : 400, {code, field});
+    }
+  };
+  const server = http.createServer(handleRequest);
+  try {
+    const page = emitNativeUiBridgeHtml(runtime.ui,token,options);
+    html = options.page ? options.page(page) : page;
+    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+  }
   catch(error){await runtime.dispose();throw error;}
   const url='http://127.0.0.1:'+server.address().port;
-  return{url,token,runtime,html,htmlHash:sha(html),transport:'ACTUAL_HTTP_LOOPBACK',requests:()=>structuredClone(requests),
+  return{url,token,runtime,html,handleRequest,htmlHash:sha(html),transport:'ACTUAL_HTTP_LOOPBACK',requests:()=>structuredClone(requests),
     async dispose(){await new Promise(resolve=>server.close(resolve));await runtime.dispose();}};
 }

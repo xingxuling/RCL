@@ -291,6 +291,7 @@
     "build:k03-android": "node scripts/build-k03-android-app.mjs",
     "evidence:k03-android": "node scripts/run-k03-direct-evidence.mjs",
     "test:native-ui": "node --test --test-concurrency=1 tests/native-ui-*.test.mjs",
+    "ui:workbench": "node examples/native-ui/inference-workbench.mjs",
     "evidence:native-ui": "node scripts/build-native-ui-evidence.mjs",
     "evidence:native-ui:browser": "node scripts/run-native-ui-browser-evidence.mjs",
     "evidence:native-ui:android-build": "node scripts/build-native-ui-android-evidence.mjs",
