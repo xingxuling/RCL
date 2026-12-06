@@ -1,0 +1,124 @@
+reality InferenceWorkbench {
+  ui Workbench {
+    state channel_a : Truth = false
+    state channel_b : Truth = true
+    state run_label : Text = "实验 01"
+    state input_epoch : Number = 0
+    state request_id : Number = 0
+    state reviewed_id : Number = 0
+    state dialog_open : Truth = false
+    derived run_summary : Text = choose(request_id == 0, "尚未推理", "运行 " + request_id)
+    derived review_summary : Text = choose(reviewed_id == 0, "等待审阅", "已审阅运行 " + reviewed_id)
+
+    navigation {
+      initial configure
+      route configure -> Configuration
+      route review -> Review
+    }
+    adaptation {
+      default compact
+      profile compact min_width 0 max_width 799
+      profile wide min_width 800
+    }
+
+    view WorkbenchRoot {
+      layout overlay { width fill align stretch }
+      view Masthead {
+        layout horizontal { align center distribute space_between gap 16 }
+        text Product { value "RCL / 实验工作台" }
+        text Runtime { value "Windows 原生运行时" }
+      }
+      view Hero {
+        layout vertical { gap 10 }
+        text Eyebrow { value "RCL · NATIVE AI" }
+        text Heading { value "推理审阅台" }
+        text Description { value "配置二元输入，运行原生 MLP，查看证据并确认本次审阅。" }
+      }
+      view Navigation {
+        layout horizontal { gap 6 }
+        action ConfigureTab { label "运行配置" on activate { navigate configure } }
+        action ReviewTab { label "结果与证据" on activate { navigate review } }
+      }
+      view Configuration {
+        layout vertical { gap 18 align stretch }
+        adapt wide layout horizontal
+        view InputCard {
+          layout vertical { gap 16 align stretch }
+          text InputTitle { value "推理输入" }
+          text InputNote { value "二元通道的异或分类，用来核验从 RCL 源码到原生推理的完整链路。" }
+          text RunLabelTitle { value "运行名称" }
+          input RunLabel {
+            accessibility_label "运行名称"
+            property required = true
+            property max_length = 40
+            bind value <- run_label
+            on change(value : Text) { set run_label <- value set input_epoch <- input_epoch + 1 }
+          }
+          view FeatureControls {
+            layout vertical { gap 12 align stretch }
+            input ChannelA {
+              accessibility_label "通道 A"
+              property input_kind = "switch"
+              bind value <- channel_a
+              on change(value : Truth) { set channel_a <- value set input_epoch <- input_epoch + 1 }
+            }
+            input ChannelB {
+              accessibility_label "通道 B"
+              property input_kind = "switch"
+              bind value <- channel_b
+              on change(value : Truth) { set channel_b <- value set input_epoch <- input_epoch + 1 }
+            }
+          }
+          action RunInference {
+            label "运行推理"
+            property require_valid_form = true
+            property validation_scope = "InputCard"
+            on activate { set request_id <- request_id + 1 navigate review }
+          }
+        }
+        view RuntimeCard {
+          layout vertical { gap 16 align stretch }
+          text RuntimeTitle { value "运行状态" }
+          text RunSummary { bind value <- run_summary }
+          text ReviewSummary { bind value <- review_summary }
+          text RuntimeNote { value "RCL 决定交互与状态。模型产生建议，审阅由你提交。" }
+        }
+      }
+      view Review {
+        layout vertical { gap 18 align stretch }
+        adapt wide layout horizontal
+        view ResultCard {
+          layout vertical { gap 16 align stretch }
+          text ResultTitle { value "推理结果" }
+          text ResultRun { bind value <- run_summary }
+          action OpenReview {
+            bind label <- choose( reviewed_id > 0 and reviewed_id == request_id, "已审阅", "审阅此结果")
+            bind disabled <- request_id == reviewed_id
+            on activate { set dialog_open <- true }
+          }
+        }
+        view EvidenceCard {
+          layout vertical { gap 16 align stretch }
+          text EvidenceTitle { value "执行证据" }
+          text EvidenceNote { value "证据绑定本次输入、RCL 模型、推理源码与执行状态。" }
+        }
+      }
+      view ConfirmDialog {
+        accessibility_label "确认审阅"
+        property modal = true
+        bind visible <- dialog_open
+        layout vertical { gap 14 align stretch }
+        text DialogTitle { value "确认审阅此结果？" }
+        text DialogDescription { value "状态将在 RCL VM 内记录。当前模型输出保留为建议。" }
+        view DialogActions {
+          layout horizontal { gap 10 align center }
+          action CancelReview { label "返回" on activate { set dialog_open <- false } }
+          action ConfirmReview {
+            label "确认审阅"
+            on activate { set reviewed_id <- request_id set dialog_open <- false }
+          }
+        }
+      }
+    }
+  }
+}
