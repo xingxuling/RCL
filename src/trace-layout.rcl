@@ -1,0 +1,26 @@
+reality TraceLayout {
+  reckon last_use(previous : Number, position : Number) -> Number =
+    choose(previous > position, previous, position)
+  reckon capacity(calls : Number, distinct : Number) -> Number =
+    choose(distinct > 1024, 0, choose(calls >= distinct * 2, distinct, 0))
+  reckon reads(row : Sequence, id : Number, i : Number) -> Truth =
+    choose(i >= length(row), 0 == 1, choose(sequence_get(row, i) == id, 1 == 1, reads(row, id, i + 1)))
+  reckon finish(rows : Sequence, id : Number, i : Number, previous : Number) -> Number =
+    choose(i >= length(rows), previous,
+      finish(rows, id, i + 1, choose(reads(sequence_get(rows, i), id, 0), last_use(previous, i + 1), previous)))
+  reckon lifetimes(rows : Sequence, i : Number, ends : Sequence) -> Sequence =
+    choose(i >= length(rows), ends, lifetimes(rows, i + 1, sequence_append(ends, finish(rows, i, i, i))))
+  reckon conflict(ends : Sequence, slots : Sequence, slot : Number, i : Number) -> Truth =
+    choose(i >= length(slots), 0 == 1,
+      choose(sequence_get(slots, i) == slot, choose(sequence_get(ends, i) > length(slots), 1 == 1,
+        conflict(ends, slots, slot, i + 1)), conflict(ends, slots, slot, i + 1)))
+  reckon available(ends : Sequence, slots : Sequence, slot : Number) -> Number =
+    choose(conflict(ends, slots, slot, 0), available(ends, slots, slot + 1), slot)
+  reckon assign(ends : Sequence, slots : Sequence) -> Sequence =
+    choose(length(slots) >= length(ends), slots, assign(ends, sequence_append(slots, available(ends, slots, 0))))
+  reckon translate(row : Sequence, slots : Sequence, i : Number, out : Sequence) -> Sequence =
+    choose(i >= length(row), out, translate(row, slots, i + 1, sequence_append(out, sequence_get(slots, sequence_get(row, i)))))
+  reckon emit(rows : Sequence, slots : Sequence, i : Number, program : Sequence) -> Sequence =
+    choose(i >= length(rows), program, emit(rows, slots, i + 1, sequence_append(program,
+      translate(sequence_get(rows, i), slots, 0, empty_sequence()))))
+}
