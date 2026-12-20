@@ -4,6 +4,7 @@ export { createDebugReplayCursor, RCL_DEBUG_REPLAY_CURSOR_FORMAT } from './debug
 export { verifyContentAddressedCache, materializeContentAddressedCache } from './package-ecosystem-runtime.mjs';
 export { createRealitySession } from './runtime.mjs';
 export { createNativeRealitySession } from './native-session.mjs';
+export { checkSessionRewrite } from './session-rewrite-check.mjs';
 export { createPortableNativeTarget } from './portable-native-vm.mjs';
 export { createPortableHttpTarget } from './portable-http-target.mjs';
 export { createPortableEmbeddedTarget } from './portable-embedded-target.mjs';

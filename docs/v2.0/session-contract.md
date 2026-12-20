@@ -336,3 +336,55 @@ existing protocol. Session entries, input declarations and warrant refresh use
 RBC 1.3 opcodes 45–47 and the independent session flag 4. Legacy programs continue
 to emit RBC 1.1/1.2 when none of these new features is needed. State-root v2 and
 the typed-reference ABI are unchanged independent contracts.
+
+## Bounded rewrite checks
+
+Use `checkSessionRewrite(originalSource, candidateSource, plan)` before adopting
+a rewrite of a deterministic governed session. Both arguments are trusted RCL
+source strings. The check runs both versions in the reference and native
+sessions, with fresh state for each scenario. It requires the native session
+daemon. It does not write a journal or change the active program.
+
+To try the included example, run the following from the repository root.
+
+```sh
+node scripts/check-session-rewrite.mjs examples/sessions/governed-counter.rcl examples/sessions/governed-counter.rcl examples/sessions/counter-rewrite.json
+```
+
+Replace the second path with a candidate. Changing only the witness string
+in the increment rule reports `transition.witnesses` even if counter values
+agree. A plan is either a JSON array of 1–1000 session commands or an object
+with an `alphabet` of commands and an integer `depth` from 1 to 8. Commands
+use `rule`, optional `mode` and optional `inputs`. Enumeration visits the
+Cartesian product in alphabet order and checks every prefix. Plans exceeding
+64 complete words are rejected. The example checks 16 two-command scenarios.
+
+The report records hashes of both sources and the parsed plan. Step zero
+compares initial state. Later steps compare state, roots, status and transition
+records, including actor, authority, changes and witnesses. Only authority
+denials and invariant failures count as expected rejections. A projection,
+rejection or false guard must preserve the prior state. Source identities may
+differ. The first discrepancy identifies a one-based scenario and the fields
+that changed, without dumping input or state values.
+
+The CLI exits with 0 for agreement, 2 for a difference and 1 for an incomplete
+check, including invalid inputs, backend disagreement or execution failure.
+Agreement is evidence for the observed commands only. Untested inputs, rules
+and states may still differ. This is neither a proof of universal equivalence
+nor a check of host effects.
+
+### Optional byte comparison
+
+The Rattle-inspired adapter accepts `--antt-byte ABSOLUTE_PATH` after the plan.
+Supply a trusted local AnTT byte judge compatible with the paired-byte protocol.
+No executable is bundled or downloaded by the checker. The judge sees the
+complete observations, including private state. The API's optional fourth
+argument `{ observe }` likewise receives detached copies of both observations.
+
+The CLI encodes each observation as sorted-key JSON in UTF-8, prefixes a
+little-endian 32-bit byte length and pads the shorter side with zeros. It
+interleaves the two sides and sends blocks of up to 196608 pairs on standard
+input. The judge must return exit 0 with `YES N` for N equal pairs or exit 2
+with `NO block K` for a mismatch. Protocol failures and disagreements with
+the structured comparison stop the check. Byte equality alone does not
+establish correctness of the RCL compiler or the chosen observations.
