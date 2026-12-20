@@ -5,6 +5,8 @@ export { verifyContentAddressedCache, materializeContentAddressedCache } from '.
 export { createRealitySession } from './runtime.mjs';
 export { createNativeRealitySession } from './native-session.mjs';
 export { checkSessionRewrite } from './session-rewrite-check.mjs';
+export { deriveSessionObligations } from './session-obligations.mjs';
+export { checkSequenceRewrite, proposeSequenceRewrite } from './sequence-rewrite.mjs';
 export { createPortableNativeTarget } from './portable-native-vm.mjs';
 export { createPortableHttpTarget } from './portable-http-target.mjs';
 export { createPortableEmbeddedTarget } from './portable-embedded-target.mjs';

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
 import { createRealitySession } from './runtime.mjs';
 import { createNativeRealitySession } from './native-session.mjs';
+import { deriveSessionObligations } from './session-obligations.mjs';
 import { sessionError } from './session-contract.mjs';
 
 const digest = value => createHash('sha256').update(value).digest('hex');
@@ -66,16 +67,18 @@ function checkBackend(reference, native) {
 }
 
 /**
- * Compare two trusted RCL session sources on a replay or a bounded command tree.
+ * Compare trusted sources on a replay, bounded command tree or derived probes.
  * Program identities are recorded separately so a source rewrite can pass.
  * The optional observer receives detached evidence, including private state.
  */
 export async function checkSessionRewrite(original, candidate, plan, { observe } = {}) {
   if (typeof original !== 'string' || typeof candidate !== 'string') throw sessionError('RCL_REWRITE_SOURCE_REQUIRED');
   const input = structuredClone(plan);
-  const words = scenarios(input);
+  const derived = input?.derive === true && Object.keys(input).length === 1
+    ? deriveSessionObligations(original) : null;
+  const words = derived ? derived.probes.map(p => p.commands) : scenarios(input);
   // Guard against misspelled keys silently turning intended observations into defaults.
-  for (const command of Array.isArray(input) ? input : input.alphabet) {
+  for (const command of new Set(words.flat())) {
     if (!command || typeof command.rule !== 'string'
       || Object.keys(command).some(k => !['rule', 'inputs', 'mode'].includes(k))) {
       throw sessionError('RCL_REWRITE_PLAN_INVALID');
@@ -85,6 +88,7 @@ export async function checkSessionRewrite(original, candidate, plan, { observe }
     format: 'rcl.session-rewrite.v1', scope: 'bounded', originalSha256: digest(original),
     candidateSha256: digest(candidate), planSha256: digest(JSON.stringify(input)),
     scenarios: words.length, checkedSteps: 0, statuses: {}, firstDifference: null,
+    ...(derived && { probeSha256: digest(JSON.stringify(derived.probes)), obligations: derived.rules.length }),
   };
   for (const [index, commands] of words.entries()) {
     const left = createRealitySession(original);
@@ -107,6 +111,7 @@ export async function checkSessionRewrite(original, candidate, plan, { observe }
         }
         if (fields.length) {
           report.firstDifference = { scenario: index + 1, step: i, fields,
+            ...(derived && { probe: derived.probes[index].reason }),
             originalStatus: expected.status ?? 'initial', candidateStatus: actual.status ?? 'initial' };
           return { ...report, matched: false };
         }
