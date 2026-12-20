@@ -56,3 +56,19 @@ export function planPipeline({ totalNs, regions, measurement }) {
   const offset = evaluate('Number', 'select_plan(' + seq(values) + ',' + values[0] + ',' + n + ',2,0)');
   return { ...result, summaries, selected: plans[offset / 2], rounds: n };
 }
+
+/** Layout 0 is fully staged. Every timing row must come from a checked replay. */
+export function selectOperatorLayout(trials) {
+  check(Array.isArray(trials) && trials.length > 0 && trials.length <= 16, 'layout budget');
+  const n = trials[0]?.length;
+  check(n >= 6 && n <= 1000, 'round budget');
+  const scores = [];
+  for (const times of trials) {
+    check(Array.isArray(times) && times.length === n && Array.from(times).every(t => count(t) && t > 0), 'invalid times');
+    scores.push(median2(times), times.filter((v, i) => v < trials[0][i]).length);
+  }
+  const rules = fs.readFileSync(new URL('./pipeline-policy.rcl', import.meta.url), 'utf8');
+  const expr = 'select_plan(' + seq(scores) + ',' + scores[0] + ',' + n + ',2,0)';
+  const policy = rules.trimEnd().slice(0, -1) + 'facet policy.offset : Number = ' + expr + '\n}';
+  return createRealitySession(policy).snapshot().state['policy.offset'] / 2;
+}
