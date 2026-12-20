@@ -1,0 +1,25 @@
+{
+  "alphabet": [
+    {
+      "rule": "increment",
+      "inputs": {
+        "event.delta": 1,
+        "event.label": "first 🌱"
+      }
+    },
+    {
+      "rule": "increment",
+      "mode": "foresee",
+      "inputs": {
+        "event.delta": 100
+      }
+    },
+    {
+      "rule": "revoke"
+    },
+    {
+      "rule": "grant"
+    }
+  ],
+  "depth": 2
+}
