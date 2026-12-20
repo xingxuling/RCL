@@ -13,6 +13,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from integrations.dwac.tune_pipeline import _audit, _measure, _plan, tune
 from integrations.dwac.trace_layout import activate, learn
+from integrations.dwac.goal_synthesis import (
+    activate as predict_joint, compile_goals, compile_graphs, prefix_objectives, target_generation,
+)
 from integrations.dwac.state_execution import compile_schedule, execute
 
 
@@ -26,6 +29,8 @@ def main():
     trace.add_argument('--learn-traces', action='store_true', help='compare trace synthesis with the selected base plan')
     trace.add_argument('--layouts', type=Path, help='use a saved trace catalog JSON array')
     cli.add_argument('--state-execution', action='store_true', help='compare state search with the same fixed baseline')
+    cli.add_argument('--goal-synthesis', choices=['targets', 'predictions'],
+                     help='compare one synthesized side of Graph10 with state execution on both sides')
     cli.add_argument('--worker-budget', type=int, default=min(64, os.cpu_count() or 1))
     cli.add_argument('--rounds', type=int, default=12)
     args = cli.parse_args()
@@ -33,6 +38,8 @@ def main():
         cli.error('use at least six paired rounds, in even multiples')
     if args.state_execution and args.learn_traces:
         cli.error('use a frozen layout or no layout when comparing search plans')
+    if args.goal_synthesis and (args.task != 'graph10' or not args.state_execution):
+        cli.error('goal synthesis requires graph10 and --state-execution')
     root = args.workspace.resolve(strict=True)
     prior = json.loads(args.calibration.read_bytes()) if args.calibration else None
     catalog = json.loads(args.layouts.read_bytes()) if args.layouts else None
@@ -66,12 +73,29 @@ def main():
         schedule = compile_schedule(driver.st, jobs, args.worker_budget)
         schedule_ms = (time.perf_counter_ns() - tick) / 1e6
 
+    proof, synthesis_ms = None, None
+    if args.goal_synthesis:
+        tick = time.perf_counter_ns()
+        if args.goal_synthesis == 'targets':
+            joint, proof = compile_goals(prefix_objectives())
+        else:
+            compiled = compile_graphs(driver.g, [r['graph'] for r in driver.w.read('graph10')['rows']])
+            proof = compiled[2]
+        synthesis_ms = (time.perf_counter_ns() - tick) / 1e6
+
+    def goals(lane, audit=False):
+        if not lane or not args.goal_synthesis:
+            return nullcontext()
+        if args.goal_synthesis == 'targets':
+            return target_generation(driver, driver.w.spec10, joint, audit)
+        return predict_joint(driver, compiled)
+
     def layout(lane):
         return activate(driver, catalog) if catalog and (lane or args.state_execution) else nullcontext()
 
-    with layout(0):
+    with layout(0), (execute(driver, schedule) if args.goal_synthesis else nullcontext()):
         expected, records = _audit(driver, run, base)
-    with layout(1), (execute(driver, schedule, audit=True) if schedule else nullcontext()) as stats:
+    with layout(1), (execute(driver, schedule, audit=True) if schedule else nullcontext()) as stats, goals(1, True) as checks:
         actual, observed = _audit(driver, run, selected)
     if not records or expected != actual or records != observed:
         raise ValueError('validation failed on target workload')
@@ -81,7 +105,7 @@ def main():
         pair = [0, 0]
         for lane in ([0, 1] if i % 2 == 0 else [1, 0]):
             tick = time.perf_counter_ns()
-            with layout(lane), (execute(driver, schedule) if lane and schedule else nullcontext()):
+            with layout(lane), (execute(driver, schedule) if (lane or args.goal_synthesis) and schedule else nullcontext()), goals(lane):
                 _, report = _measure(driver, run, selected if lane else base)
             elapsed = time.perf_counter_ns() - tick
             if report != expected:
@@ -90,6 +114,7 @@ def main():
         pairs.append(pair)
     a, b = map(statistics.median, zip(*pairs))
     print(json.dumps(dict(baseline=base, catalog=catalog, task=args.task, seed=args.seed,
+                          synthesis=args.goal_synthesis, synthesisMs=synthesis_ms, proof=proof, goalAudit=checks,
                           traceCount=len(records), prepareMs=prepare_ms, schedule=schedule,
                           scheduleMs=schedule_ms, columnAudit=stats,
                           pairsMs=pairs, medianMs=[a, b], ratio=a / b, wins=sum(x > y for x, y in pairs),
