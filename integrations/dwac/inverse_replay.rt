@@ -1,0 +1,7 @@
+#[total]
+pub fn inverse_replay(state: u8, value: u8) -> u8
+    requires { state ≤ value }
+    ensures { result ≡ value }
+{
+    state + (value - state)
+}

@@ -1,0 +1,31 @@
+reality OperatorSearch {
+  reckon extend(ids : Sequence, depth : Number, paths : Sequence, i : Number, j : Number) -> Sequence =
+    choose(i >= length(paths), paths,
+      choose(length(sequence_get(paths, i)) >= depth, paths,
+        choose(j >= length(ids), extend(ids, depth, paths, i + 1, 0),
+          extend(ids, depth, sequence_append(paths,
+            sequence_append(sequence_get(paths, i), sequence_get(ids, j))), i, j + 1))))
+  reckon paths_for(ids : Sequence, depth : Number) -> Sequence =
+    extend(ids, depth, sequence_append(empty_sequence(), empty_sequence()), 0, 0)
+  reckon pair(i : Number, j : Number) -> Sequence =
+    sequence_append(sequence_append(empty_sequence(), i), j)
+  reckon improve(left : Sequence, right : Sequence, i : Number, j : Number, prior : Sequence) -> Sequence =
+    choose(length(prior) == 0, pair(i, j),
+      choose(length(sequence_get(left, i)) + length(sequence_get(right, j)) <
+        length(sequence_get(left, sequence_get(prior, 0))) + length(sequence_get(right, sequence_get(prior, 1))),
+        pair(i, j), prior))
+  reckon meet(left : Sequence, right : Sequence, xs : Sequence, ys : Sequence, i : Number, j : Number, best : Sequence) -> Sequence =
+    choose(i >= length(xs), best,
+      choose(j >= length(ys), meet(left, right, xs, ys, i + 1, 0, best),
+        meet(left, right, xs, ys, i, j + 1,
+          choose(sequence_get(xs, i) == sequence_get(ys, j), improve(left, right, i, j, best), best))))
+  reckon layouts(n : Number, i : Number, cuts : Sequence, acc : Sequence) -> Sequence =
+    choose(i >= n, sequence_append(acc, sequence_append(cuts, n)),
+      layouts(n, i + 1, cuts, layouts(n, i + 1, sequence_append(cuts, i), acc)))
+  reckon missing(status : Sequence, i : Number) -> Truth =
+    choose(i >= length(status), 0 == 1, choose(sequence_get(status, i) == 0, 1 == 1, missing(status, i + 1)))
+  reckon live(used : Sequence, id : Number, i : Number) -> Truth =
+    choose(i >= length(used), 0 == 1, choose(sequence_get(used, i) == id, 1 == 1, live(used, id, i + 1)))
+  reckon retain(used : Sequence, n : Number, i : Number, acc : Sequence) -> Sequence =
+    choose(i >= n, acc, retain(used, n, i + 1, choose(live(used, i, 0), sequence_append(acc, i), acc)))
+}

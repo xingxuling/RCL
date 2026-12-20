@@ -1,0 +1,65 @@
+reality OperatorInduction {
+  reckon triple(a : Number, b : Number, c : Number) -> Sequence =
+    sequence_append(sequence_append(sequence_append(empty_sequence(), a), b), c)
+  reckon grow(op : Number, a : Number, b : Number, acc : Sequence) -> Sequence =
+    choose(op > 3, acc,
+      choose(a >= 4, grow(op + 1, 0, 0, acc),
+        choose(b >= 4, grow(op, a + 1, 0, acc),
+          grow(op, a, b + 1, choose(op == 0,
+            choose(a == b, sequence_append(acc, triple(op, a, b)), acc),
+            sequence_append(acc, triple(op, a, b)))))))
+  reckon calc(op : Number, a : Number, b : Number) -> Number =
+    choose(op == 0, a, choose(op == 1, a + b, choose(op == 2, a - b, a * b)))
+  reckon predict(term : Sequence, row : Sequence) -> Number =
+    calc(sequence_get(term, 0), sequence_get(row, sequence_get(term, 1)), sequence_get(row, sequence_get(term, 2)))
+  reckon agrees(rows : Sequence, term : Sequence, i : Number) -> Truth =
+    choose(i >= length(rows), 1 == 1,
+      choose(predict(term, sequence_get(rows, i)) == sequence_get(sequence_get(rows, i), 4),
+        agrees(rows, term, i + 1), 0 == 1))
+  reckon fit(rows : Sequence, terms : Sequence, i : Number) -> Number =
+    choose(i >= length(terms), -1, choose(agrees(rows, sequence_get(terms, i), 0), i, fit(rows, terms, i + 1)))
+  reckon partition(rows : Sequence, a : Number, b : Number, side : Truth, i : Number, acc : Sequence) -> Sequence =
+    choose(i >= length(rows), acc,
+      partition(rows, a, b, side, i + 1,
+        choose((sequence_get(sequence_get(rows, i), a) > sequence_get(sequence_get(rows, i), b)) == side,
+          sequence_append(acc, sequence_get(rows, i)), acc)))
+  reckon branch(yes : Sequence, no : Sequence, terms : Sequence, a : Number, b : Number) -> Sequence =
+    choose(length(yes) == 0, empty_sequence(), choose(length(no) == 0, empty_sequence(),
+      sequence_append(triple(a, b, fit(yes, terms, 0)), fit(no, terms, 0))))
+  reckon admit(rule : Sequence) -> Truth =
+    choose(length(rule) == 0, 0 == 1, choose(sequence_get(rule, 2) < 0, 0 == 1, sequence_get(rule, 3) >= 0))
+  reckon split(rows : Sequence, terms : Sequence, a : Number, b : Number, rule : Sequence) -> Sequence =
+    choose(admit(rule), rule, choose(a >= 4, empty_sequence(),
+      choose(b >= 4, split(rows, terms, a + 1, 0, rule),
+        choose(a == b, split(rows, terms, a, b + 1, rule),
+          split(rows, terms, a, b + 1, branch(partition(rows, a, b, 1 == 1, 0, empty_sequence()),
+            partition(rows, a, b, 1 == 0, 0, empty_sequence()), terms, a, b))))))
+  reckon induce(rows : Sequence, terms : Sequence, simple : Number) -> Sequence =
+    choose(simple >= 0, sequence_append(empty_sequence(), simple), split(rows, terms, 0, 0, empty_sequence()))
+  reckon reverse_rows(rows : Sequence, i : Number, acc : Sequence) -> Sequence =
+    choose(i >= length(rows), acc, reverse_rows(rows, i + 1, sequence_append(acc,
+      sequence_append(sequence_append(triple(sequence_get(sequence_get(rows, i), 0),
+        sequence_get(sequence_get(rows, i), 4), 0), 1), sequence_get(sequence_get(rows, i), 1)))))
+  reckon learn(samples : Sequence, terms : Sequence, i : Number, acc : Sequence) -> Sequence =
+    choose(i >= length(samples), acc, learn(samples, terms, i + 1, sequence_append(acc,
+      sequence_append(sequence_append(empty_sequence(), induce(sequence_get(samples, i), terms,
+        fit(sequence_get(samples, i), terms, 0))), fit(reverse_rows(sequence_get(samples, i), 0, empty_sequence()), terms, 0)))))
+  reckon siblings(terms : Sequence, rule : Sequence, branch_id : Number, i : Number, acc : Sequence) -> Sequence =
+    choose(i >= length(terms), acc, siblings(terms, rule, branch_id, i + 1,
+      vary(rule, branch_id, sequence_get(terms, sequence_get(rule, branch_id)), sequence_get(terms, i), i, acc)))
+  reckon vary(rule : Sequence, branch_id : Number, parent : Sequence, child : Sequence, i : Number, acc : Sequence) -> Sequence =
+    choose(sequence_get(parent, 0) == 0, acc,
+      choose(length(rule) == 1,
+        choose(sequence_get(child, 1) == sequence_get(parent, 2),
+          choose(sequence_get(child, 2) == sequence_get(parent, 2),
+            sequence_append(acc, sequence_append(empty_sequence(), i)), acc), acc),
+        choose(sequence_get(parent, 0) == sequence_get(child, 0),
+          choose(sequence_get(parent, 1) == sequence_get(child, 1),
+            sequence_append(acc, sequence_append(triple(sequence_get(rule, 0), sequence_get(rule, 1),
+              choose(branch_id == 2, i, sequence_get(rule, 2))), choose(branch_id == 3, i, sequence_get(rule, 3)))), acc), acc)))
+  reckon propose(terms : Sequence, rule : Sequence, acc : Sequence) -> Sequence =
+    choose(length(rule) == 1, siblings(terms, rule, 0, 0, acc),
+      siblings(terms, rule, 3, 0, siblings(terms, rule, 2, 0, acc)))
+  reckon expand(terms : Sequence, rules : Sequence, i : Number, acc : Sequence) -> Sequence =
+    choose(i >= length(rules), acc, expand(terms, rules, i + 1, propose(terms, sequence_get(rules, i), acc)))
+}
