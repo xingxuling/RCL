@@ -89,6 +89,21 @@ function summarize(program, entry, intern) {
   return { signature: root.params.map(p => p.valueType), exit, next, reads, helpers: [...helpers] };
 }
 
+// Expose only the supported fold's ordered symbolic terms to the planner.
+// The checker still reconstructs both graphs independently after rewriting.
+export function sequenceStepGraph(program, entry) {
+  const terms = [], ids = new Map();
+  const summary = summarize(program, entry, (...term) => {
+    const key = JSON.stringify(term);
+    if (!ids.has(key)) {
+      ids.set(key, terms.length);
+      terms.push(term);
+    }
+    return ids.get(key);
+  });
+  return { ...summary, terms };
+}
+
 /**
  * Conditional agreement for the named fold only, never a whole-program claim.
  * A structural mismatch leaves the equivalence question open.
