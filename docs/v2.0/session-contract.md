@@ -388,3 +388,66 @@ input. The judge must return exit 0 with `YES N` for N equal pairs or exit 2
 with `NO block K` for a mismatch. Protocol failures and disagreements with
 the structured comparison stop the check. Byte equality alone does not
 establish correctness of the RCL compiler or the chosen observations.
+
+### Derive probes from the original rules
+
+```sh
+node scripts/check-session-rewrite.mjs examples/sessions/governed-counter.rcl examples/sessions/governed-counter.rcl --derive
+```
+
+The API equivalent is `checkSessionRewrite(original, candidate, { derive: true })`.
+Use `deriveSessionObligations(original)` to inspect the compiled guard,
+matching warrants, proposed writes, invariants and witnesses, and the exact
+commands that the checker will try. Treat this detailed output as source data.
+The comparison report includes only the probe hash, counts and first mismatch
+metadata. The probe hash binds the generated plan to the report.
+
+Each probe starts from a fresh session. The generator tries default inputs,
+typed samples, projections, literal comparisons and simple integer boundaries
+around proposed writes of the form `initialFacet +/- numericInput`. It also
+looks for rules that write facets read by conditional warrants and schedules
+one or two of these rules before the protected operation. These are attempted
+paths. A guard may prevent a planned operation from running. No rule, or more
+than 64 independent probes, is an error. Supply an explicit plan for larger
+programs, nested dependencies or more precise coverage.
+
+### Structural checks for sequence folds
+
+```sh
+node scripts/check-session-rewrite.mjs --sequence original.rcl candidate.rcl walk
+node scripts/check-session-rewrite.mjs --propose original.rcl walk
+```
+
+`checkSequenceRewrite(original, candidate, entry)` checks a narrow induction
+argument on the compiled expressions of the named reckoning. It does not
+execute either program. The default entry is `walk`. The current profile
+accepts `walk` or `fold_*` entries returning Sequence with a Sequence and
+Number as their first two arguments. Helper names are restricted to
+`stageN`, `pmc_resultN` (numeric N) and `fold_*` to avoid builtin collisions.
+
+For an immutable sequence xs and a safe integer i between zero and its
+length, the rank is `length(xs) - i`. The lazy exit must test
+`i >= length(xs)`. At zero rank, the two expanded exit expressions must
+coincide. At positive rank, all reads must use xs and i. After substitution
+through acyclic helpers both tail calls must preserve xs, advance i by one
+and have identical expressions for every next argument. This reduces agreement
+to a smaller rank. Ordered terms are compared structurally without assuming
+that floating-point operations can be reassociated. The traversal includes
+eager arguments even when a helper discards them.
+
+A conditional match assumes well-typed data, finite total primitive operations
+and sufficient resources in both versions. It covers only the named fold at
+equal arguments. It excludes entry call sites, other rules, stack and
+allocation limits, native lowering and machine instructions. An unsupported
+shape, budget exhaustion or different normal forms yield `unknown`. This
+does not imply a counterexample. Compiler errors propagate to the caller.
+
+`proposeSequenceRewrite(source, entry)` factors repeated direct reads in
+a guarded step into one argument to a fresh helper. It checks the generated
+source again and compares static RBC instruction counts. A strictly smaller
+candidate gets `review-candidate`. Ties and increases get `keep-original`.
+Static size cannot predict wall time. The proposal CLI prints the candidate
+source in JSON, which can contain sensitive data. It never installs a change.
+Use ordinary native execution and workload measurements before applying one.
+The structural and proposal commands return exit 1 for unknowns and failures.
+They do not use the optional byte judge.
