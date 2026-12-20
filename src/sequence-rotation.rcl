@@ -1,0 +1,17 @@
+reality SequenceRotation {
+  reckon lookup(keys : Sequence, names : Sequence, i : Number, id : Number, fallback : Text) -> Text =
+    choose(i >= length(keys), fallback, choose(sequence_get(keys, i) == id, sequence_get(names, i), lookup(keys, names, i + 1, id, fallback)))
+  reckon combine(op : Text, a : Text, b : Text) -> Text =
+    choose(a == "", "", choose(b == "", "", choose(op == "sequence_append",
+      "sequence_append(" + a + ", " + b + ")", "(" + a + " " + op + " " + b + ")")))
+  reckon rotate(keys : Sequence, names : Sequence, id : Number, op : Text, a : Text, b : Text) -> Text =
+    lookup(keys, names, 0, id, combine(op, a, b))
+  reckon equation(phase : Text, n : Number, i : Number, out : Sequence) -> Sequence =
+    choose(i >= n, out, equation(phase, n, i + 1, sequence_append(out, choose(i < 0, phase + "-exit", phase + "-next-" + text(i)))))
+  reckon claims(n : Number) -> Sequence =
+    equation("resume", n, -1, equation("prime", n, -1, empty_sequence()))
+  reckon delayed_loop(name : Text, params : Text, guard : Text, pending : Text, step : Text) -> Text =
+    "reckon " + name + "(" + params + ") -> Sequence = choose(" + guard + ", " + pending + ", " + step + ")"
+  reckon repay(runs : Number, baseline : Number, selected : Number, cost : Number) -> Number =
+    choose(selected >= baseline, 0, choose(runs * (baseline - selected) > cost, 1, 0))
+}

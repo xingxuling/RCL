@@ -19,20 +19,21 @@ import { createHash } from 'node:crypto';
 import { compileRealityToBytecode } from './src/bytecode.mjs';
 import { proposeSequenceRewrite } from './src/sequence-rewrite.mjs';
 import { optimizeSequence, verifySequenceOptimization } from './src/sequence-optimizer.mjs';
-const [out, ...files] = process.argv.slice(1);
+const [out, adaptive, ...files] = process.argv.slice(1);
 const rows = [];
 for (const file of files) {
   const source = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
   const start = performance.now();
-  const next = await optimizeSequence(source);
+  const next = await optimizeSequence(source, 'walk', { rotate: adaptive === '1' ? 'first' : false });
   const searchMs = performance.now() - start;
   if (!next.baseline || next.metric !== 'replayed-instructions') throw Error('Expected an executable fold without session rules');
   const verifyStart = performance.now();
   const selected = next.status === 'proposed';
   if (selected && !await verifySequenceOptimization(source, next)) throw Error('Certificate replay failed');
   const verifyMs = performance.now() - verifyStart;
-  const previous = proposeSequenceRewrite(source);
-  const shared = previous.recommendation === 'review-candidate';
+  const previous = adaptive === '1' ? await optimizeSequence(source) : proposeSequenceRewrite(source);
+  const shared = adaptive === '1' ? previous.status === 'proposed' : previous.recommendation === 'review-candidate';
+  if (adaptive === '1' && selected) fs.writeFileSync(path.join(out, rows.length + '.json'), JSON.stringify(next));
   const variants = [source, shared ? previous.source : source, next.source];
   variants.forEach((text, i) => fs.writeFileSync(path.join(out, rows.length + '-' + i + '.rbc'), compileRealityToBytecode(text)));
   rows.push({ name: path.basename(file), hash: createHash('sha256').update(source).digest('hex'),
@@ -116,6 +117,7 @@ def measure(vm, folder, row, rounds, repeats):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('programs', nargs='+', type=Path)
+    cli.add_argument('--profiles', type=Path, help='Compare prior planner with rotation and save measured plans here')
     cli.add_argument('--rounds', type=int, default=18)
     cli.add_argument('--repeats', type=int, default=16)
     args = cli.parse_args()
@@ -124,15 +126,30 @@ def main():
     vm, sha = library()
     with tempfile.TemporaryDirectory(dir=ROOT) as temp:
         files = [str(file.resolve()) for file in args.programs]
-        proc = subprocess.run(['node', '--input-type=module', '-e', PREPARE, temp, *files],
+        proc = subprocess.run(['node', '--input-type=module', '-e', PREPARE, temp, '1' if args.profiles else '0', *files],
                               cwd=ROOT, capture_output=True, encoding='utf8', timeout=600)
         if proc.returncode:
             raise RuntimeError(proc.stderr)
         rows = json.loads(proc.stdout)
         for i, row in enumerate(rows):
             row.update(measure(vm, Path(temp), i, args.rounds, args.repeats))
+        if args.profiles:
+            args.profiles.mkdir(parents=True, exist_ok=True)
+            for i, row in enumerate(rows):
+                if not row['selected']:
+                    continue
+                plan = json.loads((Path(temp) / f'{i}.json').read_bytes())
+                samples = row['samplesMs']
+                profile = dict(format='rcl.sequence-profile.v1', original=row['hash'], vm=sha,
+                               searchNs=round(row['searchMs'] * 1e6), verifyNs=round(row['verifyMs'] * 1e6),
+                               baselineNs=round(row['medianMs'][0] * 1e6), selectedNs=round(row['medianMs'][2] * 1e6),
+                               wins=sum(a > c for a, _, c in samples), rounds=len(samples), artifact=plan)
+                target = args.profiles / (row['hash'] + '.json')
+                with tempfile.NamedTemporaryFile(dir=args.profiles, delete=False) as output:
+                    output.write(json.dumps(profile).encode('utf8'))
+                Path(output.name).replace(target)
     totals = [sum(row['medianMs'][i] for row in rows) for i in range(3)]
-    print(json.dumps(dict(lanes=LANES, rounds=args.rounds, repeats=args.repeats, vm=sha,
+    print(json.dumps(dict(lanes=('original', 'planner', 'rotation') if args.profiles else LANES, rounds=args.rounds, repeats=args.repeats, vm=sha,
                           sumOfMediansMs=totals, programs=rows), indent=2))
 
 

@@ -7,7 +7,7 @@ export { createNativeRealitySession } from './native-session.mjs';
 export { checkSessionRewrite } from './session-rewrite-check.mjs';
 export { deriveSessionObligations } from './session-obligations.mjs';
 export { checkSequenceRewrite, proposeSequenceRewrite } from './sequence-rewrite.mjs';
-export { optimizeSequence, verifySequenceOptimization } from './sequence-optimizer.mjs';
+export { optimizeSequence, verifySequenceOptimization, planSequenceRun } from './sequence-optimizer.mjs';
 export { createPortableNativeTarget } from './portable-native-vm.mjs';
 export { createPortableHttpTarget } from './portable-http-target.mjs';
 export { createPortableEmbeddedTarget } from './portable-embedded-target.mjs';

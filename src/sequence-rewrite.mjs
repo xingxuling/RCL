@@ -17,7 +17,7 @@ const callIs = (e, name) => e?.kind === 'CallExpr' && e.name === name;
 const primitive = new Set(['choose', 'length', 'sequence_append', 'sequence_get', 'empty_sequence']);
 const operators = new Set(['+', '-', '*', '<', '<=', '>', '>=', '==', '!=']);
 
-function summarize(program, entry, intern) {
+function summarize(program, entry, intern, target = entry) {
   const functions = new Map(program.reckons.map(f => [f.name, f]));
   const root = functions.get(entry);
   requireShape(root && root.params[0]?.valueType === 'Sequence' && root.params[1]?.valueType === 'Number',
@@ -65,7 +65,7 @@ function summarize(program, entry, intern) {
       }
       return intern('primitive', expr.name, ...values);
     }
-    if (expr.name === entry) {
+    if (expr.name === target) {
       requireShape(guarded && tail && values.length === slots.length, 'non-tail or unguarded recursion');
       requireShape(values[0] === slots[0], 'input sequence changes');
       requireShape(values[1] === successor, 'index does not advance by one');
@@ -91,7 +91,7 @@ function summarize(program, entry, intern) {
 
 // Expose only the supported fold's ordered symbolic terms to the planner.
 // The checker still reconstructs both graphs independently after rewriting.
-export function sequenceStepGraph(program, entry) {
+export function sequenceStepGraph(program, entry, target = entry) {
   const terms = [], ids = new Map();
   const summary = summarize(program, entry, (...term) => {
     const key = JSON.stringify(term);
@@ -100,7 +100,7 @@ export function sequenceStepGraph(program, entry) {
       terms.push(term);
     }
     return ids.get(key);
-  });
+  }, target);
   return { ...summary, terms };
 }
 
@@ -207,4 +207,52 @@ export function proposeSequenceRewrite(source, entry = 'walk') {
   const instructions = { original: size(source), candidate: size(candidate) };
   const recommendation = instructions.candidate < instructions.original ? 'review-candidate' : 'keep-original';
   return { status: 'candidate', source: candidate, replacedReads: reads.length, check, instructions, recommendation };
+}
+
+// A delayed fold D carries an outstanding append E = D.exit. At any call
+// with arguments A, D(A) must equal the old fold F(commit(A)), where
+// commit(A) replaces the last slot with E(A). Compare exact terms in one
+// interner, substituting simultaneously (never rewrite inside a replacement).
+export function checkDelayedFold(original, candidate, entry, delayed) {
+  const before = sequenceStepGraph(compileReality(original), entry);
+  const program = compileReality(candidate);
+  requireShape(entry !== delayed, 'missing delayed entry');
+  const first = sequenceStepGraph(program, entry, delayed);
+  const loop = sequenceStepGraph(program, delayed);
+  const n = before.signature.length;
+  const last = n - 1;
+  const table = new Map();
+  function intern(term) {
+    const key = JSON.stringify(term);
+    if (!table.has(key)) table.set(key, table.size);
+    return table.get(key);
+  }
+  const slots = before.signature.map((_, i) => intern(['slot', i]));
+  for (const graph of [before, first, loop]) {
+    requireShape(isDeepStrictEqual(before.signature, graph.signature), 'delayed signature');
+    requireShape(graph.terms.length <= 512, 'delayed graph budget');
+  }
+  function apply(graph, args) {
+    const ids = [];
+    for (const term of graph.terms) {
+      const cut = term[0] === 'negate' ? 1 : 2;
+      ids.push(term[0] === 'slot' ? args[term[1]] :
+        intern([...term.slice(0, cut), ...term.slice(cut).map(id => ids[id])]));
+    }
+    return { exit: ids[graph.exit], next: graph.next.map(id => ids[id]) };
+  }
+  const commit = args => [...args.slice(0, last), apply(loop, args).exit];
+  const claims = [];
+  for (const [phase, graph, input] of [['prime', first, slots], ['resume', loop, commit(slots)]]) {
+    const expected = apply(before, input);
+    const actual = apply(graph, slots);
+    requireShape(expected.exit === actual.exit, phase + ' exit');
+    claims.push(phase + '-exit');
+    const next = commit(actual.next);
+    for (let i = 0; i < n; i++) {
+      requireShape(expected.next[i] === next[i], phase + ' next ' + i);
+      claims.push(phase + '-next-' + i);
+    }
+  }
+  return claims;
 }

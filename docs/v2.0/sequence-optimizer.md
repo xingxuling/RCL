@@ -58,3 +58,36 @@ python scripts/bench-sequence-vm.py --rounds 18 --repeats 24 @files
 ```
 
 The benchmark checks the DLL against the repository manifest and compares the original, the previous recommended read-sharing variant and the planner. It checks states and roots before timing and again afterwards. Each lane uses preloaded bytecode and a reset on every run. Three warm-up rounds precede interleaved six-order cycles. Samples include the in-process VM call without JSON capture. Search and certificate replay costs are recorded separately. Sum of per-program medians represents one execution of each program. Time the surrounding application separately before deciding whether to reuse a plan.
+
+## Inferring a delayed output
+
+With `optimizeSequence(source, 'walk', { rotate: true })` or `--rotate`, search one additional family. The earlier policy and default search stay compatible. With `rotate: 'first'`, accept the first checked delayed plan that improves the original instruction metric. Otherwise run the regular search. This shortcut can miss a better sharing plan.
+
+Consider a transition that computes a new sum and appends that sum and twice its value. The RCL logic in `src/sequence-rotation.rcl` derives the expression `sequence_append(sequence_append(ys, u), (u * 2))` in terms of the **next** state. A state slot can cover an entire subexpression, including a conditional. Literals, ordered binary expressions and appends can fill in the rest. If an old value is still needed and cannot be reconstructed, skip this family. This is synthesis within a fixed grammar.
+
+The original entry still handles empty input. On a nonempty input it advances the numeric state and index, passing the unchanged output buffer to a generated loop. That loop commits the pending output on both exit and continuation. Recomputing the state solely to emit it, or calling a final staging helper to pass it, can then be avoided.
+
+### Conditional proof
+
+Let F be the original fold, P the new entry, D the delayed loop, and C the substitution that replaces the final argument with the exit expression of D. The invariant is D(a) = F(C(a)). The RCL policy emits obligations for both phases, indexed by the actual signature. The checker independently expands all three compiled bodies into ordered terms. It checks:
+
+| Phase | Exit | Every argument of the continuation |
+| --- | --- | --- |
+| Prime | P.exit(a) = F.exit(a) | C(P.next(a)) = F.next(a) |
+| Resume | D.exit(a) = F.exit(C(a)) | C(D.next(a)) = F.next(C(a)) |
+
+The comparison uses simultaneous substitution and exact structural equality. Each guard and unit index advance is independently checked. C preserves the input and index, so the same decreasing rank applies. This assumes the same finite, pure, total domain as the original fold checker. The delayed certificate stores the inferred expression, policy digest, assumptions, rank and checked claim list. The execution checks still apply. No general proof search is provided.
+
+## Local measured plans
+
+On Windows, calibrate trusted, deterministic facet programs with the matching VM. Keep the profile directory private. It contains generated source and execution evidence. Use one directory per machine and recalibrate after environment changes.
+
+```powershell
+python scripts/bench-sequence-vm.py --profiles ./profiles --rounds 24 --repeats 36 @files
+node scripts/optimize-sequence.mjs --reuse total.rcl ./profiles 10000
+node scripts/optimize-sequence.mjs --fresh total.rcl ./profiles 10000
+```
+
+Include `total.rcl` in the calibration file list to use these examples. With `--profiles`, the three lanes are original, previous planner and rotation-first. The report records search and verification separately. Profiles are keyed by the hash of the exact source and published by file replacement. Calibration itself is an offline expense. The time spent benchmarking three lanes is excluded from the cost estimate.
+
+`planSequenceRun(source, { profiles, runs, fresh: false })` reads the matching local profile. The caller supplies the expected number of runs. At least two thirds of paired samples must favor the candidate. RCL requires estimated time saved to strictly exceed verification cost for reuse, or search plus verification for a fresh rebuild. This estimate excludes file I/O, policy startup and compilation to the final execution target. It cannot guarantee a speedup. Missing profiles, changed source or DLL, invalid data, weak evidence and failed replay keep the original. A profile is a hint. Every accepted plan is reconstructed and checked again. The caller can retain that verified result for the whole batch.
