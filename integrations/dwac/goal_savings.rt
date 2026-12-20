@@ -1,0 +1,6 @@
+#[total]
+pub fn goal_savings(a: u8, b: u8) -> u8
+    ensures { result ≡ specs.larger a b }
+{
+    if a < b { b } else { a }
+}

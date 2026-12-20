@@ -1,0 +1,40 @@
+reality GoalSynthesis {
+  reckon pmc_result0(p0 : Number, p1 : Number) -> Number = choose((p0 < p1), p1, p0)
+  reckon used(ids : Sequence, value : Number, i : Number) -> Truth =
+    choose(i < 0, 1 == 0, choose(sequence_get(ids, i) == value, 1 == 1, used(ids, value, i - 1)))
+  reckon savings(ids : Sequence, i : Number, score : Number) -> Number =
+    choose(i >= length(ids), score,
+      savings(ids, i + 1, choose(used(ids, sequence_get(ids, i), i - 1), score, score - 1)))
+  reckon score_all(paths : Sequence, i : Number, scores : Sequence) -> Sequence =
+    choose(i >= length(paths), scores, score_all(paths, i + 1,
+      sequence_append(scores, savings(sequence_get(paths, i), 0, 248))))
+  reckon best(scores : Sequence, i : Number, winner : Number) -> Number =
+    choose(i >= length(scores), winner, best(scores, i + 1,
+      choose(pmc_result0(sequence_get(scores, winner), sequence_get(scores, i)) > sequence_get(scores, winner), i, winner)))
+
+  reckon crosses(lhs : Sequence, rhs : Sequence, op : Text, mid : Text,
+                 i : Number, j : Number, acc : Sequence) -> Sequence =
+    choose(i >= length(lhs), acc,
+      choose(j >= length(rhs), crosses(lhs, rhs, op, mid, i + 1, 0, acc),
+        crosses(lhs, rhs, op, mid, i, j + 1,
+          sequence_append(acc, op + sequence_get(lhs, i) + mid + sequence_get(rhs, j)))))
+  reckon combine(lhs : Sequence, rhs : Sequence, op : Text, acc : Sequence) -> Sequence =
+    crosses(lhs, rhs, op, "", 0, 0, acc)
+  reckon depth_at(terms : Sequence, i : Number) -> Number = sequence_get(sequence_get(terms, i), 2)
+  reckon sign_at(terms : Sequence, i : Number) -> Number = sequence_get(sequence_get(terms, i), 0)
+  reckon common(terms : Sequence, i : Number, end : Number, d : Number) -> Truth =
+    choose(i >= end, 1 == 1, choose(depth_at(terms, i) > d, common(terms, i + 1, end, d), 0 == 1))
+  reckon splits(terms : Sequence, lo : Number, hi : Number, d : Number, k : Number, acc : Sequence) -> Sequence =
+    choose(k >= hi, acc, splits(terms, lo, hi, d, k + 1,
+      combine(derive(terms, lo, k, d), derive(terms, k, hi, d),
+        choose(sign_at(terms, lo) == sign_at(terms, k), "+", "-"), acc)))
+  reckon derive(terms : Sequence, lo : Number, hi : Number, d : Number) -> Sequence =
+    splits(terms, lo, hi, d, lo + 1,
+      choose(common(terms, lo, hi, d),
+        combine(sequence_append(empty_sequence(), ""), derive(terms, lo, hi, d + 1), "S", empty_sequence()),
+        choose(hi == lo + 1, sequence_append(empty_sequence(), sequence_get(sequence_get(terms, lo), 1)), empty_sequence())))
+  reckon joint(goals : Sequence, i : Number, acc : Sequence) -> Sequence =
+    choose(i >= length(goals), acc, joint(goals, i + 1,
+      crosses(acc, derive(sequence_get(goals, i), 0, length(sequence_get(goals, i)), 0),
+        "", choose(i == 0, "", "|"), 0, 0, empty_sequence())))
+}
