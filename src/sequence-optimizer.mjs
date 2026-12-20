@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
 import { compileReality } from './compiler.mjs';
@@ -9,7 +10,7 @@ import { createRealitySession, runReality } from './runtime.mjs';
 import { runRealityNative } from './native-vm.mjs';
 import { validateSessionProgram } from './session-contract.mjs';
 import { checkSessionRewrite } from './session-rewrite-check.mjs';
-import { checkSequenceRewrite, sequenceStepGraph } from './sequence-rewrite.mjs';
+import { checkSequenceRewrite, sequenceStepGraph, checkDelayedFold } from './sequence-rewrite.mjs';
 
 const digest = data => createHash('sha256').update(data).digest('hex');
 const quote = JSON.stringify;
@@ -71,13 +72,13 @@ function discover(rules, program, graph, nodes) {
   for (const [mode, ids] of decisions['policy.plans'].entries()) {
     if (!plans.has(quote(ids))) plans.set(quote(ids), { mode, ids });
   }
-  return { route: decisions['policy.route'], plans: [...plans.values()],
+  return { route: decisions['policy.route'], outputs: decisions['policy.plans'][2], plans: [...plans.values()],
     goals: decisions['claim.goals'] };
 }
 
 // Group independent bindings into a single function. Pass only live values
 // across each cut. The RCL policy emits calls, expressions and declarations.
-function synthesize(rules, source, entry, graph, nodes, ids) {
+function synthesize(rules, source, entry, graph, nodes, ids, shift) {
   const { ast, locations, tokens } = parseRealityWithLocations(source);
   const root = ast.body.find(n => n.kind === 'ReckonDecl' && n.name === entry);
   const reserved = new Set(tokens.map(t => t.value));
@@ -97,20 +98,24 @@ function synthesize(rules, source, entry, graph, nodes, ids) {
   let remaining = 4096;
   for (let layer = layers; layer >= 0; layer--) {
     const live = new Set();
-    function render(id) {
+    function render(id, resume = false) {
       requireCheck(--remaining >= 0, 'render budget');
       const n = nodes[id];
       if (n.kind === 'slot' || (selected.has(id) && level[id] <= layer)) {
+        if (resume && n.kind === 'slot' && n.op === graph.signature.length - 1) return quote(shift.pending);
         live.add(id);
         return layer ? name(id) : quote(root.params[n.op].name);
       }
       if (n.kind === 'number') return quote(String(n.op));
-      const args = n.children.map(render);
+      const args = n.children.map(child => render(child, resume));
       if (n.kind === 'binary') return 'emit_pair(' + quote(n.op) + ',' + args.join(',') + ')';
       if (n.kind === 'negate') return '("(-" + ' + args[0] + ' + ")")';
       return invoke(n.op, args);
     }
-    body = layer === layers ? invoke(entry, graph.next.map(render)) : invoke(prefix + layer, pass.map(render));
+    const call = resume => invoke(layer === layers ? (shift?.name ?? entry) : prefix + layer,
+      (layer === layers ? graph.next : pass).map(id => render(id, resume)));
+    body = call(false);
+    if (!layer && shift) fields.push('facet code.resume : Text = ' + call(true));
     if (layer) {
       pass = [...live];
       const params = pass.map(id => name(id) + ' + " : ' + nodes[id].type + '"');
@@ -128,8 +133,15 @@ function synthesize(rules, source, entry, graph, nodes, ids) {
   const offset = pos => lines[pos.line] + pos.character;
   const nl = source.includes('\r\n') ? '\r\n' : '\n';
   const declarations = Array.from({ length: layers }, (_, i) => emitted['code.stage' + (i + 1)]);
+  if (shift) {
+    const params = root.params.map(p => p.name + ' : ' + p.valueType).join(', ');
+    const guard = root.params[1].name + ' >= length(' + root.params[0].name + ')';
+    const args = [shift.name, params, guard, shift.pending, emitted['code.resume']];
+    declarations.push(evaluate(shift.rules, ['facet code.loop : Text = delayed_loop('
+      + args.map(x => quote(x)).join(',') + ')'])['code.loop']);
+  }
   const result = source.slice(0, offset(span.start)) + emitted['code.body'] + source.slice(offset(span.end), offset(end))
-    + (layers ? nl + declarations.join(nl) + nl : '') + source.slice(offset(end));
+    + (declarations.length ? nl + declarations.join(nl) + nl : '') + source.slice(offset(end));
   requireCheck(result.length <= source.length + 65536, 'output budget');
   return result;
 }
@@ -184,12 +196,58 @@ function obligations(ctx, candidate, entry) {
   });
 }
 
+const rotationPolicy = () => fs.readFileSync(new URL('./sequence-rotation.rcl', import.meta.url), 'utf8');
+
+// Find a formula for the pending output using only the next numeric state
+// and the untouched accumulator. An empty expression means no such cover.
+function inferRotation(source, entry, ctx) {
+  const { graph, nodes } = ctx;
+  const last = graph.signature.length - 1;
+  requireCheck(last >= 3 && graph.exit === last && graph.signature[last] === 'Sequence'
+    && graph.signature.slice(2, last).every(t => t === 'Number'), 'expected numeric recurrence');
+  const { ast, tokens } = parseRealityWithLocations(source);
+  const params = ast.body.find(d => d.kind === 'ReckonDecl' && d.name === entry).params;
+  const rules = rotationPolicy();
+  const seq = xs => xs.reduce((s, x) => 'sequence_append(' + s + ',' + quote(x) + ')', 'empty_sequence()');
+  const keys = graph.next.slice(2, last);
+  const names = params.slice(2, last).map(p => p.name);
+  const fields = ['facet rot.keys : Sequence = ' + seq(keys), 'facet rot.names : Sequence = ' + seq(names),
+    'facet rot.claims : Sequence = claims(' + params.length + ')'];
+  const ref = i => 'rot.n' + i;
+  for (const n of nodes) {
+    let expression = '""';
+    if (n.kind === 'slot' && n.op === last) expression = quote(params[last].name);
+    if (n.kind === 'number') expression = quote(String(n.op));
+    const args = 'rot.keys,rot.names,' + n.id + ',';
+    if (n.kind === 'binary' || n.op === 'sequence_append') {
+      expression = 'rotate(' + args + quote(n.op) + ',' + n.children.map(ref).join(',') + ')';
+    } else if (keys.includes(n.id)) {
+      expression = 'lookup(rot.keys,rot.names,0,' + n.id + ',' + expression + ')';
+    }
+    fields.push('facet ' + ref(n.id) + ' : Text = ' + expression);
+  }
+  const result = evaluate(rules, fields);
+  const pending = result[ref(graph.next[last])];
+  requireCheck(pending && pending !== params[last].name && pending.length <= 8192, 'uncovered output');
+  let name = 'fold_pending';
+  const reserved = new Set(tokens.map(t => t.value));
+  while (reserved.has(name)) name += '_';
+  const reduced = { ...graph, next: [...graph.next.slice(0, last), last] };
+  const reducedNodes = analyze(reduced);
+  const plans = discover(ctx.rules, compileReality(source), reduced, reducedNodes);
+  const ids = plans.outputs;
+  return { mode: 'rotate', ids, shift: { name, pending, rules, claims: result['rot.claims'] },
+    graph: reduced, nodes: reducedNodes };
+}
+
 async function certify(source, entry, ctx, plan, originalReplay) {
-  const candidate = synthesize(ctx.rules, source, entry, ctx.graph, ctx.nodes, plan.ids);
-  const induction = checkSequenceRewrite(source, candidate, entry);
+  const { shift } = plan;
+  const candidate = synthesize(ctx.rules, source, entry, plan.graph ?? ctx.graph, plan.nodes ?? ctx.nodes, plan.ids, shift);
+  const induction = checkSequenceRewrite(source, shift ? source : candidate, entry);
   requireCheck(induction.status === 'conditional-match', induction.reason);
   requireCheck(induction.equalNextArguments === ctx.goals.length, 'incomplete induction');
-  const claims = obligations(ctx, candidate, entry);
+  const claims = shift ? checkDelayedFold(source, candidate, entry, shift.name) : obligations(ctx, candidate, entry);
+  if (shift) requireCheck(same(claims, shift.claims), 'delayed obligations differ');
   const compiled = compileCost(candidate);
   let evidence;
   if (ctx.route === 2) {
@@ -206,7 +264,9 @@ async function certify(source, entry, ctx, plan, originalReplay) {
     format: 'rcl.sequence-certificate.v1', entry, mode: plan.mode, bindings: plan.ids,
     original: digest(source), candidate: digest(candidate), policy: digest(ctx.rules),
     claims,
-    induction, ...compiled, evidence,
+    ...(shift ? { rotation: { pending: shift.pending, name: shift.name, policy: digest(shift.rules) },
+      assumptions: induction.assumptions, rank: induction.rank } : { induction }),
+    ...compiled, evidence,
   };
   return { source: candidate, certificate };
 }
@@ -220,14 +280,18 @@ export async function verifySequenceOptimization(original, artifact) {
   let ctx;
   try { ctx = context(original, cert.entry); }
   catch { return false; }
-  const plan = ctx.plans.find(p => p.mode === cert.mode);
+  let plan = ctx.plans.find(p => p.mode === cert.mode);
+  if (cert.mode === 'rotate') {
+    try { plan = inferRotation(original, cert.entry, ctx); }
+    catch { return false; }
+  }
   if (!plan) return false;
   const rebuilt = await certify(original, cert.entry, ctx, plan);
   return rebuilt.source === artifact.source && same(rebuilt.certificate, cert);
 }
 
 /** Trusted, opt-in, bounded search. Default compilation never calls this. */
-export async function optimizeSequence(source, entry = 'walk') {
+export async function optimizeSequence(source, entry = 'walk', { rotate = false } = {}) {
   if (typeof source !== 'string' || typeof entry !== 'string') throw new TypeError('Expected source and entry strings');
   const fallback = { status: 'unchanged', source, trials: [] };
   let ctx;
@@ -238,6 +302,10 @@ export async function optimizeSequence(source, entry = 'walk') {
   baseline.steps = execution?.steps ?? baseline.size;
   const trials = [], seen = new Set([digest(source)]);
   let best = baseline, winner;
+  if (rotate) {
+    try { ctx.plans.unshift(inferRotation(source, entry, ctx)); }
+    catch (error) { trials.push({ mode: 'rotate', status: 'skipped', reason: error.message }); }
+  }
   for (const plan of ctx.plans) {
     try {
       const artifact = await certify(source, entry, ctx, plan, execution);
@@ -252,6 +320,7 @@ export async function optimizeSequence(source, entry = 'walk') {
         winner = artifact;
       }
       trials.push({ mode: plan.mode, bindings: plan.ids, steps, size, status: 'checked' });
+      if (rotate === 'first' && plan.shift && winner) break;
     } catch (error) {
       trials.push({ mode: plan.mode, status: 'skipped', reason: error.message });
     }
@@ -259,4 +328,37 @@ export async function optimizeSequence(source, entry = 'walk') {
   const stats = { metric: execution ? 'replayed-instructions' : 'static-instructions', baseline, trials };
   if (!winner) return { ...fallback, ...stats, reason: 'no checked improvement' };
   return { status: 'proposed', ...winner, ...stats };
+}
+
+// Calibration reports are local performance hints. Only a reconstructed,
+// verified candidate may cross the cache boundary.
+export async function planSequenceRun(source, { profiles, runs, fresh = false }) {
+  if (typeof source !== 'string' || typeof profiles !== 'string' || !Number.isSafeInteger(runs) || runs < 1
+    || typeof fresh !== 'boolean') throw new TypeError('Expected source, profile directory and positive run count');
+  const unchanged = reason => ({ status: 'unchanged', source, reason });
+  const key = digest(source);
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(profiles, key + '.json'), 'utf8'));
+    if (data.format !== 'rcl.sequence-profile.v1' || data.original !== key
+      || data.artifact?.certificate?.original !== key || data.artifact.certificate.entry !== 'walk'
+      || data.artifact.certificate.evidence.kind !== 'native-replay') return unchanged('profile mismatch');
+    const vm = fs.readFileSync(new URL('../native/rclvm.dll', import.meta.url));
+    if (data.vm !== digest(vm)) return unchanged('VM changed');
+    const { baselineNs, selectedNs, verifyNs, searchNs, wins, rounds } = data;
+    const cost = verifyNs + (fresh ? searchNs : 0);
+    if (![baselineNs, selectedNs, verifyNs, searchNs, rounds, cost, runs * Math.abs(baselineNs - selectedNs)]
+      .every(x => Number.isSafeInteger(x) && x > 0) || !Number.isSafeInteger(wins)
+      || rounds < 6 || wins > rounds || wins < 0) return unchanged('invalid timings');
+    if (wins * 3 < rounds * 2) return unchanged('inconsistent samples');
+    const decision = evaluate(rotationPolicy(), ['facet budget.keep : Number = repay('
+      + [runs, baselineNs, selectedNs, cost].join(',') + ')']);
+    if (decision['budget.keep'] !== 1) return unchanged('insufficient reuse');
+    const artifact = fresh ? await optimizeSequence(source, 'walk', { rotate: 'first' }) : data.artifact;
+    if (artifact.source !== data.artifact.source || !await verifySequenceOptimization(source, artifact)) {
+      return unchanged('profile failed replay');
+    }
+    return { ...artifact, reuse: { runs, fresh, costNs: cost, estimatedSavingsNs: runs * (baselineNs - selectedNs) } };
+  } catch (error) {
+    return unchanged(error.code === 'ENOENT' ? 'missing profile or VM' : 'unavailable profile or replay');
+  }
 }
