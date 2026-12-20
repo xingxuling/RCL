@@ -1,0 +1,21 @@
+reality StateExecution {
+  reckon locate(rows : Sequence, term : Number, carry : Number, i : Number) -> Number =
+    choose(i >= length(rows), -1,
+      choose(sequence_get(rows, i + 1) == term,
+        choose(sequence_get(rows, i + 2) == carry, sequence_get(rows, i), locate(rows, term, carry, i + 3)),
+        locate(rows, term, carry, i + 3)))
+  reckon pair(rows : Sequence, term : Number, out : Sequence) -> Sequence =
+    sequence_append(sequence_append(out, locate(rows, term, 0, 0)), locate(rows, term, 1, 0))
+  reckon complete(ids : Sequence, i : Number) -> Truth =
+    choose(i >= length(ids), 1 == 1, choose(sequence_get(ids, i) < 0, 1 == 0, complete(ids, i + 1)))
+  reckon fuse(rows : Sequence, output : Sequence) -> Sequence =
+    choose(length(rows) == 18, admit(pair(rows, 2, pair(rows, 1, pair(rows, 0, empty_sequence()))), output), output)
+  reckon admit(ids : Sequence, output : Sequence) -> Sequence =
+    choose(complete(ids, 0), sequence_append(output, ids), output)
+  reckon generate(groups : Sequence, i : Number, output : Sequence) -> Sequence =
+    choose(i >= length(groups), output, generate(groups, i + 1, fuse(sequence_get(groups, i), output)))
+  reckon use_index(columns : Number, predicates : Number) -> Truth =
+    choose(columns >= 32, predicates >= 4, 1 == 0)
+  reckon fanout(independent : Number, available : Number) -> Number =
+    choose(independent < available, independent, available)
+}

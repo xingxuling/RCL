@@ -1,0 +1,7 @@
+#[total]
+pub fn checkpoint_sum(total: u8, checkpoint: u8) -> u8
+    requires { checkpoint ≤ total }
+    ensures { result ≡ total }
+{
+    (total - checkpoint) + checkpoint
+}
