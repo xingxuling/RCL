@@ -1,0 +1,27 @@
+reality PipelinePlanner {
+  reckon hot(calls : Number, work : Number, floor_ns : Number) -> Number = choose((calls < 2), 0, choose((work >= floor_ns), work, 0))
+  reckon accept_trial(wins : Number, need : Number, ceiling_ns : Number, trial : Number) -> Number = choose((wins < need), 0, choose((trial <= ceiling_ns), 1, 0))
+
+  reckon used(ids : Sequence, i : Number, id : Number) -> Truth =
+    choose(i >= length(ids), 0 == 1, choose(sequence_get(ids, i) == id, 1 == 1, used(ids, i + 1, id)))
+  reckon score(rows : Sequence, i : Number, total : Number) -> Number =
+    choose(i < 0, 0, hot(sequence_get(rows, i), sequence_get(rows, i + 1) * 100, total))
+  reckon top(rows : Sequence, total : Number, ids : Sequence, i : Number, best : Number) -> Number =
+    choose(i >= length(rows), best, top(rows, total, ids, i + 2,
+      choose(used(ids, 0, i), best, choose(score(rows, i, total) > score(rows, best, total), i, best))))
+  reckon grow(plans : Sequence, id : Number, i : Number, n : Number) -> Sequence =
+    choose(i >= n, plans, grow(sequence_append(plans, sequence_append(sequence_get(plans, i), id)), id, i + 1, n))
+  reckon add_region(rows : Sequence, total : Number, ids : Sequence, plans : Sequence, id : Number) -> Sequence =
+    choose(id < 0, plans, explore(rows, total, sequence_append(ids, id), grow(plans, id, 0, length(plans))))
+  reckon explore(rows : Sequence, total : Number, ids : Sequence, plans : Sequence) -> Sequence =
+    choose(length(ids) >= 3, plans, add_region(rows, total, ids, plans, top(rows, total, ids, 0, -1)))
+  reckon shortlist(rows : Sequence, total : Number) -> Sequence =
+    explore(rows, total, empty_sequence(), sequence_append(empty_sequence(), empty_sequence()))
+
+  reckon contender(rows : Sequence, offset : Number, base : Number, n : Number) -> Number =
+    choose(accept_trial(sequence_get(rows, offset + 1) * 3, n * 2, base * 98, sequence_get(rows, offset) * 100) == 1,
+      sequence_get(rows, offset), base)
+  reckon select_plan(rows : Sequence, base : Number, n : Number, i : Number, best : Number) -> Number =
+    choose(i >= length(rows), best, select_plan(rows, base, n, i + 2,
+      choose(contender(rows, i, base, n) < contender(rows, best, base, n), i, best)))
+}
