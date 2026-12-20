@@ -1,0 +1,41 @@
+reality SequencePlanner {
+  reckon worth(mode : Number, refs : Number, work : Number, read : Number, output : Number) -> Number = choose((refs < 2), 0, choose((mode == 1), read, choose((mode == 2), output, choose((mode == 3), 1, choose((mode == 4), choose((work > 3), 1, 0), 0)))))
+  reckon route(rules : Number, facets : Number) -> Number = choose((rules > 0), 2, choose((facets > 0), 1, 0))
+  reckon prefer(best : Number, current : Number, steps : Number, size : Number) -> Number = choose((steps < best), 1, choose((steps == best), choose((size < current), 1, 0), 0))
+
+  reckon append_if(ids : Sequence, id : Number, selected : Number) -> Sequence =
+    choose(selected == 1, sequence_append(ids, id), ids)
+
+  reckon fact(rows : Sequence, id : Number, refs : Number, work : Number, read : Number, output : Number) -> Sequence =
+    sequence_append(sequence_append(sequence_append(sequence_append(sequence_append(rows, id), refs), work), read), output)
+  reckon bindings(rows : Sequence, i : Number, mode : Number, ids : Sequence) -> Sequence =
+    choose(i >= length(rows), ids,
+      bindings(rows, i + 5, mode, append_if(ids, sequence_get(rows, i),
+        worth(mode, sequence_get(rows, i + 1), sequence_get(rows, i + 2),
+                    sequence_get(rows, i + 3), sequence_get(rows, i + 4)))))
+  reckon contains_id(ids : Sequence, i : Number, id : Number) -> Truth =
+    choose(i >= length(ids), 0 == 1, choose(sequence_get(ids, i) == id, 1 == 1, contains_id(ids, i + 1, id)))
+  reckon gain(rows : Sequence, i : Number) -> Number =
+    choose(i < 0, 0, (sequence_get(rows, i + 1) - 1) * (sequence_get(rows, i + 2) - 1))
+  reckon strongest(rows : Sequence, i : Number, ids : Sequence, best : Number) -> Number =
+    choose(i >= length(rows), best,
+      strongest(rows, i + 5, ids, choose(gain(rows, i) > gain(rows, best),
+        choose(contains_id(ids, 0, sequence_get(rows, i)), best, i), best)))
+  reckon extend(rows : Sequence, ids : Sequence, out : Sequence, index : Number) -> Sequence =
+    choose(index < 0, out, frontier(rows, sequence_append(ids, sequence_get(rows, index)), sequence_append(out, sequence_append(ids, sequence_get(rows, index)))))
+  reckon frontier(rows : Sequence, ids : Sequence, out : Sequence) -> Sequence =
+    choose(length(ids) >= 3, out, extend(rows, ids, out, strongest(rows, 0, ids, -1)))
+
+  reckon plans(rows : Sequence, mode : Number, out : Sequence) -> Sequence =
+    choose(mode > 4, frontier(rows, empty_sequence(), out), plans(rows, mode + 1,
+      sequence_append(out, bindings(rows, 0, mode, empty_sequence()))))
+
+  reckon emit_call(name : Text, args : Text) -> Text = name + "(" + args + ")"
+  reckon emit_stage(name : Text, params : Text, body : Text) -> Text =
+    "reckon " + emit_call(name, params) + " -> Sequence = " + body
+  reckon emit_pair(op : Text, a : Text, b : Text) -> Text = "(" + a + " " + op + " " + b + ")"
+  reckon emit_ref(id : Number) -> Text = "fold_v" + text(id)
+  reckon obligation(left : Text, right : Text) -> Truth = left == right
+  reckon goals(count : Number, i : Number, out : Sequence) -> Sequence =
+    choose(i >= count, out, goals(count, i + 1, sequence_append(out, "same-next-argument-" + text(i))))
+}
