@@ -1,5 +1,6 @@
 """Run trusted DWAC Verify 0.3 in a dedicated process, with its stock native toolchain."""
 import argparse
+from contextlib import nullcontext
 import hashlib
 import json
 from pathlib import Path
@@ -10,6 +11,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from integrations.dwac.tune_pipeline import _audit, _measure, _plan, tune
+from integrations.dwac.trace_layout import activate, learn
 
 
 def main():
@@ -18,12 +20,16 @@ def main():
     cli.add_argument('task', choices=['states', 'graph10'])
     cli.add_argument('--seed', type=int, required=True)
     cli.add_argument('--calibration', type=Path, help='Reuse a prior trusted tuner report')
+    trace = cli.add_mutually_exclusive_group()
+    trace.add_argument('--learn-traces', action='store_true', help='compare trace synthesis with the selected base plan')
+    trace.add_argument('--layouts', type=Path, help='use a saved trace catalog JSON array')
     cli.add_argument('--rounds', type=int, default=12)
     args = cli.parse_args()
     if args.rounds < 6 or args.rounds % 2:
         cli.error('use at least six paired rounds, in even multiples')
     root = args.workspace.resolve(strict=True)
     prior = json.loads(args.calibration.read_bytes()) if args.calibration else None
+    catalog = json.loads(args.layouts.read_bytes()) if args.layouts else None
     sums = (root / 'SHA256SUMS').read_text(encoding='utf-8-sig').splitlines()
     for name in ['native/compiler.rbc', 'native/rclc.exe', 'native/rclvm.exe']:
         if hashlib.sha256((root / name).read_bytes()).hexdigest() + '  ' + name not in sums:
@@ -42,8 +48,14 @@ def main():
     elif _plan(prior['input']) != prior['choice']:
         raise ValueError('inconsistent calibration')
     selected = prior['choice']['selected']
-    expected, records = _audit(driver, run, [])
-    actual, observed = _audit(driver, run, selected)
+    if args.learn_traces:
+        catalog = learn(driver, run, selected)
+    if catalog is not None and (not isinstance(catalog, list) or len(catalog) > 32):
+        raise ValueError('invalid catalog')
+    base = selected if catalog is not None else []
+    expected, records = _audit(driver, run, base)
+    with activate(driver, catalog) if catalog else nullcontext():
+        actual, observed = _audit(driver, run, selected)
     if not records or expected != actual or records != observed:
         raise ValueError('validation failed on target workload')
     prepare_ms = (time.perf_counter_ns() - start) / 1e6
@@ -51,13 +63,16 @@ def main():
     for i in range(args.rounds):
         pair = [0, 0]
         for lane in ([0, 1] if i % 2 == 0 else [1, 0]):
-            elapsed, report = _measure(driver, run, selected if lane else [])
+            tick = time.perf_counter_ns()
+            with activate(driver, catalog) if lane and catalog else nullcontext():
+                _, report = _measure(driver, run, selected if lane else base)
+            elapsed = time.perf_counter_ns() - tick
             if report != expected:
                 raise ValueError('timed report differs')
             pair[lane] = elapsed / 1e6
         pairs.append(pair)
     a, b = map(statistics.median, zip(*pairs))
-    print(json.dumps(dict(task=args.task, seed=args.seed, traceCount=len(records), prepareMs=prepare_ms,
+    print(json.dumps(dict(baseline=base, catalog=catalog, task=args.task, seed=args.seed, traceCount=len(records), prepareMs=prepare_ms,
                           pairsMs=pairs, medianMs=[a, b], ratio=a / b, wins=sum(x > y for x, y in pairs),
                           input=prior['input'], choice=prior['choice']), indent=2))
 

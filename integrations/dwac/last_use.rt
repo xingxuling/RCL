@@ -1,0 +1,6 @@
+#[total]
+pub fn last_use(previous: u8, position: u8) -> u8
+    ensures { result ≡ specs.larger previous position }
+{
+    if previous > position { previous } else { position }
+}
