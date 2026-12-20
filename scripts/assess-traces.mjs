@@ -14,11 +14,16 @@ function median2(samples) {
 try {
   const reports = process.argv.slice(2).map(p => JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '')));
   const first = reports[0];
-  if (!first?.catalog?.length || !first.task || !Array.isArray(first.baseline)) throw Error('missing layout report');
+  const execution = first?.schedule != null;
+  if ((!execution && !first?.catalog?.length) || !first.task || !Array.isArray(first.baseline)) {
+    throw Error('missing comparison report');
+  }
   const pairs = [];
   const seeds = new Set();
   for (const r of reports) {
-    if (r.task !== first.task || !same(r.catalog, first.catalog) || !same(r.baseline, first.baseline)
+    if (!same(r.schedule ?? null, first.schedule ?? null)
+        || (execution && !(r.columnAudit?.auditedColumns > 0))
+        || r.task !== first.task || !same(r.catalog, first.catalog) || !same(r.baseline, first.baseline)
         || !same(r.choice?.selected, r.baseline) || !Number.isSafeInteger(r.seed) || seeds.has(r.seed)
         || !(r.traceCount > 0) || !Array.isArray(r.pairsMs) || r.pairsMs.length < 6) {
       throw Error('inconsistent or repeated report');
@@ -37,8 +42,9 @@ try {
     facet gate.keep : Number = accept_trial(${wins * 3}, ${pairs.length * 2}, ${a * 98}, ${b * 100})
   }`;
   const use = createRealitySession(script).snapshot().state['gate.keep'] === 1;
+  const candidate = execution ? 'state-execution' : 'layout';
   console.log(JSON.stringify({ task: first.task, seeds: [...seeds], rounds: pairs.length, wins,
-    medianMs: [a / 2e6, b / 2e6], speedup: a / b, recommendation: use ? 'layout' : 'baseline' }));
+    medianMs: [a / 2e6, b / 2e6], speedup: a / b, recommendation: use ? candidate : 'baseline' }));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

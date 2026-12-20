@@ -3,6 +3,7 @@ import argparse
 from contextlib import nullcontext
 import hashlib
 import json
+import os
 from pathlib import Path
 import statistics
 import sys
@@ -12,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from integrations.dwac.tune_pipeline import _audit, _measure, _plan, tune
 from integrations.dwac.trace_layout import activate, learn
+from integrations.dwac.state_execution import compile_schedule, execute
 
 
 def main():
@@ -23,10 +25,14 @@ def main():
     trace = cli.add_mutually_exclusive_group()
     trace.add_argument('--learn-traces', action='store_true', help='compare trace synthesis with the selected base plan')
     trace.add_argument('--layouts', type=Path, help='use a saved trace catalog JSON array')
+    cli.add_argument('--state-execution', action='store_true', help='compare state search with the same fixed baseline')
+    cli.add_argument('--worker-budget', type=int, default=min(64, os.cpu_count() or 1))
     cli.add_argument('--rounds', type=int, default=12)
     args = cli.parse_args()
     if args.rounds < 6 or args.rounds % 2:
         cli.error('use at least six paired rounds, in even multiples')
+    if args.state_execution and args.learn_traces:
+        cli.error('use a frozen layout or no layout when comparing search plans')
     root = args.workspace.resolve(strict=True)
     prior = json.loads(args.calibration.read_bytes()) if args.calibration else None
     catalog = json.loads(args.layouts.read_bytes()) if args.layouts else None
@@ -52,9 +58,20 @@ def main():
         catalog = learn(driver, run, selected)
     if catalog is not None and (not isinstance(catalog, list) or len(catalog) > 32):
         raise ValueError('invalid catalog')
-    base = selected if catalog is not None else []
-    expected, records = _audit(driver, run, base)
-    with activate(driver, catalog) if catalog else nullcontext():
+    base = selected if args.state_execution or catalog is not None else []
+    schedule, schedule_ms = None, None
+    if args.state_execution:
+        jobs = len(driver.g.tasks) if args.task == 'graph10' else sum(1 for _ in driver.st.suite(args.seed))
+        tick = time.perf_counter_ns()
+        schedule = compile_schedule(driver.st, jobs, args.worker_budget)
+        schedule_ms = (time.perf_counter_ns() - tick) / 1e6
+
+    def layout(lane):
+        return activate(driver, catalog) if catalog and (lane or args.state_execution) else nullcontext()
+
+    with layout(0):
+        expected, records = _audit(driver, run, base)
+    with layout(1), (execute(driver, schedule, audit=True) if schedule else nullcontext()) as stats:
         actual, observed = _audit(driver, run, selected)
     if not records or expected != actual or records != observed:
         raise ValueError('validation failed on target workload')
@@ -64,7 +81,7 @@ def main():
         pair = [0, 0]
         for lane in ([0, 1] if i % 2 == 0 else [1, 0]):
             tick = time.perf_counter_ns()
-            with activate(driver, catalog) if lane and catalog else nullcontext():
+            with layout(lane), (execute(driver, schedule) if lane and schedule else nullcontext()):
                 _, report = _measure(driver, run, selected if lane else base)
             elapsed = time.perf_counter_ns() - tick
             if report != expected:
@@ -72,7 +89,9 @@ def main():
             pair[lane] = elapsed / 1e6
         pairs.append(pair)
     a, b = map(statistics.median, zip(*pairs))
-    print(json.dumps(dict(baseline=base, catalog=catalog, task=args.task, seed=args.seed, traceCount=len(records), prepareMs=prepare_ms,
+    print(json.dumps(dict(baseline=base, catalog=catalog, task=args.task, seed=args.seed,
+                          traceCount=len(records), prepareMs=prepare_ms, schedule=schedule,
+                          scheduleMs=schedule_ms, columnAudit=stats,
                           pairsMs=pairs, medianMs=[a, b], ratio=a / b, wins=sum(x > y for x, y in pairs),
                           input=prior['input'], choice=prior['choice']), indent=2))
 
