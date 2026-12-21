@@ -27,4 +27,14 @@ reality RepairRules {
   reckon revise(rows : Sequence, pool : Sequence, label : Number, log : Sequence, fuel : Number, i : Number) -> Sequence =
     choose(i < 0, sequence_append(log, i), choose(fuel == 0, empty_sequence(),
       reconsider(sequence_append(rows, sequence_get(pool, i)), pool, label, sequence_append(log, i), fuel - 1)))
+
+  reckon enumerate(rows : Sequence, label : Number, d : Number, op : Number, a : Number, b : Number, out : Sequence) -> Sequence =
+    choose(d < 0, out, choose(op > 3, enumerate(rows,label,d - 1,0,0,0,out),
+      choose(a >= 5, enumerate(rows,label,d,op + 1,0,0,out),
+        choose(b >= choose(op == 0,1,5), enumerate(rows,label,d,op,a + 1,0,out),
+          enumerate(rows,label,d,op,a,b + 1,
+            choose(witness(form(op,a,b,d),rows,label,0) < 0,sequence_append(out,form(op,a,b,d)),out))))))
+  reckon narrow(rules : Sequence, row : Sequence, label : Number, i : Number, out : Sequence) -> Sequence =
+    choose(i >= length(rules),out,narrow(rules,row,label,i + 1,
+      choose(matches(sequence_get(rules,i),row,label),sequence_append(out,sequence_get(rules,i)),out)))
 }

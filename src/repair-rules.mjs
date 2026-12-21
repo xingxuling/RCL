@@ -7,8 +7,8 @@ const pack = a => Array.isArray(a)
 const need = (v, why) => { if (!v) throw new RangeError(why); };
 const format = 'rcl.repair-rules.v1';
 
-function validate(rows) {
-  need(Array.isArray(rows) && rows.length > 0 && rows.length <= 64, 'row budget');
+export function validateRepairRows(rows, limit = 64) {
+  need(Array.isArray(rows) && rows.length > 0 && rows.length <= limit, 'row budget');
   for (const row of rows) {
     need(Array.isArray(row) && row.length === 8
       && Array.from(row).every(n => Number.isSafeInteger(n) && Math.abs(n) <= 1000000)
@@ -26,8 +26,8 @@ function fits(rule, row, label) {
 // The component being challenged is the rule mapping a failure to a repair.
 export function verifyRepairRules(bank) {
   need(bank?.format === format, 'unknown format');
-  validate(bank.seed);
-  validate(bank.pool);
+  validateRepairRows(bank.seed);
+  validateRepairRows(bank.pool);
   for (const [label, log] of [[6, bank.position], [7, bank.weight]]) {
     need(Array.isArray(log) && log.length >= 2 && log.length <= 26 && log.length % 2 === 0, 'no verified rule');
     const required = bank.seed.slice();
@@ -47,8 +47,8 @@ export function verifyRepairRules(bank) {
 // The first five entries are observed features. Column 5 is a unit and the
 // final two columns are demonstrated edit coordinates, never candidate inputs.
 export function learnRepairRules(seed, pool) {
-  validate(seed);
-  validate(pool);
+  validateRepairRows(seed);
+  validateRepairRows(pool);
   const program = source + `
     facet data.rows : Sequence = ${pack(seed)}
     facet data.pool : Sequence = ${pack(pool)}
