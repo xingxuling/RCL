@@ -51,7 +51,8 @@ class Parser {
   expectSymbol(value) { if (!this.atSymbol(value)) throw new RCLSyntaxError(`Expected '${value}'`, this.current()); return this.advance(); }
   advance() { const token = this.current(); if (token.type !== 'EOF') this.index += 1; return token; }
   expect(value, message = `Expected '${value}'`) { if (!this.at(value)) throw new RCLSyntaxError(message, this.current()); return this.advance(); }
-  expectType(type, message = `Expected ${type}`) { if (!this.atType(type)) throw new RCLSyntaxError(message, this.current()); const token = this.advance(); return token.original ?? token; }
+  expectType(type, message = `Expected ${type}`) { if (!this.atType(type)) throw new RCLSyntaxError(message, this.current()); const token = this.advance(); if (token.original) token.spelling = token.original.value;
+    return token.original ?? token; }
 
   parseProgram() {
     this.expect('reality', "RCL source must begin with 'reality'");
@@ -137,7 +138,10 @@ class Parser {
   parseType() {
     const parseOne = () => {
       let name = this.expectType('IDENT', 'Expected type name').value;
-      if (this.localized) name = typesZh.get(name) ?? name;
+      if (this.localized && typesZh.has(name)) {
+        name = typesZh.get(name);
+        this.tokens[this.index - 1].spelling = name;
+      }
       while (this.at('.')) {
         this.advance();
         name += `.${this.expectType('IDENT', 'Expected type name after dot').value}`;
@@ -1345,7 +1349,7 @@ class Parser {
   }
 }
 
-function parseTokens(tokens, locations, typeLocations, force = false) {
+function parseTokens(tokens, locations, typeLocations, force = false, capture = null) {
   // Preserve existing programs, including identifiers that look like keywords.
   try { if (!force) return new Parser(tokens, locations, typeLocations).parseProgram(); }
   catch (error) {
@@ -1359,7 +1363,9 @@ function parseTokens(tokens, locations, typeLocations, force = false) {
   });
   const parser = new Parser(localized, locations, typeLocations);
   parser.localized = true;
-  return parser.parseProgram();
+  const result = parser.parseProgram();
+  if (capture) capture.tokens = localized;
+  return result;
 }
 export function parseReality(source, localized = false) { return parseTokens(lexReality(source), null, null, localized === true); }
 
@@ -1370,4 +1376,29 @@ export function parseRealityWithLocations(source, localized = false) {
   const tokens = lexReality(source, { sourceRanges: true });
   const ast = parseTokens(tokens, locations, typeLocations, localized === true);
   return { ast, locations, typeLocations, tokens };
+}
+
+// Native compiler receives the original source unchanged for legacy syntax.
+// Rewrite only grammar tokens, then reject any semantic change on reparse.
+export function nativeSyntax(source, force = false) {
+  if (!/[^\x00-\x7f]/u.test(source)) return source;
+  const tokens = lexReality(source, { sourceRanges: true });
+  const capture = {};
+  const ast = parseTokens(tokens, null, null, force, capture);
+  let pos = 0, output = '';
+  for (const t of capture.tokens ?? tokens) {
+    if (t.type === 'EOF') break;
+    const { offset, length } = getTokenSourceRange(t.original ?? t);
+    const raw = source.slice(offset, offset + length);
+    let value = t.spelling ?? t.value;
+    if (t.type === 'STRING') value = raw.startsWith('"') ? raw : JSON.stringify(t.value);
+    output += source.slice(pos, offset) + value;
+    pos = offset + length;
+  }
+  output += source.slice(pos);
+  if (output === source) return source;
+  const semantic = tree => JSON.stringify(tree, (key, v) => key === 'location' ? undefined : v);
+  if (semantic(ast) !== semantic(new Parser(lexReality(output)).parseProgram()))
+    throw new RCLSyntaxError('Ambiguous mixed source', tokens[0]);
+  return output;
 }
