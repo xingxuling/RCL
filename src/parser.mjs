@@ -1,6 +1,28 @@
 import { lexReality, getTokenSourceRange } from './lexer.mjs';
 import { RCLSyntaxError } from './errors.mjs';
 
+const chinese = new Map(Object.entries({
+  现实:'reality', 属性:'facet', 输入:'input', 主体:'subject', 授权:'warrant', 于:'on', 当:'while',
+  计算:'reckon', 规则:'emergence', 涌现:'emergence', 共振:'resonance', 发起者:'cause',
+  来自:'from', 指向:'into', 条件:'when', 需要:'needs', 改变:'alter', 保持:'preserve',
+  见证:'witness', 预演:'foresee', 实现:'realize', 且:'and', 或:'or', 非:'not',
+  真:'true', 假:'false', 匹配:'match', 宿主:'host', 提供:'offers', 调用:'call',
+  大于:'>', 小于:'<', 等于:'==', 不等于:'!=', 不小于:'>=', 不大于:'<=',
+  加:'+', 减:'-', 乘:'*', 除:'/', 取余:'%', 改为:'<-', 返回:'->',
+  方言:'dialect', 效应:'effect', 权限策略:'capability_policy', 存储:'store', 界面:'ui',
+  验证:'verify', 快照:'snapshot', 元计算:'meta', 物理:'physical', 感知:'perception',
+  神经:'neural', 生命:'living', 遗传:'genetic', 量化域:'quantitative', 知识:'knowledge',
+  语言:'language', 理解域:'understanding', 创造域:'creation', 时空:'spacetime',
+  加速域:'acceleration', 压缩域:'compression', 能量域:'energy', 元素:'element',
+  科学:'science', 具身域:'embodiment', 精神:'spirit', 反思:'reflect', 推进:'advance',
+  观察:'observe', 传播:'propagate', 生存:'live', 继承:'inherit', 量化:'quantify',
+  学习:'learn', 解释:'interpret', 理解:'understand', 创造:'create', 同步:'synchronize',
+  加速:'accelerate', 压缩:'compress', 恢复:'restore', 供能:'energize', 构成:'constitute',
+  研究:'investigate', 具身:'embody', 整合:'integrate', 步数:'steps', 代数:'generations',
+  状态:'state', 派生:'derived', 视图:'view', 动作:'action', 设置:'set', 绑定:'bind'
+}));
+const typesZh = new Map(Object.entries({数值:'Number',文本:'Text',真值:'Truth',序列:'Sequence'}));
+
 const BINARY_PRECEDENCE = new Map([
   ['or', 1], ['and', 2], ['==', 3], ['!=', 3],
   ['<', 4], ['<=', 4], ['>', 4], ['>=', 4],
@@ -12,8 +34,8 @@ class Parser {
   tokenRange(start, end) {
     const first = this.tokens[start], last = this.tokens[Math.max(start, end - 1)];
     return {
-      start: getTokenSourceRange(first)?.start ?? { line: first.line - 1, character: first.column - 1 },
-      end: getTokenSourceRange(last)?.end ?? { line: last.line - 1, character: last.column - 1 + String(last.value).length },
+      start: getTokenSourceRange(first.original ?? first)?.start ?? { line: first.line - 1, character: first.column - 1 },
+      end: getTokenSourceRange(last.original ?? last)?.end ?? { line: last.line - 1, character: last.column - 1 + String(last.value).length },
     };
   }
   located(node, start, end = this.index) {
@@ -29,7 +51,7 @@ class Parser {
   expectSymbol(value) { if (!this.atSymbol(value)) throw new RCLSyntaxError(`Expected '${value}'`, this.current()); return this.advance(); }
   advance() { const token = this.current(); if (token.type !== 'EOF') this.index += 1; return token; }
   expect(value, message = `Expected '${value}'`) { if (!this.at(value)) throw new RCLSyntaxError(message, this.current()); return this.advance(); }
-  expectType(type, message = `Expected ${type}`) { if (!this.atType(type)) throw new RCLSyntaxError(message, this.current()); return this.advance(); }
+  expectType(type, message = `Expected ${type}`) { if (!this.atType(type)) throw new RCLSyntaxError(message, this.current()); const token = this.advance(); return token.original ?? token; }
 
   parseProgram() {
     this.expect('reality', "RCL source must begin with 'reality'");
@@ -115,6 +137,7 @@ class Parser {
   parseType() {
     const parseOne = () => {
       let name = this.expectType('IDENT', 'Expected type name').value;
+      if (this.localized) name = typesZh.get(name) ?? name;
       while (this.at('.')) {
         this.advance();
         name += `.${this.expectType('IDENT', 'Expected type name after dot').value}`;
@@ -148,7 +171,8 @@ class Parser {
   }
 
   parseBooleanLiteral(message = 'Expected true or false') {
-    const value = this.expectType('IDENT', message).value;
+    const value = this.current().value;
+    this.expectType('IDENT', message);
     if (value !== 'true' && value !== 'false') throw new RCLSyntaxError(message, this.current());
     return value === 'true';
   }
@@ -812,8 +836,8 @@ class Parser {
       if (this.at('target')) { this.advance(); node.target = this.parsePath(); }
       else if (this.at('mode')) { this.advance(); node.mode = this.expectType('IDENT', 'Expected compression mode').value; }
       else if (this.at('codec')) { this.advance(); node.codec = this.expectType('IDENT', 'Expected compression codec').value; }
-      else if (this.at('reversible')) { this.advance(); node.reversible = this.expectType('IDENT', 'Expected true or false').value === 'true'; }
-      else if (this.at('discard')) { this.advance(); node.discard = this.expectType('IDENT', 'Expected true or false').value === 'true'; }
+      else if (this.at('reversible')) { this.advance(); node.reversible = this.parseBooleanLiteral(); }
+      else if (this.at('discard')) { this.advance(); node.discard = this.parseBooleanLiteral(); }
       else if (this.at('fidelity')) { this.advance(); node.fidelity = this.parseExpression(); }
       else if (this.at('max_ratio')) { this.advance(); node.maxRatio = this.parseExpression(); }
       else if (this.at('evidence')) { this.advance(); node.evidence.push(this.expectType('STRING', 'Expected compression evidence').value); }
@@ -1321,13 +1345,29 @@ class Parser {
   }
 }
 
-export function parseReality(source) { return new Parser(lexReality(source)).parseProgram(); }
+function parseTokens(tokens, locations, typeLocations, force = false) {
+  // Preserve existing programs, including identifiers that look like keywords.
+  try { if (!force) return new Parser(tokens, locations, typeLocations).parseProgram(); }
+  catch (error) {
+    if (!(error instanceof RCLSyntaxError) || !tokens.some(t => t.type === 'IDENT' && chinese.has(t.value))) throw error;
+  }
+  const localized = tokens.map((t, i) => {
+    if (tokens[i - 1]?.value === '.') return t;
+    if (t.type !== 'IDENT' || !chinese.has(t.value)) return t;
+    const value = chinese.get(t.value);
+    return { ...t, value, type: /^[a-z]/.test(value) ? 'IDENT' : 'SYMBOL', original: t };
+  });
+  const parser = new Parser(localized, locations, typeLocations);
+  parser.localized = true;
+  return parser.parseProgram();
+}
+export function parseReality(source, localized = false) { return parseTokens(lexReality(source), null, null, localized === true); }
 
 // Diagnostic/tooling coordinates live outside the canonical AST and never enter
 // program roots, bytecode or serialized language data.
-export function parseRealityWithLocations(source) {
+export function parseRealityWithLocations(source, localized = false) {
   const locations = new WeakMap(), typeLocations = new WeakMap();
   const tokens = lexReality(source, { sourceRanges: true });
-  const ast = new Parser(tokens, locations, typeLocations).parseProgram();
+  const ast = parseTokens(tokens, locations, typeLocations, localized === true);
   return { ast, locations, typeLocations, tokens };
 }
