@@ -5,6 +5,13 @@ import { RCLSyntaxError } from './errors.mjs';
 const tokenSourceRanges = new WeakMap();
 export function getTokenSourceRange(token) { return tokenSourceRanges.get(token) ?? null; }
 
+// Normalize syntax only. Keep literals, comments and raw token coordinates intact.
+const punctuation = new Map(Object.entries({
+  '｛':'{','｝':'}','【':'{','】':'}','（':'(','）':')','：':':','，':',','、':',',
+  '。':'.','．':'.','＝':'=','＋':'+','－':'-','＊':'*','×':'*','／':'/','÷':'/',
+  '％':'%','＜':'<','＞':'>','！':'!','←':'<-','→':'->','≥':'>=','≤':'<=','≠':'!='
+}));
+const symbol = c => punctuation.get(c) ?? c;
 const TWO_CHAR = new Set(['<-', '->', '==', '!=', '<=', '>=']);
 const ONE_CHAR = new Set(['{', '}', '(', ')', ':', ',', '.', '=', '+', '-', '*', '/', '%', '<', '>']);
 
@@ -59,13 +66,14 @@ export function lexReality(source, { sourceRanges = false } = {}) {
     const startLine = line;
     const startColumn = column;
 
-    if (ch === '"') {
+    if (ch === '"' || ch === '“' || ch === '＂') {
+      const close = ch === '“' ? '”' : ch;
       let raw = '';
       advance();
       let closed = false;
       while (i < source.length) {
         const current = advance();
-        if (current === '"') { closed = true; break; }
+        if (current === close) { closed = true; break; }
         if (current === '\\') {
           if (i >= source.length) break;
           const escaped = advance();
@@ -108,16 +116,20 @@ export function lexReality(source, { sourceRanges = false } = {}) {
       continue;
     }
 
-    const pair = source.slice(i, i + 2);
+    const op = symbol(ch);
+    const pair = op + (symbol(source[i + 1]) ?? '');
+    if (TWO_CHAR.has(op)) {
+      advance(); push('SYMBOL', op, startLine, startColumn, startOffset); continue;
+    }
     if (TWO_CHAR.has(pair)) {
       advance(); advance();
       push('SYMBOL', pair, startLine, startColumn, startOffset);
       continue;
     }
 
-    if (ONE_CHAR.has(ch)) {
+    if (ONE_CHAR.has(op)) {
       advance();
-      push('SYMBOL', ch, startLine, startColumn, startOffset);
+      push('SYMBOL', op, startLine, startColumn, startOffset);
       continue;
     }
 
