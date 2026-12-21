@@ -1,3 +1,5 @@
+import { nativeSyntax } from './parser.mjs';
+import { tryCompileReality } from './compiler.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -84,12 +86,36 @@ export function compileSourceFileSelfHosted(sourcePath, outputPath, options = {}
   if (!fs.existsSync(compilerArtifactPath)) {
     throw new Error(`Self-hosted compiler artifact is missing at ${compilerArtifactPath}; run npm run build:selfhost-compiler`);
   }
-  return runNativeCompiler(compilerArtifactPath, sourcePath, outputPath, {
+  const source = readUtf8File(sourcePath);
+  let normalized = source;
+  if (/[^\x00-\x7f]/u.test(source)) {
+    try {
+      normalized = nativeSyntax(source);
+      if (/数值|文本|真值|序列|真|假/u.test(source)) {
+        const checked = tryCompileReality(source);
+        if (checked.ok && checked.localizedRetry) normalized = nativeSyntax(source, true);
+      }
+    } catch {
+      // Keep native-only syntax and native diagnostics on the original path.
+      normalized = source;
+    }
+  }
+  const invoke = input => runNativeCompiler(compilerArtifactPath, input, outputPath, {
     outputState: 'compiler.output',
     timeout: options.timeout ?? 60_000,
     maxBuffer: options.maxBuffer ?? 64 * 1024 * 1024,
     compilerPath: options.compilerPath,
   });
+  if (normalized === source) return invoke(sourcePath);
+  ensureNativeCompilerOutputIsSeparate(outputPath, [sourcePath, compilerArtifactPath]);
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'rcl-zh-'));
+  try {
+    const input = path.join(temp, 'canonical.rcl');
+    fs.writeFileSync(input, normalized);
+    return invoke(input);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
 }
 
 export function compileSourceSelfHosted(source, options = {}) {
