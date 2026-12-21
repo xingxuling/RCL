@@ -1,0 +1,6 @@
+#[total]
+pub fn worst_case(left: u8, right: u8) -> u8
+    ensures { result ≡ specs.larger left right }
+{
+    if right > left { right } else { left }
+}
