@@ -1,0 +1,30 @@
+reality RepairRules {
+  reckon form(op : Number, a : Number, b : Number, d : Number) -> Sequence =
+    sequence_append(sequence_append(sequence_append(sequence_append(empty_sequence(), op), a), b), d)
+  reckon numerator(op : Number, x : Number, y : Number) -> Number =
+    choose(op == 0, x, choose(op == 1, x + y, choose(op == 2, x - y, x * y)))
+  reckon matches(rule : Sequence, row : Sequence, label : Number) -> Truth =
+    choose(sequence_get(row, sequence_get(rule, 3)) == 0, 0 == 1,
+      numerator(sequence_get(rule, 0), sequence_get(row, sequence_get(rule, 1)), sequence_get(row, sequence_get(rule, 2))) ==
+        sequence_get(row, label) * sequence_get(row, sequence_get(rule, 3)))
+  reckon witness(rule : Sequence, rows : Sequence, label : Number, i : Number) -> Number =
+    choose(i >= length(rows), -1, choose(matches(rule, sequence_get(rows, i), label),
+      witness(rule, rows, label, i + 1), i))
+  reckon seek(rows : Sequence, label : Number, op : Number, a : Number, b : Number, d : Number) -> Sequence =
+    choose(op > 3, empty_sequence(),
+      choose(a >= 5, seek(rows, label, op + 1, 0, 0, d),
+        choose(b >= choose(op == 0, 1, 5), seek(rows, label, op, a + 1, 0, d),
+          choose(witness(form(op,a,b,d), rows, label, 0) < 0, form(op,a,b,d),
+            seek(rows, label, op, a, b + 1, d)))))
+  reckon propose(rows : Sequence, label : Number, d : Number, rule : Sequence) -> Sequence =
+    choose(length(rule) > 0, rule, choose(d < 0, empty_sequence(),
+      propose(rows, label, d - 1, seek(rows, label, 0, 0, 0, d))))
+  reckon reconsider(rows : Sequence, pool : Sequence, label : Number, log : Sequence, fuel : Number) -> Sequence =
+    challenge(rows, pool, label, log, fuel, propose(rows, label, 5, empty_sequence()))
+  reckon challenge(rows : Sequence, pool : Sequence, label : Number, log : Sequence, fuel : Number, rule : Sequence) -> Sequence =
+    choose(length(rule) == 0, empty_sequence(),
+      revise(rows, pool, label, sequence_append(log, rule), fuel, witness(rule, pool, label, 0)))
+  reckon revise(rows : Sequence, pool : Sequence, label : Number, log : Sequence, fuel : Number, i : Number) -> Sequence =
+    choose(i < 0, sequence_append(log, i), choose(fuel == 0, empty_sequence(),
+      reconsider(sequence_append(rows, sequence_get(pool, i)), pool, label, sequence_append(log, i), fuel - 1)))
+}
