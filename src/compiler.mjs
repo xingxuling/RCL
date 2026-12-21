@@ -590,9 +590,16 @@ function lower(program, symbols, extras = {}) {
 }
 
 export function tryCompileReality(source, options = {}) {
+  const original = compileSourceVariant(source, options, false);
+  if (original.ok || !/数值|文本|真值|序列|真|假/u.test(source)) return original;
+  const mixed = compileSourceVariant(source, options, true);
+  return mixed.ok ? mixed : original;
+}
+
+function compileSourceVariant(source, options, localized) {
   try {
-    const parsed = options.diagnosticSourceRanges ? parseRealityWithLocations(source) : null;
-    const ast = parsed?.ast ?? parseReality(source);
+    const parsed = options.diagnosticSourceRanges ? parseRealityWithLocations(source, localized) : null;
+    const ast = parsed?.ast ?? parseReality(source, localized);
     const nativeUis = compileNativeUiDeclarations(ast);
     // Preserve the governed v0.10 IR byte shape for every pre-UI program.
     // An empty feature collection is not semantically neutral once it enters
