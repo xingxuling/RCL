@@ -7,6 +7,7 @@ export { createNativeRealitySession } from './native-session.mjs';
 export { checkSessionRewrite } from './session-rewrite-check.mjs';
 export { deriveSessionObligations } from './session-obligations.mjs';
 export { checkSequenceRewrite, proposeSequenceRewrite } from './sequence-rewrite.mjs';
+export { learnRepairRules, verifyRepairRules } from './repair-rules.mjs';
 export { induceOperatorSpace } from './operator-induction.mjs';
 export { synthesizeGoals, verifyGoalPlan } from './goal-synthesis.mjs';
 export { planStateExecution } from './state-execution.mjs';

@@ -1,0 +1,7 @@
+#[total]
+pub fn lag_reconstruction(index: u8, first: u8) -> u8
+    requires { first ≤ index }
+    ensures { result ≡ index }
+{
+    first + (index - first)
+}
