@@ -1,3 +1,5 @@
+import { selectOperatorLayout } from './pipeline-planner.mjs';
+import { isDeepStrictEqual } from 'node:util';
 import fs from 'node:fs';
 import { createRealitySession } from './runtime.mjs';
 import { learnRepairRules, verifyRepairRules, validateRepairRows } from './repair-rules.mjs';
@@ -155,24 +157,82 @@ export function challengeRepairs(seed, features, oracle, options = {}) {
 }
 
 // Finite Boolean instruments, with hypotheses tabulated in grid order.
-export function identifyTable(tables, query, budget) {
+function snapshot(tables, budget) {
   need(Array.isArray(tables) && tables.length > 0 && tables.length <= 256 &&
     Array.isArray(tables[0]) && tables[0].length > 0 && tables[0].length <= 128 &&
     Array.from(tables).every(row => Array.isArray(row) && row.length === tables[0].length &&
       Array.from(row).every(x => x === 0 || x === 1)), 'invalid tables');
   need(Number.isInteger(budget) && budget >= 0 && budget <= 128, 'probe budget');
-  let active = [...new Map(tables.map(t => [String(t), t.slice()])).values()];
+  return [...new Map(tables.map(t => [String(t), t.slice()])).values()];
+}
+
+export function identifyTable(tables, query, budget) {
+  return traverse(snapshot(tables, budget), query, budget);
+}
+
+function traverse(active, query, budget, root, visit) {
   const log = [];
+  let node = root;
   while (active.length > 1 && log.length < budget) {
-    const id = pick(active[0].map((_,i) => {
+    const id = node?.id ?? pick(active[0].map((_,i) => {
       const ones = active.reduce((n,t) => n + t[i], 0);
       return [[ones,active.length-ones],[]];
     }), active.length);
     if (id < 0) break;
+    visit?.(log.length, log.map(step => step.answer).join(""), id);
     const answer = query(id);
     need(answer === 0 || answer === 1, 'invalid observation');
+    node = node?.children[answer];
     active = active.filter(t => t[id] === answer);
     log.push({id, answer, remaining:active.length});
   }
   return { log, prediction:active.length === 1 ? active[0].slice() : null };
+}
+
+// Specialize the selector against its own exhaustive traces, never a live oracle.
+// A missing edge falls back to the original minimax policy, including off-class replies.
+export function tuneTableSelector(tables, budget, nodeLimit = 128) {
+  need(Number.isInteger(nodeLimit) && nodeLimit >= 0 && nodeLimit <= 256, 'node budget');
+  const rows = snapshot(tables, budget);
+  const layers = [];
+  const reference = rows.map(row => traverse(rows, i => row[i], budget, null, (depth, key, id) => {
+    const level = layers[depth] ??= new Map();
+    need(!level.has(key) || level.get(key) === id, 'unstable policy');
+    level.set(key, id);
+  }));
+  const widths = layers.map(m => m.size);
+  const depths = ask('Sequence', 'depths(' + pack(widths.slice(0,15)) + ',0,0,' + nodeLimit + ',' + pack([0]) + ')');
+  const plans = depths.map(depth => {
+    if (!depth) return null;
+    const root = { children:[] };
+    for (const level of layers.slice(0,depth)) {
+      for (const [key,id] of level) {
+        let node = root;
+        for (const bit of key) node = node.children[bit] ??= { children:[] };
+        node.id = id;
+      }
+    }
+    return root;
+  });
+  const sample = rows.map((_,i) => i).filter(i => i % Math.ceil(rows.length/6) === 0);
+  const expected = sample.map(i => reference[i]);
+  const times = plans.map(() => []);
+  for (let round = 0; round < 6; round++) {
+    for (let j = 0; j < plans.length; j++) {
+      const k = round % 2 ? plans.length - j - 1 : j;
+      const start = performance.now();
+      const result = sample.map(r => traverse(rows, i => rows[r][i], budget, plans[k]));
+      times[k].push(Math.max(1, Math.round((performance.now() - start) * 1e6)));
+      need(isDeepStrictEqual(result, expected), 'changed challenge transcript');
+    }
+  }
+  const best = plans.length > 1 ? selectOperatorLayout(times) : 0;
+  const root = plans[best];
+  if (root) need(isDeepStrictEqual(rows.map(row => traverse(rows, i => row[i], budget, root)), reference),
+    'selected plan changed a transcript');
+  return {
+    widths, depths, times, depth:depths[best],
+    baseline: query => traverse(rows, query, budget),
+    identify: query => traverse(rows, query, budget, root)
+  };
 }

@@ -31,4 +31,10 @@ reality ActiveChallenge {
   reckon broadest(rows : Sequence, i : Number, best : Number, coverage : Number) -> Number =
     choose(i >= length(rows), best, choose(sequence_get(rows, i) > coverage,
       broadest(rows, i + 1, i, sequence_get(rows, i)), broadest(rows, i + 1, best, coverage)))
+
+  reckon depths(widths : Sequence, i : Number, spent : Number, limit : Number, choices : Sequence) -> Sequence =
+    choose(i >= length(widths), choices,
+      choose(spent + sequence_get(widths,i) > limit, choices,
+        depths(widths, i + 1, spent + sequence_get(widths,i), limit,
+          sequence_append(choices, i + 1))))
 }
