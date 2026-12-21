@@ -1,0 +1,2035 @@
+{
+  "format": "rcl.proof-289.report.v1",
+  "checks": 969,
+  "results": [
+    {
+      "name": "sprite_transform",
+      "status": "verified",
+      "input": "reality Original { reckon calc(a : Number,b : Number,c : Number,d : Number) -> Number = ((a*b+a*c)+0)*1 }",
+      "optimized": "reality Verified { reckon calc(a : Number,b : Number,c : Number,d : Number) -> Number = (a * (b + c)) }",
+      "stats": {
+        "generated": 300,
+        "spent": 204,
+        "rejected": 199,
+        "nativeCalls": 5,
+        "steps": 2,
+        "beforeCost": 5,
+        "afterCost": 2
+      },
+      "proof": {
+        "format": "rcl.proof-chain.v1",
+        "bounds": [
+          [
+            0,
+            63
+          ],
+          [
+            0,
+            63
+          ],
+          [
+            0,
+            63
+          ],
+          [
+            0,
+            63
+          ]
+        ],
+        "source": [
+          "*",
+          [
+            "+",
+            [
+              "+",
+              [
+                "*",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "v",
+                  1
+                ]
+              ],
+              [
+                "*",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "v",
+                  2
+                ]
+              ]
+            ],
+            [
+              "n",
+              0
+            ]
+          ],
+          [
+            "n",
+            1
+          ]
+        ],
+        "target": [
+          "*",
+          [
+            "v",
+            0
+          ],
+          [
+            "+",
+            [
+              "v",
+              1
+            ],
+            [
+              "v",
+              2
+            ]
+          ]
+        ],
+        "fuel": 2048,
+        "steps": [
+          {
+            "beforeHash": "501014ed0a6272b17aaf92dd9c14b195448f055d0cf18ad2282733fc10a6d85f",
+            "afterHash": "68d4eb85bffd471e1821a83bc6edeaa1054aab3ca3e33d536ebca166da1fe00e",
+            "after": [
+              "+",
+              [
+                "*",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "v",
+                  1
+                ]
+              ],
+              [
+                "*",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "v",
+                  2
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "01fc16cd417a18b3238b0bacc498552a7b75cc82116174ba0253733bf4b9ce3e",
+              "beforeCost": 5,
+              "afterCost": 3,
+              "beforeNodes": 11,
+              "afterNodes": 7,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "7938"
+                ],
+                [
+                  "0",
+                  "7938"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "68d4eb85bffd471e1821a83bc6edeaa1054aab3ca3e33d536ebca166da1fe00e",
+            "afterHash": "eb4faf6e776c0e16e6d6216b1da4b8335318cb1c65e2cb399d6e041ace3df960",
+            "after": [
+              "*",
+              [
+                "v",
+                0
+              ],
+              [
+                "+",
+                [
+                  "v",
+                  1
+                ],
+                [
+                  "v",
+                  2
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "01fc16cd417a18b3238b0bacc498552a7b75cc82116174ba0253733bf4b9ce3e",
+              "beforeCost": 3,
+              "afterCost": 2,
+              "beforeNodes": 7,
+              "afterNodes": 5,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "7938"
+                ],
+                [
+                  "0",
+                  "7938"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      "checks": 128,
+      "originalInstructions": 2305,
+      "optimizedInstructions": 1537,
+      "compileSearchMs": 219.78480000000002
+    },
+    {
+      "name": "warehouse_totals",
+      "status": "verified",
+      "input": "reality Original { reckon calc(a : Number,b : Number,c : Number,d : Number) -> Number = (a*b + c*b) + (a*d + c*d) }",
+      "optimized": "reality Verified { reckon calc(a : Number,b : Number,c : Number,d : Number) -> Number = ((a + c) * (b + d)) }",
+      "stats": {
+        "generated": 630,
+        "spent": 455,
+        "rejected": 451,
+        "nativeCalls": 7,
+        "steps": 3,
+        "beforeCost": 7,
+        "afterCost": 3
+      },
+      "proof": {
+        "format": "rcl.proof-chain.v1",
+        "bounds": [
+          [
+            0,
+            100
+          ],
+          [
+            0,
+            100
+          ],
+          [
+            0,
+            100
+          ],
+          [
+            0,
+            100
+          ]
+        ],
+        "source": [
+          "+",
+          [
+            "+",
+            [
+              "*",
+              [
+                "v",
+                0
+              ],
+              [
+                "v",
+                1
+              ]
+            ],
+            [
+              "*",
+              [
+                "v",
+                2
+              ],
+              [
+                "v",
+                1
+              ]
+            ]
+          ],
+          [
+            "+",
+            [
+              "*",
+              [
+                "v",
+                0
+              ],
+              [
+                "v",
+                3
+              ]
+            ],
+            [
+              "*",
+              [
+                "v",
+                2
+              ],
+              [
+                "v",
+                3
+              ]
+            ]
+          ]
+        ],
+        "target": [
+          "*",
+          [
+            "+",
+            [
+              "v",
+              0
+            ],
+            [
+              "v",
+              2
+            ]
+          ],
+          [
+            "+",
+            [
+              "v",
+              1
+            ],
+            [
+              "v",
+              3
+            ]
+          ]
+        ],
+        "fuel": 2048,
+        "steps": [
+          {
+            "beforeHash": "05c21f252baf873e553034f97de1d934a82818dfa7fdd99fbb63fc0a6b0b5915",
+            "afterHash": "2c8f6c695222c3bcfcfe4cffbf4cdd9990b9ce3fe2e58f8f098e087bfb27be91",
+            "after": [
+              "+",
+              [
+                "*",
+                [
+                  "v",
+                  1
+                ],
+                [
+                  "+",
+                  [
+                    "v",
+                    0
+                  ],
+                  [
+                    "v",
+                    2
+                  ]
+                ]
+              ],
+              [
+                "+",
+                [
+                  "*",
+                  [
+                    "v",
+                    0
+                  ],
+                  [
+                    "v",
+                    3
+                  ]
+                ],
+                [
+                  "*",
+                  [
+                    "v",
+                    2
+                  ],
+                  [
+                    "v",
+                    3
+                  ]
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "6751c1081cdde318dc08756e9af1929d94b00b7b8c2269a91d23f005cbc5bfbd",
+              "beforeCost": 7,
+              "afterCost": 6,
+              "beforeNodes": 15,
+              "afterNodes": 13,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "40000"
+                ],
+                [
+                  "0",
+                  "40000"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "2c8f6c695222c3bcfcfe4cffbf4cdd9990b9ce3fe2e58f8f098e087bfb27be91",
+            "afterHash": "a9fc3219e3a30ebd843215352205782cd13e6dca1ab7109f4617baf867112a85",
+            "after": [
+              "+",
+              [
+                "*",
+                [
+                  "v",
+                  1
+                ],
+                [
+                  "+",
+                  [
+                    "v",
+                    0
+                  ],
+                  [
+                    "v",
+                    2
+                  ]
+                ]
+              ],
+              [
+                "*",
+                [
+                  "v",
+                  3
+                ],
+                [
+                  "+",
+                  [
+                    "v",
+                    0
+                  ],
+                  [
+                    "v",
+                    2
+                  ]
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "6751c1081cdde318dc08756e9af1929d94b00b7b8c2269a91d23f005cbc5bfbd",
+              "beforeCost": 6,
+              "afterCost": 5,
+              "beforeNodes": 13,
+              "afterNodes": 11,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "40000"
+                ],
+                [
+                  "0",
+                  "40000"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "a9fc3219e3a30ebd843215352205782cd13e6dca1ab7109f4617baf867112a85",
+            "afterHash": "0902dff6e4d5ac5181d533e852eb03a1a527c005e72fce7f4fba2fb399ef68fd",
+            "after": [
+              "*",
+              [
+                "+",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "v",
+                  2
+                ]
+              ],
+              [
+                "+",
+                [
+                  "v",
+                  1
+                ],
+                [
+                  "v",
+                  3
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "6751c1081cdde318dc08756e9af1929d94b00b7b8c2269a91d23f005cbc5bfbd",
+              "beforeCost": 5,
+              "afterCost": 3,
+              "beforeNodes": 11,
+              "afterNodes": 7,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "40000"
+                ],
+                [
+                  "0",
+                  "40000"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      "checks": 128,
+      "originalInstructions": 2817,
+      "optimizedInstructions": 1793,
+      "compileSearchMs": 206.4214
+    },
+    {
+      "name": "finance_integer_units",
+      "status": "verified",
+      "input": "reality Original { reckon calc(a : Number,b : Number,c : Number,d : Number) -> Number = ((a*3+b*3)*1+0) + (c*2+c*4) }",
+      "optimized": "reality Verified { reckon calc(a : Number,b : Number,c : Number,d : Number) -> Number = ((3 * (a + b)) + (c * 6)) }",
+      "stats": {
+        "generated": 930,
+        "spent": 665,
+        "rejected": 656,
+        "nativeCalls": 9,
+        "steps": 4,
+        "beforeCost": 9,
+        "afterCost": 4
+      },
+      "proof": {
+        "format": "rcl.proof-chain.v1",
+        "bounds": [
+          [
+            0,
+            1000
+          ],
+          [
+            0,
+            1000
+          ],
+          [
+            0,
+            1000
+          ],
+          [
+            0,
+            1000
+          ]
+        ],
+        "source": [
+          "+",
+          [
+            "+",
+            [
+              "*",
+              [
+                "+",
+                [
+                  "*",
+                  [
+                    "v",
+                    0
+                  ],
+                  [
+                    "n",
+                    3
+                  ]
+                ],
+                [
+                  "*",
+                  [
+                    "v",
+                    1
+                  ],
+                  [
+                    "n",
+                    3
+                  ]
+                ]
+              ],
+              [
+                "n",
+                1
+              ]
+            ],
+            [
+              "n",
+              0
+            ]
+          ],
+          [
+            "+",
+            [
+              "*",
+              [
+                "v",
+                2
+              ],
+              [
+                "n",
+                2
+              ]
+            ],
+            [
+              "*",
+              [
+                "v",
+                2
+              ],
+              [
+                "n",
+                4
+              ]
+            ]
+          ]
+        ],
+        "target": [
+          "+",
+          [
+            "*",
+            [
+              "n",
+              3
+            ],
+            [
+              "+",
+              [
+                "v",
+                0
+              ],
+              [
+                "v",
+                1
+              ]
+            ]
+          ],
+          [
+            "*",
+            [
+              "v",
+              2
+            ],
+            [
+              "n",
+              6
+            ]
+          ]
+        ],
+        "fuel": 2048,
+        "steps": [
+          {
+            "beforeHash": "91c952139a61fbd711adecc4a4d632c540079c6ebff2c0b3dbd3ee1e668627d3",
+            "afterHash": "67897be453152a86292ffcade551f0063601e77d7de6f0d363820d4dc253f3d4",
+            "after": [
+              "+",
+              [
+                "+",
+                [
+                  "*",
+                  [
+                    "v",
+                    0
+                  ],
+                  [
+                    "n",
+                    3
+                  ]
+                ],
+                [
+                  "*",
+                  [
+                    "v",
+                    1
+                  ],
+                  [
+                    "n",
+                    3
+                  ]
+                ]
+              ],
+              [
+                "+",
+                [
+                  "*",
+                  [
+                    "v",
+                    2
+                  ],
+                  [
+                    "n",
+                    2
+                  ]
+                ],
+                [
+                  "*",
+                  [
+                    "v",
+                    2
+                  ],
+                  [
+                    "n",
+                    4
+                  ]
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "27efebe00a2d8b85b61dfed3f1d12c6617df5d0f425897fb5e96a33e75c17a41",
+              "beforeCost": 9,
+              "afterCost": 7,
+              "beforeNodes": 19,
+              "afterNodes": 15,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "12000"
+                ],
+                [
+                  "0",
+                  "12000"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "67897be453152a86292ffcade551f0063601e77d7de6f0d363820d4dc253f3d4",
+            "afterHash": "bfd668654e510f4999eb6be38cb90c498468eae22c7db11f3e06739b06ad016d",
+            "after": [
+              "+",
+              [
+                "*",
+                [
+                  "n",
+                  3
+                ],
+                [
+                  "+",
+                  [
+                    "v",
+                    0
+                  ],
+                  [
+                    "v",
+                    1
+                  ]
+                ]
+              ],
+              [
+                "+",
+                [
+                  "*",
+                  [
+                    "v",
+                    2
+                  ],
+                  [
+                    "n",
+                    2
+                  ]
+                ],
+                [
+                  "*",
+                  [
+                    "v",
+                    2
+                  ],
+                  [
+                    "n",
+                    4
+                  ]
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "27efebe00a2d8b85b61dfed3f1d12c6617df5d0f425897fb5e96a33e75c17a41",
+              "beforeCost": 7,
+              "afterCost": 6,
+              "beforeNodes": 15,
+              "afterNodes": 13,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "12000"
+                ],
+                [
+                  "0",
+                  "12000"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "bfd668654e510f4999eb6be38cb90c498468eae22c7db11f3e06739b06ad016d",
+            "afterHash": "db867c67fec40f0413632b7985d63f3a93975a8c14158552678e0153cca1fea3",
+            "after": [
+              "+",
+              [
+                "*",
+                [
+                  "n",
+                  3
+                ],
+                [
+                  "+",
+                  [
+                    "v",
+                    0
+                  ],
+                  [
+                    "v",
+                    1
+                  ]
+                ]
+              ],
+              [
+                "*",
+                [
+                  "v",
+                  2
+                ],
+                [
+                  "+",
+                  [
+                    "n",
+                    2
+                  ],
+                  [
+                    "n",
+                    4
+                  ]
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "27efebe00a2d8b85b61dfed3f1d12c6617df5d0f425897fb5e96a33e75c17a41",
+              "beforeCost": 6,
+              "afterCost": 5,
+              "beforeNodes": 13,
+              "afterNodes": 11,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "12000"
+                ],
+                [
+                  "0",
+                  "12000"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "db867c67fec40f0413632b7985d63f3a93975a8c14158552678e0153cca1fea3",
+            "afterHash": "25001809e818def1943121d56fd9e31ca07799e5da8a2788a1fee828750af09d",
+            "after": [
+              "+",
+              [
+                "*",
+                [
+                  "n",
+                  3
+                ],
+                [
+                  "+",
+                  [
+                    "v",
+                    0
+                  ],
+                  [
+                    "v",
+                    1
+                  ]
+                ]
+              ],
+              [
+                "*",
+                [
+                  "v",
+                  2
+                ],
+                [
+                  "n",
+                  6
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "27efebe00a2d8b85b61dfed3f1d12c6617df5d0f425897fb5e96a33e75c17a41",
+              "beforeCost": 5,
+              "afterCost": 4,
+              "beforeNodes": 11,
+              "afterNodes": 9,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "12000"
+                ],
+                [
+                  "0",
+                  "12000"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      "checks": 128,
+      "originalInstructions": 3329,
+      "optimizedInstructions": 2049,
+      "compileSearchMs": 274.5462
+    },
+    {
+      "name": "pixel_stride_specialization",
+      "status": "verified",
+      "input": "reality Original { reckon calc(a : Number,b : Number,c : Number,d : Number) -> Number = (a*d+b*d) + ((c*2)*0) }",
+      "optimized": "reality Verified { reckon calc(a : Number,b : Number,c : Number,d : Number) -> Number = (4 * (a + b)) }",
+      "stats": {
+        "generated": 395,
+        "spent": 271,
+        "rejected": 257,
+        "nativeCalls": 7,
+        "steps": 3,
+        "beforeCost": 6,
+        "afterCost": 2
+      },
+      "proof": {
+        "format": "rcl.proof-chain.v1",
+        "bounds": [
+          [
+            0,
+            127
+          ],
+          [
+            0,
+            127
+          ],
+          [
+            0,
+            127
+          ],
+          [
+            4,
+            4
+          ]
+        ],
+        "source": [
+          "+",
+          [
+            "+",
+            [
+              "*",
+              [
+                "v",
+                0
+              ],
+              [
+                "v",
+                3
+              ]
+            ],
+            [
+              "*",
+              [
+                "v",
+                1
+              ],
+              [
+                "v",
+                3
+              ]
+            ]
+          ],
+          [
+            "*",
+            [
+              "*",
+              [
+                "v",
+                2
+              ],
+              [
+                "n",
+                2
+              ]
+            ],
+            [
+              "n",
+              0
+            ]
+          ]
+        ],
+        "target": [
+          "*",
+          [
+            "n",
+            4
+          ],
+          [
+            "+",
+            [
+              "v",
+              0
+            ],
+            [
+              "v",
+              1
+            ]
+          ]
+        ],
+        "fuel": 2048,
+        "steps": [
+          {
+            "beforeHash": "3f7573c4806a7632745442cb3e22338f54b580acf6bc58b14ec3b899b50b10b0",
+            "afterHash": "bf061444e72beb4f61bb71416223912c19426c688502eaa554714883341bc469",
+            "after": [
+              "+",
+              [
+                "*",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "v",
+                  3
+                ]
+              ],
+              [
+                "*",
+                [
+                  "v",
+                  1
+                ],
+                [
+                  "v",
+                  3
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "2d0ab005c6ce6f54d0d08ce35bde83ce3afffae4b53f42ae97e37bc834ef0378",
+              "beforeCost": 6,
+              "afterCost": 3,
+              "beforeNodes": 13,
+              "afterNodes": 7,
+              "beforeFixed": 2,
+              "afterFixed": 2,
+              "intervals": [
+                [
+                  "0",
+                  "1016"
+                ],
+                [
+                  "0",
+                  "1016"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "bf061444e72beb4f61bb71416223912c19426c688502eaa554714883341bc469",
+            "afterHash": "70ed3ee96b42e0255305d22c2da1c0fdf805885ce9b541c2addad811ff0da3c6",
+            "after": [
+              "*",
+              [
+                "v",
+                3
+              ],
+              [
+                "+",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "v",
+                  1
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "2d0ab005c6ce6f54d0d08ce35bde83ce3afffae4b53f42ae97e37bc834ef0378",
+              "beforeCost": 3,
+              "afterCost": 2,
+              "beforeNodes": 7,
+              "afterNodes": 5,
+              "beforeFixed": 2,
+              "afterFixed": 1,
+              "intervals": [
+                [
+                  "0",
+                  "1016"
+                ],
+                [
+                  "0",
+                  "1016"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "70ed3ee96b42e0255305d22c2da1c0fdf805885ce9b541c2addad811ff0da3c6",
+            "afterHash": "24462cf85ddb43182bea31a62f71c780a3ee142191d8d6625bc334d2b49b7f05",
+            "after": [
+              "*",
+              [
+                "n",
+                4
+              ],
+              [
+                "+",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "v",
+                  1
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "2d0ab005c6ce6f54d0d08ce35bde83ce3afffae4b53f42ae97e37bc834ef0378",
+              "beforeCost": 2,
+              "afterCost": 2,
+              "beforeNodes": 5,
+              "afterNodes": 5,
+              "beforeFixed": 1,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "1016"
+                ],
+                [
+                  "0",
+                  "1016"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      "checks": 128,
+      "originalInstructions": 2561,
+      "optimizedInstructions": 1537,
+      "compileSearchMs": 189.2862
+    },
+    {
+      "name": "nonnegative_difference",
+      "status": "verified",
+      "input": "reality Original { reckon calc(a : Number,b : Number,c : Number,d : Number) -> Number = ((a*b+a*c)-(a*b))+0 }",
+      "optimized": "reality Verified { reckon calc(a : Number,b : Number,c : Number,d : Number) -> Number = (a * c) }",
+      "stats": {
+        "generated": 270,
+        "spent": 184,
+        "rejected": 180,
+        "nativeCalls": 5,
+        "steps": 2,
+        "beforeCost": 6,
+        "afterCost": 1
+      },
+      "proof": {
+        "format": "rcl.proof-chain.v1",
+        "bounds": [
+          [
+            0,
+            15
+          ],
+          [
+            0,
+            15
+          ],
+          [
+            0,
+            15
+          ],
+          [
+            0,
+            15
+          ]
+        ],
+        "source": [
+          "+",
+          [
+            "-",
+            [
+              "+",
+              [
+                "*",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "v",
+                  1
+                ]
+              ],
+              [
+                "*",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "v",
+                  2
+                ]
+              ]
+            ],
+            [
+              "*",
+              [
+                "v",
+                0
+              ],
+              [
+                "v",
+                1
+              ]
+            ]
+          ],
+          [
+            "n",
+            0
+          ]
+        ],
+        "target": [
+          "*",
+          [
+            "v",
+            0
+          ],
+          [
+            "v",
+            2
+          ]
+        ],
+        "fuel": 2048,
+        "steps": [
+          {
+            "beforeHash": "8c2287ef690f1a312a0c2fe512720a393904d509672209e39c9c2d959f3d96f5",
+            "afterHash": "c599d9a1a600dcb75961badfa64dc88be22a92f667564468d690453a2184c5ea",
+            "after": [
+              "+",
+              [
+                "*",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "v",
+                  2
+                ]
+              ],
+              [
+                "n",
+                0
+              ]
+            ],
+            "proof": {
+              "normalHash": "e2510dd4411ada9a1d57b9adff9d87b4f331b426a58678f4ad0a9a844aea86bc",
+              "beforeCost": 6,
+              "afterCost": 2,
+              "beforeNodes": 13,
+              "afterNodes": 5,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "225"
+                ],
+                [
+                  "0",
+                  "225"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "c599d9a1a600dcb75961badfa64dc88be22a92f667564468d690453a2184c5ea",
+            "afterHash": "d6eabdab3e018716598c2086eafd441c20e6013d8d78e645bbb2f0423418932c",
+            "after": [
+              "*",
+              [
+                "v",
+                0
+              ],
+              [
+                "v",
+                2
+              ]
+            ],
+            "proof": {
+              "normalHash": "e2510dd4411ada9a1d57b9adff9d87b4f331b426a58678f4ad0a9a844aea86bc",
+              "beforeCost": 2,
+              "afterCost": 1,
+              "beforeNodes": 5,
+              "afterNodes": 3,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "225"
+                ],
+                [
+                  "0",
+                  "225"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      "checks": 128,
+      "originalInstructions": 2561,
+      "optimizedInstructions": 1281,
+      "compileSearchMs": 143.36290000000008
+    },
+    {
+      "name": "constant_folding",
+      "status": "verified",
+      "input": "reality Original { reckon calc(a : Number,b : Number,c : Number,d : Number) -> Number = ((a+0)*(2*3))+((b*0)+0) }",
+      "optimized": "reality Verified { reckon calc(a : Number,b : Number,c : Number,d : Number) -> Number = (a * 6) }",
+      "stats": {
+        "generated": 360,
+        "spent": 248,
+        "rejected": 238,
+        "nativeCalls": 7,
+        "steps": 3,
+        "beforeCost": 6,
+        "afterCost": 1
+      },
+      "proof": {
+        "format": "rcl.proof-chain.v1",
+        "bounds": [
+          [
+            0,
+            127
+          ],
+          [
+            0,
+            127
+          ],
+          [
+            0,
+            127
+          ],
+          [
+            0,
+            127
+          ]
+        ],
+        "source": [
+          "+",
+          [
+            "*",
+            [
+              "+",
+              [
+                "v",
+                0
+              ],
+              [
+                "n",
+                0
+              ]
+            ],
+            [
+              "*",
+              [
+                "n",
+                2
+              ],
+              [
+                "n",
+                3
+              ]
+            ]
+          ],
+          [
+            "+",
+            [
+              "*",
+              [
+                "v",
+                1
+              ],
+              [
+                "n",
+                0
+              ]
+            ],
+            [
+              "n",
+              0
+            ]
+          ]
+        ],
+        "target": [
+          "*",
+          [
+            "v",
+            0
+          ],
+          [
+            "n",
+            6
+          ]
+        ],
+        "fuel": 2048,
+        "steps": [
+          {
+            "beforeHash": "90230260d7032929997c0abce9b8425c9aedadd7873a36ac2974952ba686ce46",
+            "afterHash": "a94e982e374f1acc9fea5876776aac4896976924ab9709b16f8b1e4b595504bb",
+            "after": [
+              "*",
+              [
+                "+",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "n",
+                  0
+                ]
+              ],
+              [
+                "*",
+                [
+                  "n",
+                  2
+                ],
+                [
+                  "n",
+                  3
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "c47eb5469b7b45f01345f1d87ee2da84d21bdcf5446a052b9f019d89aab61199",
+              "beforeCost": 6,
+              "afterCost": 3,
+              "beforeNodes": 13,
+              "afterNodes": 7,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "762"
+                ],
+                [
+                  "0",
+                  "762"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "a94e982e374f1acc9fea5876776aac4896976924ab9709b16f8b1e4b595504bb",
+            "afterHash": "c0a95eae372c94d73b1ff8fa0ca607827d4bf6a9a408bd8b405563ae13d4ec9d",
+            "after": [
+              "*",
+              [
+                "v",
+                0
+              ],
+              [
+                "*",
+                [
+                  "n",
+                  2
+                ],
+                [
+                  "n",
+                  3
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "c47eb5469b7b45f01345f1d87ee2da84d21bdcf5446a052b9f019d89aab61199",
+              "beforeCost": 3,
+              "afterCost": 2,
+              "beforeNodes": 7,
+              "afterNodes": 5,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "762"
+                ],
+                [
+                  "0",
+                  "762"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "c0a95eae372c94d73b1ff8fa0ca607827d4bf6a9a408bd8b405563ae13d4ec9d",
+            "afterHash": "edf3c71a11101394cc6a4ab63a21446617f1dee88d8143a8ca99368d0bf4092a",
+            "after": [
+              "*",
+              [
+                "v",
+                0
+              ],
+              [
+                "n",
+                6
+              ]
+            ],
+            "proof": {
+              "normalHash": "c47eb5469b7b45f01345f1d87ee2da84d21bdcf5446a052b9f019d89aab61199",
+              "beforeCost": 2,
+              "afterCost": 1,
+              "beforeNodes": 5,
+              "afterNodes": 3,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "762"
+                ],
+                [
+                  "0",
+                  "762"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      "checks": 128,
+      "originalInstructions": 2561,
+      "optimizedInstructions": 1281,
+      "compileSearchMs": 174.07850000000008
+    },
+    {
+      "name": "multistage",
+      "status": "verified",
+      "input": "reality Original { reckon calc(a : Number,b : Number,c : Number,d : Number) -> Number = (((a*b+a*c)*1)+(d*0))+((b*2+b*3)+0) }",
+      "optimized": "reality Verified { reckon calc(a : Number,b : Number,c : Number,d : Number) -> Number = ((a * (b + c)) + (b * 5)) }",
+      "stats": {
+        "generated": 1230,
+        "spent": 881,
+        "rejected": 864,
+        "nativeCalls": 11,
+        "steps": 5,
+        "beforeCost": 11,
+        "afterCost": 4
+      },
+      "proof": {
+        "format": "rcl.proof-chain.v1",
+        "bounds": [
+          [
+            0,
+            63
+          ],
+          [
+            0,
+            63
+          ],
+          [
+            0,
+            63
+          ],
+          [
+            0,
+            63
+          ]
+        ],
+        "source": [
+          "+",
+          [
+            "+",
+            [
+              "*",
+              [
+                "+",
+                [
+                  "*",
+                  [
+                    "v",
+                    0
+                  ],
+                  [
+                    "v",
+                    1
+                  ]
+                ],
+                [
+                  "*",
+                  [
+                    "v",
+                    0
+                  ],
+                  [
+                    "v",
+                    2
+                  ]
+                ]
+              ],
+              [
+                "n",
+                1
+              ]
+            ],
+            [
+              "*",
+              [
+                "v",
+                3
+              ],
+              [
+                "n",
+                0
+              ]
+            ]
+          ],
+          [
+            "+",
+            [
+              "+",
+              [
+                "*",
+                [
+                  "v",
+                  1
+                ],
+                [
+                  "n",
+                  2
+                ]
+              ],
+              [
+                "*",
+                [
+                  "v",
+                  1
+                ],
+                [
+                  "n",
+                  3
+                ]
+              ]
+            ],
+            [
+              "n",
+              0
+            ]
+          ]
+        ],
+        "target": [
+          "+",
+          [
+            "*",
+            [
+              "v",
+              0
+            ],
+            [
+              "+",
+              [
+                "v",
+                1
+              ],
+              [
+                "v",
+                2
+              ]
+            ]
+          ],
+          [
+            "*",
+            [
+              "v",
+              1
+            ],
+            [
+              "n",
+              5
+            ]
+          ]
+        ],
+        "fuel": 2048,
+        "steps": [
+          {
+            "beforeHash": "beb8283218cbe9a396e634f9c3a9bb86e712759ddd008d4d1e993b4224b444ca",
+            "afterHash": "ac76aaeb9056e00cdcdf1afe3c0f21f3b23b3597ea470da374d058aa05bb22f8",
+            "after": [
+              "+",
+              [
+                "*",
+                [
+                  "+",
+                  [
+                    "*",
+                    [
+                      "v",
+                      0
+                    ],
+                    [
+                      "v",
+                      1
+                    ]
+                  ],
+                  [
+                    "*",
+                    [
+                      "v",
+                      0
+                    ],
+                    [
+                      "v",
+                      2
+                    ]
+                  ]
+                ],
+                [
+                  "n",
+                  1
+                ]
+              ],
+              [
+                "+",
+                [
+                  "*",
+                  [
+                    "v",
+                    1
+                  ],
+                  [
+                    "n",
+                    2
+                  ]
+                ],
+                [
+                  "*",
+                  [
+                    "v",
+                    1
+                  ],
+                  [
+                    "n",
+                    3
+                  ]
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "06eea11475c5599ddc3add7c2bc163f53596858c5e77167d2626f0fa14e1a1af",
+              "beforeCost": 11,
+              "afterCost": 8,
+              "beforeNodes": 23,
+              "afterNodes": 17,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "8253"
+                ],
+                [
+                  "0",
+                  "8253"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "ac76aaeb9056e00cdcdf1afe3c0f21f3b23b3597ea470da374d058aa05bb22f8",
+            "afterHash": "f228cb63b25b2d2381e34c10c36374f677cf187f25779d6ea4f8a96e915f1486",
+            "after": [
+              "+",
+              [
+                "+",
+                [
+                  "*",
+                  [
+                    "v",
+                    0
+                  ],
+                  [
+                    "v",
+                    1
+                  ]
+                ],
+                [
+                  "*",
+                  [
+                    "v",
+                    0
+                  ],
+                  [
+                    "v",
+                    2
+                  ]
+                ]
+              ],
+              [
+                "+",
+                [
+                  "*",
+                  [
+                    "v",
+                    1
+                  ],
+                  [
+                    "n",
+                    2
+                  ]
+                ],
+                [
+                  "*",
+                  [
+                    "v",
+                    1
+                  ],
+                  [
+                    "n",
+                    3
+                  ]
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "06eea11475c5599ddc3add7c2bc163f53596858c5e77167d2626f0fa14e1a1af",
+              "beforeCost": 8,
+              "afterCost": 7,
+              "beforeNodes": 17,
+              "afterNodes": 15,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "8253"
+                ],
+                [
+                  "0",
+                  "8253"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "f228cb63b25b2d2381e34c10c36374f677cf187f25779d6ea4f8a96e915f1486",
+            "afterHash": "c91825fa135c165f5149726139b3ed27f41b794d74a20cf321270d273583685e",
+            "after": [
+              "+",
+              [
+                "*",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "+",
+                  [
+                    "v",
+                    1
+                  ],
+                  [
+                    "v",
+                    2
+                  ]
+                ]
+              ],
+              [
+                "+",
+                [
+                  "*",
+                  [
+                    "v",
+                    1
+                  ],
+                  [
+                    "n",
+                    2
+                  ]
+                ],
+                [
+                  "*",
+                  [
+                    "v",
+                    1
+                  ],
+                  [
+                    "n",
+                    3
+                  ]
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "06eea11475c5599ddc3add7c2bc163f53596858c5e77167d2626f0fa14e1a1af",
+              "beforeCost": 7,
+              "afterCost": 6,
+              "beforeNodes": 15,
+              "afterNodes": 13,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "8253"
+                ],
+                [
+                  "0",
+                  "8253"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "c91825fa135c165f5149726139b3ed27f41b794d74a20cf321270d273583685e",
+            "afterHash": "9856835645fc06ce652de127c8138dc908c0fde74651a4f04aa74ca2f3f8f698",
+            "after": [
+              "+",
+              [
+                "*",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "+",
+                  [
+                    "v",
+                    1
+                  ],
+                  [
+                    "v",
+                    2
+                  ]
+                ]
+              ],
+              [
+                "*",
+                [
+                  "v",
+                  1
+                ],
+                [
+                  "+",
+                  [
+                    "n",
+                    2
+                  ],
+                  [
+                    "n",
+                    3
+                  ]
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "06eea11475c5599ddc3add7c2bc163f53596858c5e77167d2626f0fa14e1a1af",
+              "beforeCost": 6,
+              "afterCost": 5,
+              "beforeNodes": 13,
+              "afterNodes": 11,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "8253"
+                ],
+                [
+                  "0",
+                  "8253"
+                ]
+              ]
+            }
+          },
+          {
+            "beforeHash": "9856835645fc06ce652de127c8138dc908c0fde74651a4f04aa74ca2f3f8f698",
+            "afterHash": "081d3968db4f9b085c39827bbe7bce792aa46bbf8ca9f299e497fb3a6cd61e51",
+            "after": [
+              "+",
+              [
+                "*",
+                [
+                  "v",
+                  0
+                ],
+                [
+                  "+",
+                  [
+                    "v",
+                    1
+                  ],
+                  [
+                    "v",
+                    2
+                  ]
+                ]
+              ],
+              [
+                "*",
+                [
+                  "v",
+                  1
+                ],
+                [
+                  "n",
+                  5
+                ]
+              ]
+            ],
+            "proof": {
+              "normalHash": "06eea11475c5599ddc3add7c2bc163f53596858c5e77167d2626f0fa14e1a1af",
+              "beforeCost": 5,
+              "afterCost": 4,
+              "beforeNodes": 11,
+              "afterNodes": 9,
+              "beforeFixed": 0,
+              "afterFixed": 0,
+              "intervals": [
+                [
+                  "0",
+                  "8253"
+                ],
+                [
+                  "0",
+                  "8253"
+                ]
+              ]
+            }
+          }
+        ]
+      },
+      "checks": 128,
+      "originalInstructions": 3841,
+      "optimizedInstructions": 2049,
+      "compileSearchMs": 303.2810000000002
+    }
+  ]
+}
