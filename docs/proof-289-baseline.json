@@ -1,0 +1,303 @@
+{
+  "base": "271aaff889fe391ed298efc6d287eb46df73dccc",
+  "runtime": "RCL 2.0.0 / native VM 2.0.0 / bytecode 1.1",
+  "verification": "44 transitive JS dependency blobs and 6 native source/manifest blobs matched staged inputs; native executable local, not a tracked remote binary.",
+  "dependencies": [
+    {
+      "path": "src/native-vm.mjs",
+      "local": "c64c69e20c876cff6c1103bfccb8fcdea3ff41fc",
+      "remote": "c64c69e20c876cff6c1103bfccb8fcdea3ff41fc",
+      "match": true
+    },
+    {
+      "path": "src/compiler.mjs",
+      "local": "13b5f0e0c89d95f2c0e636b775625891e4ab611a",
+      "remote": "13b5f0e0c89d95f2c0e636b775625891e4ab611a",
+      "match": true
+    },
+    {
+      "path": "src/ui/ui-compiler.mjs",
+      "local": "13b9609374ee205e21aac0c61f302e949f438648",
+      "remote": "13b9609374ee205e21aac0c61f302e949f438648",
+      "match": true
+    },
+    {
+      "path": "src/ui/ui-validator.mjs",
+      "local": "c2af0fab936487c842a0583a71102c2fe12c4a22",
+      "remote": "c2af0fab936487c842a0583a71102c2fe12c4a22",
+      "match": true
+    },
+    {
+      "path": "src/ui/ui-controls.mjs",
+      "local": "9a1e7de1d3dec0cdca218a2091ff435852fdfeab",
+      "remote": "9a1e7de1d3dec0cdca218a2091ff435852fdfeab",
+      "match": true
+    },
+    {
+      "path": "src/ui/ui-ir.mjs",
+      "local": "6f4fd6decc26e8fe993c2ed76ba4bb0df895857c",
+      "remote": "6f4fd6decc26e8fe993c2ed76ba4bb0df895857c",
+      "match": true
+    },
+    {
+      "path": "src/ui/ui-schema.mjs",
+      "local": "ce54c2ea1271b177daa5d38fb73c18a7b61d6f78",
+      "remote": "ce54c2ea1271b177daa5d38fb73c18a7b61d6f78",
+      "match": true
+    },
+    {
+      "path": "src/ui/ui-style.mjs",
+      "local": "17b3bf818936f4d052fbf08ce582ce231c863efc",
+      "remote": "17b3bf818936f4d052fbf08ce582ce231c863efc",
+      "match": true
+    },
+    {
+      "path": "src/ui/ui-reactive.mjs",
+      "local": "924abaa936d10faa108bc7bf7be00a94cf63df3a",
+      "remote": "924abaa936d10faa108bc7bf7be00a94cf63df3a",
+      "match": true
+    },
+    {
+      "path": "src/ui/ui-lifecycle.mjs",
+      "local": "a4ad347b0fd8626c8f9ec7d58bae67933863b4a8",
+      "remote": "a4ad347b0fd8626c8f9ec7d58bae67933863b4a8",
+      "match": true
+    },
+    {
+      "path": "src/ui/ui-layout.mjs",
+      "local": "f5f72856cf43df4be9bf3b1f02a8f27029c8577b",
+      "remote": "f5f72856cf43df4be9bf3b1f02a8f27029c8577b",
+      "match": true
+    },
+    {
+      "path": "src/parser.mjs",
+      "local": "21c9b27ec4b698807d7e68fb18fcc3b4d24a2e90",
+      "remote": "21c9b27ec4b698807d7e68fb18fcc3b4d24a2e90",
+      "match": true
+    },
+    {
+      "path": "src/errors.mjs",
+      "local": "4e35b747680cfbc918ee28522a68b3c25de3c46a",
+      "remote": "4e35b747680cfbc918ee28522a68b3c25de3c46a",
+      "match": true
+    },
+    {
+      "path": "src/lexer.mjs",
+      "local": "c228151a374637b83973af1562d3a91c4b711457",
+      "remote": "c228151a374637b83973af1562d3a91c4b711457",
+      "match": true
+    },
+    {
+      "path": "src/identifier-profile.mjs",
+      "local": "effe221499eb9a9af92adf7bb323ab1d69a4c2f2",
+      "remote": "effe221499eb9a9af92adf7bb323ab1d69a4c2f2",
+      "match": true
+    },
+    {
+      "path": "src/type-module-kernel.mjs",
+      "local": "30292c3328c5d0c90c0e80e1e097fa0daf7a873d",
+      "remote": "30292c3328c5d0c90c0e80e1e097fa0daf7a873d",
+      "match": true
+    },
+    {
+      "path": "src/utf8-file.mjs",
+      "local": "5ad67c5e117113a6363ce112e8b687bbcd933526",
+      "remote": "5ad67c5e117113a6363ce112e8b687bbcd933526",
+      "match": true
+    },
+    {
+      "path": "src/canonical.mjs",
+      "local": "b385a9e1a10635bf9b39b26df32c527156829624",
+      "remote": "b385a9e1a10635bf9b39b26df32c527156829624",
+      "match": true
+    },
+    {
+      "path": "src/foundation.mjs",
+      "local": "133fe87356cfbaa8b25b91543dd783f3ecaa0683",
+      "remote": "133fe87356cfbaa8b25b91543dd783f3ecaa0683",
+      "match": true
+    },
+    {
+      "path": "src/foundation-contract.mjs",
+      "local": "bc19bacd00032ef51eeb403be5829cb1bd9fee18",
+      "remote": "bc19bacd00032ef51eeb403be5829cb1bd9fee18",
+      "match": true
+    },
+    {
+      "path": "src/type-system.mjs",
+      "local": "b64aeeded67cbcdf9d5fcf1a69ccb78458e0acbd",
+      "remote": "b64aeeded67cbcdf9d5fcf1a69ccb78458e0acbd",
+      "match": true
+    },
+    {
+      "path": "src/final-foundation.mjs",
+      "local": "576b171b4038b3ebf958012d8bf3faf1344baa84",
+      "remote": "576b171b4038b3ebf958012d8bf3faf1344baa84",
+      "match": true
+    },
+    {
+      "path": "src/quantity.mjs",
+      "local": "3c13fd368e963ba9c603172769d5035ed998a56c",
+      "remote": "3c13fd368e963ba9c603172769d5035ed998a56c",
+      "match": true
+    },
+    {
+      "path": "src/compiler-primitives.mjs",
+      "local": "f1e3cadca5a1561e3c8d808dc65bb9d99414e6a0",
+      "remote": "f1e3cadca5a1561e3c8d808dc65bb9d99414e6a0",
+      "match": true
+    },
+    {
+      "path": "src/cognition.mjs",
+      "local": "cf76e23eb1b65817a1b8fb3026ededeb06fd1185",
+      "remote": "cf76e23eb1b65817a1b8fb3026ededeb06fd1185",
+      "match": true
+    },
+    {
+      "path": "src/knowledge.mjs",
+      "local": "35d110c060af045d22976b78971bb235e9aa424e",
+      "remote": "35d110c060af045d22976b78971bb235e9aa424e",
+      "match": true
+    },
+    {
+      "path": "src/runtime.mjs",
+      "local": "bdf37738eac45a97d1f357a661b2e3b2f7978825",
+      "remote": "bdf37738eac45a97d1f357a661b2e3b2f7978825",
+      "match": true
+    },
+    {
+      "path": "src/meta-planes.mjs",
+      "local": "8ffde592d5fb31c849a598fd869aadd407232a57",
+      "remote": "8ffde592d5fb31c849a598fd869aadd407232a57",
+      "match": true
+    },
+    {
+      "path": "src/planes.mjs",
+      "local": "46a5f7d8b8deab3646253befebb42579fd5b7abc",
+      "remote": "46a5f7d8b8deab3646253befebb42579fd5b7abc",
+      "match": true
+    },
+    {
+      "path": "src/session-checkpoint-state.mjs",
+      "local": "acf33af6784e6c852455bf0f64068dde1a2cb642",
+      "remote": "acf33af6784e6c852455bf0f64068dde1a2cb642",
+      "match": true
+    },
+    {
+      "path": "src/session-contract.mjs",
+      "local": "982594561eeec4675c78acf20b004ba45184de8b",
+      "remote": "982594561eeec4675c78acf20b004ba45184de8b",
+      "match": true
+    },
+    {
+      "path": "src/semantic-state-root.mjs",
+      "local": "db816ba0e5a3324a7cd0971b518ecd5ec23bd58f",
+      "remote": "db816ba0e5a3324a7cd0971b518ecd5ec23bd58f",
+      "match": true
+    },
+    {
+      "path": "src/semantic-state-root-v2.mjs",
+      "local": "57a0fec8212aaf1d5934906985a9da85c9da95c3",
+      "remote": "57a0fec8212aaf1d5934906985a9da85c9da95c3",
+      "match": true
+    },
+    {
+      "path": "src/canonical-f64.mjs",
+      "local": "dad0884e15743688c41c37c2b5e1ab68d92973de",
+      "remote": "dad0884e15743688c41c37c2b5e1ab68d92973de",
+      "match": true
+    },
+    {
+      "path": "src/native-vm-execution-attestation.mjs",
+      "local": "f15f0ee5c609a80dc6d9fc78f91be548cb8ccb4d",
+      "remote": "f15f0ee5c609a80dc6d9fc78f91be548cb8ccb4d",
+      "match": true
+    },
+    {
+      "path": "src/native-linux-build-contract.mjs",
+      "local": "11bb347ab76b31a5f02960ad235a9a3e79f0f96f",
+      "remote": "11bb347ab76b31a5f02960ad235a9a3e79f0f96f",
+      "match": true
+    },
+    {
+      "path": "src/native-vm-materialization.mjs",
+      "local": "d94ff97ee20b8a44487fdfd23f49243df2de6942",
+      "remote": "d94ff97ee20b8a44487fdfd23f49243df2de6942",
+      "match": true
+    },
+    {
+      "path": "src/native-vm-canonical-build-support.mjs",
+      "local": "1c99c36866e3628da333e42836563bd74651a9fd",
+      "remote": "1c99c36866e3628da333e42836563bd74651a9fd",
+      "match": true
+    },
+    {
+      "path": "src/generated/native-semantic-state-v2-support.mjs",
+      "local": "bbe001e05dc57c6af7dd2a196ab8122b7067d70f",
+      "remote": "bbe001e05dc57c6af7dd2a196ab8122b7067d70f",
+      "match": true
+    },
+    {
+      "path": "src/generated/native-number-format-support.mjs",
+      "local": "3f8d8ed6cf6c1b460c847b9097566914899f8661",
+      "remote": "3f8d8ed6cf6c1b460c847b9097566914899f8661",
+      "match": true
+    },
+    {
+      "path": "src/generated/native-identifier-support.mjs",
+      "local": "1166e0a439dc4a7798b23ee7f28775c175176608",
+      "remote": "1166e0a439dc4a7798b23ee7f28775c175176608",
+      "match": true
+    },
+    {
+      "path": "src/native-bytecode-output.mjs",
+      "local": "1cd5427acce0e44b76c888a6a64c8daf6fa707d4",
+      "remote": "1cd5427acce0e44b76c888a6a64c8daf6fa707d4",
+      "match": true
+    },
+    {
+      "path": "src/atomic-file-output.mjs",
+      "local": "e48a0a95c0cdc3b3a11965bbbb74d154b1fd8ea5",
+      "remote": "e48a0a95c0cdc3b3a11965bbbb74d154b1fd8ea5",
+      "match": true
+    },
+    {
+      "path": "src/bytecode.mjs",
+      "local": "a9ada97af8c3b963c66f26ebe33536e321f1922d",
+      "remote": "a9ada97af8c3b963c66f26ebe33536e321f1922d",
+      "match": true
+    }
+  ],
+  "native": [
+    {
+      "path": "native/rclvm.c",
+      "sha": "6169b4a4dd7145744c79ae34c0d538c74feec1cb",
+      "error": false
+    },
+    {
+      "path": "native/rclvm.h",
+      "sha": "38b4c7e95dc8ec6f0793081054d29e79dda0c545",
+      "error": false
+    },
+    {
+      "path": "native/semantic_state_v2.h",
+      "sha": "cefcef40e13c3a979bfe40af6569ddc0bb43593f",
+      "error": false
+    },
+    {
+      "path": "native/identifier_profile.h",
+      "sha": "14f180840b346850c73db2241f0c8e2e018c9eca",
+      "error": false
+    },
+    {
+      "path": "native/number_format_ryu.h",
+      "sha": "91553c33c02e8bcefe9f0c99ef00db2b0ea5f911",
+      "error": false
+    },
+    {
+      "path": "native/native-windows-manifest.json",
+      "sha": "153896a23fd0f177ee1467fb88b207373dc54f39",
+      "error": false
+    }
+  ]
+}

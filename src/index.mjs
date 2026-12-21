@@ -112,3 +112,4 @@ export { createRncsCompilerTarget } from './rncs-compiler-target.mjs';
 export { createGameCompilerTarget, GAME_COMPILER_METRIC } from './game-compiler-target.mjs';
 export { createRealtimeCompilerTarget } from './realtime-compiler-target.mjs';
 export { createGpuCompilerTarget } from './gpu-compiler-target.mjs';
+export { optimizeProofRCL, selectProofRCL, verifyRCLProofArtifact } from './proof-compiler.mjs';

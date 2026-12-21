@@ -1,0 +1,15 @@
+reality ProofSearch {
+  reckon bin(op : Text, a : Text, b : Text) -> Text = "(" + a + choose(op == "add", " + ", choose(op == "mul", " * ", " - ")) + b + ")"
+  reckon add(xs : Sequence, x : Text) -> Sequence = sequence_append(xs,x)
+  reckon factor(op : Text, a : Text, b : Text, c : Text, d : Text) -> Text =
+    choose(a == c, bin("mul",a,bin(op,b,d)),choose(a == d, bin("mul",a,bin(op,b,c)),choose(b == c, bin("mul",b,bin(op,a,d)),choose(b == d, bin("mul",b,bin(op,a,c)),""))))
+  reckon combine(xs : Sequence, a : Text, b : Text) -> Sequence = add(add(add(xs,bin("add",a,b)),bin("mul",a,b)),bin("sub",a,b))
+  reckon folded(op : Text, a : Number, b : Number) -> Text = text(choose(op == "add",a+b,choose(op == "mul",a*b,a-b)))
+  reckon gen(op : Text, a : Text, b : Text, ao : Text, bo : Text, aa : Text, ab : Text, ba : Text, bb : Text, ac : Number, bc : Number, av : Number, bv : Number) -> Sequence =
+    add(combine(combine(combine(combine(combine(combine(combine(add(add(add(add(add(add(add(add(empty_sequence(),a),b),aa),ab),ba),bb),"0"),"1"),a,"2"),b,"2"),aa,ba),aa,bb),ab,ba),ab,bb),a,b),choose(ac * bc == 1,folded(op,av,bv),choose(ao == "mul",choose(bo == "mul",choose(op == "mul","",factor(op,aa,ab,ba,bb)),""),"")))
+  reckon fixed(value : Number) -> Sequence = add(empty_sequence(),text(value))
+  reckon superior(r : Sequence, s : Sequence) -> Truth =
+    choose(sequence_get(r,0)<sequence_get(s,0),1==1,choose(sequence_get(r,0)>sequence_get(s,0),0==1,choose(sequence_get(r,1)<sequence_get(s,1),1==1,choose(sequence_get(r,1)>sequence_get(s,1),0==1,sequence_get(r,2)<sequence_get(s,2)))))
+  reckon select(rows : Sequence,i : Number,best : Number) -> Number =
+    choose(i>=length(rows),best,select(rows,i+1,choose(superior(sequence_get(rows,i),sequence_get(rows,best)),i,best)))
+}
