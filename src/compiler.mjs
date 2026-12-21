@@ -593,7 +593,9 @@ export function tryCompileReality(source, options = {}) {
   const original = compileSourceVariant(source, options, false);
   if (original.ok || !/数值|文本|真值|序列|真|假/u.test(source)) return original;
   const mixed = compileSourceVariant(source, options, true);
-  return mixed.ok ? mixed : original;
+  if (!mixed.ok) return original;
+  Object.defineProperty(mixed, 'localizedRetry', { value: true });
+  return mixed;
 }
 
 function compileSourceVariant(source, options, localized) {
